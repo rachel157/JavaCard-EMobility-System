@@ -10,7 +10,7 @@
     <property name="lib.dir" location="D:/JavaCard/lib"/>
     <property name="jcardsim.jar" location="${lib.dir}/jcardsim-3.0.4.jar"/>
     <property name="ant-javacard.jar" location="${lib.dir}/ant-javacard.jar"/>
-    <property name="kiosk.port" value="8080"/>
+    <property name="kiosk.port" value="8090"/>
 
     <property name="applet.src" location="applet/src"/>
     <property name="kiosk.src" location="kiosk/src"/>

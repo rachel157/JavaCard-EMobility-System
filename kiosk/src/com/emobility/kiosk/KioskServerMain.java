@@ -45,7 +45,7 @@ public class KioskServerMain {
     }
 
     public static void main(String[] args) throws Exception {
-        int port = 8080;
+        int port = 8090;
         Path webDir = Paths.get("kiosk/web");
         Path storePath = Paths.get("data/station-store.json");
 
