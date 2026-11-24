@@ -115,6 +115,7 @@ public class EMobilityApplet extends Applet {
 
     public void process(APDU apdu) {
         if (selectingApplet()) {
+            performLogout();
             return;
         }
         byte[] buf = apdu.getBuffer();
