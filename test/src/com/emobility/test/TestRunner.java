@@ -2,6 +2,7 @@ package com.emobility.test;
 
 import com.emobility.test.suites.AuthKeyWrapTest;
 import com.emobility.test.suites.FoundationTest;
+import com.emobility.test.suites.KioskApiTest;
 import com.emobility.test.suites.KioskClientTest;
 import com.emobility.test.suites.MobilityWalletTest;
 import com.emobility.test.suites.ProfileAvatarTest;
@@ -26,6 +27,7 @@ public class TestRunner {
         ProfileAvatarTest.runAll(ctx);
         MobilityWalletTest.runAll(ctx);
         KioskClientTest.runAll(ctx);
+        KioskApiTest.runAll(ctx);
 
         ctx.log("------------------------------------------------------------------");
         ctx.log("TOTAL: " + (ctx.getPassed() + ctx.getFailed())
