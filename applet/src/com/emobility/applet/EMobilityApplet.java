@@ -38,10 +38,21 @@ public class EMobilityApplet extends Applet {
     private final byte[] stagingProfileIv;
     private final short[] uploadState; // [0]=inProgress, [1]=expectedPlain, [2]=plainWritten, [3]=cipherWritten, [4]=nextChunk
 
-    // Mobility & Wallet persistent state (populated in Task 4)
+    // Mobility & Wallet persistent state
     private byte rentalStatus;
     private final byte[] balance;
     private final byte[] ecoPoints;
+    private final byte[] checkoutTs;
+    private final byte[] vehicleId;
+    private byte vehicleIdLen;
+    private final byte[] batterySerial;
+    private byte batterySerialLen;
+
+    // Transient buffers for 32-bit math, RSA receipts, and atomic rollback snapshot
+    private final byte[] calcTmp;
+    private final byte[] receiptBuf;
+    private final byte[] chalScratch;
+    private final byte[] stateSnap;
 
     public static void install(byte[] bArray, short bOffset, byte bLength) {
         EMobilityApplet applet = new EMobilityApplet();
@@ -79,6 +90,16 @@ public class EMobilityApplet extends Applet {
         this.rentalStatus = ApduConstants.RENTAL_IDLE;
         this.balance = new byte[4];
         this.ecoPoints = new byte[4];
+        this.checkoutTs = new byte[4];
+        this.vehicleId = new byte[ApduConstants.MAX_VEHICLE_ID_LEN];
+        this.vehicleIdLen = (byte) 0;
+        this.batterySerial = new byte[ApduConstants.MAX_BATTERY_SERIAL_LEN];
+        this.batterySerialLen = (byte) 0;
+
+        this.calcTmp = JCSystem.makeTransientByteArray((short) 32, JCSystem.CLEAR_ON_DESELECT);
+        this.receiptBuf = JCSystem.makeTransientByteArray((short) 96, JCSystem.CLEAR_ON_DESELECT);
+        this.chalScratch = JCSystem.makeTransientByteArray(ApduConstants.CHALLENGE_LEN, JCSystem.CLEAR_ON_DESELECT);
+        this.stateSnap = JCSystem.makeTransientByteArray((short) 48, JCSystem.CLEAR_ON_DESELECT);
     }
 
     public void deselect() {
@@ -150,6 +171,27 @@ public class EMobilityApplet extends Applet {
                 break;
             case ApduConstants.INS_AVATAR_DOWNLOAD_CHUNK:
                 handleAvatarDownloadChunk(apdu, buf);
+                break;
+            case ApduConstants.INS_GET_RENTAL_STATE:
+                handleGetRentalState(apdu, buf);
+                break;
+            case ApduConstants.INS_RENT_VEHICLE:
+                handleRentVehicle(apdu, buf);
+                break;
+            case ApduConstants.INS_SWAP_BATTERY:
+                handleSwapBattery(apdu, buf);
+                break;
+            case ApduConstants.INS_RETURN_VEHICLE:
+                handleReturnVehicle(apdu, buf);
+                break;
+            case ApduConstants.INS_TOP_UP:
+                handleTopUp(apdu, buf);
+                break;
+            case ApduConstants.INS_REDEEM_POINTS:
+                handleRedeemPoints(apdu, buf);
+                break;
+            case ApduConstants.INS_GET_TX_LOGS:
+                handleGetTxLogs(apdu, buf);
                 break;
             default:
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
@@ -633,5 +675,498 @@ public class EMobilityApplet extends Applet {
             crypto.decryptCbcNoPad(ivArr, ivOff, avatarCipherBuf, cipherOff, ApduConstants.AVATAR_CHUNK_SIZE, buf, (short) 0);
             apdu.setOutgoingAndSend((short) 0, ApduConstants.AVATAR_CHUNK_SIZE);
         }
+    }
+
+    private void requireUserPin() {
+        if (!isIssued) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (!userPin.isValidated()) {
+            ISOException.throwIt(ApduConstants.SW_AUTH_REQUIRED);
+        }
+    }
+
+    private void saveStateSnapshot() {
+        UInt32Util.copy(balance, (short) 0, stateSnap, (short) 0);
+        UInt32Util.copy(ecoPoints, (short) 0, stateSnap, (short) 4);
+        stateSnap[8] = rentalStatus;
+        UInt32Util.copy(checkoutTs, (short) 0, stateSnap, (short) 9);
+        stateSnap[13] = vehicleIdLen;
+        Util.arrayCopyNonAtomic(vehicleId, (short) 0, stateSnap, (short) 14, ApduConstants.MAX_VEHICLE_ID_LEN);
+        stateSnap[30] = batterySerialLen;
+        Util.arrayCopyNonAtomic(batterySerial, (short) 0, stateSnap, (short) 31, ApduConstants.MAX_BATTERY_SERIAL_LEN);
+        txLog.saveSnapshot();
+    }
+
+    private void restoreStateSnapshot() {
+        UInt32Util.copy(stateSnap, (short) 0, balance, (short) 0);
+        UInt32Util.copy(stateSnap, (short) 4, ecoPoints, (short) 0);
+        rentalStatus = stateSnap[8];
+        UInt32Util.copy(stateSnap, (short) 9, checkoutTs, (short) 0);
+        vehicleIdLen = stateSnap[13];
+        Util.arrayCopyNonAtomic(stateSnap, (short) 14, vehicleId, (short) 0, ApduConstants.MAX_VEHICLE_ID_LEN);
+        batterySerialLen = stateSnap[30];
+        Util.arrayCopyNonAtomic(stateSnap, (short) 31, batterySerial, (short) 0, ApduConstants.MAX_BATTERY_SERIAL_LEN);
+        txLog.restoreSnapshot();
+    }
+
+    private void handleGetRentalState(APDU apdu, byte[] buf) {
+        requireUserPin();
+        short pos = (short) 0;
+        buf[pos++] = rentalStatus;
+        UInt32Util.copy(checkoutTs, (short) 0, buf, pos);
+        pos = (short) (pos + 4);
+        short vLen = (short) (vehicleIdLen & (short) 0x00FF);
+        buf[pos++] = vehicleIdLen;
+        Util.arrayCopyNonAtomic(vehicleId, (short) 0, buf, pos, vLen);
+        pos = (short) (pos + vLen);
+        short bLen = (short) (batterySerialLen & (short) 0x00FF);
+        buf[pos++] = batterySerialLen;
+        Util.arrayCopyNonAtomic(batterySerial, (short) 0, buf, pos, bLen);
+        pos = (short) (pos + bLen);
+        apdu.setOutgoingAndSend((short) 0, pos);
+    }
+
+    private void handleTopUp(APDU apdu, byte[] buf) {
+        requireUserPin();
+        byte p1 = buf[ISO7816.OFFSET_P1];
+        if (p1 != (byte) 0x00 && p1 != ApduConstants.P1_SIMULATE_ABORT) {
+            ISOException.throwIt(ISO7816.SW_WRONG_P1P2);
+        }
+        short lc = receiveFull(apdu, buf);
+        if (lc != (short) 24) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short off = ISO7816.OFFSET_CDATA;
+        // calcTmp[0..3]=amount, [4..7]=ts, [8..11]=newBalance, [16..19]=txSeq
+        UInt32Util.copy(buf, off, calcTmp, (short) 0);
+        UInt32Util.copy(buf, (short) (off + 4), calcTmp, (short) 4);
+        Util.arrayCopyNonAtomic(buf, (short) (off + 8), chalScratch, (short) 0, ApduConstants.CHALLENGE_LEN);
+
+        if (UInt32Util.isZero(calcTmp, (short) 0)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        if (!UInt32Util.add(balance, (short) 0, calcTmp, (short) 0, calcTmp, (short) 8)) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        if (UInt32Util.compare(calcTmp, (short) 8, ApduConstants.MAX_BALANCE_BYTES, (short) 0) > (byte) 0) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+
+        saveStateSnapshot();
+        JCSystem.beginTransaction();
+        try {
+            UInt32Util.copy(calcTmp, (short) 8, balance, (short) 0);
+            txLog.nextTxSeq(calcTmp, (short) 16);
+            txLog.append(ApduConstants.TX_TOP_UP, calcTmp, (short) 0, balance, (short) 0, calcTmp, (short) 4);
+            if (p1 == ApduConstants.P1_SIMULATE_ABORT) {
+                JCSystem.abortTransaction();
+                restoreStateSnapshot();
+                ISOException.throwIt(ApduConstants.SW_TX_ABORTED);
+            }
+            JCSystem.commitTransaction();
+        } catch (ISOException iso) {
+            throw iso;
+        } catch (RuntimeException e) {
+            if (JCSystem.getTransactionDepth() != (byte) 0) {
+                JCSystem.abortTransaction();
+            }
+            restoreStateSnapshot();
+            throw e;
+        }
+
+        // Canonical receipt: [8B uid][4B txSeq][1B TX_TOP_UP][4B ts][4B amount][4B newBalance][16B challenge]
+        short rPos = (short) 0;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, receiptBuf, rPos, ApduConstants.CARD_UID_LEN);
+        rPos = (short) (rPos + 8);
+        UInt32Util.copy(calcTmp, (short) 16, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = ApduConstants.TX_TOP_UP;
+        UInt32Util.copy(calcTmp, (short) 4, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(calcTmp, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(balance, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        Util.arrayCopyNonAtomic(chalScratch, (short) 0, receiptBuf, rPos, ApduConstants.CHALLENGE_LEN);
+        rPos = (short) (rPos + 16);
+
+        UInt32Util.copy(calcTmp, (short) 16, buf, (short) 0);
+        UInt32Util.copy(balance, (short) 0, buf, (short) 4);
+        short sigLen = crypto.signReceipt(receiptBuf, (short) 0, rPos, buf, (short) 8);
+        apdu.setOutgoingAndSend((short) 0, (short) (8 + sigLen));
+    }
+
+    private void handleRentVehicle(APDU apdu, byte[] buf) {
+        requireUserPin();
+        if (rentalStatus != ApduConstants.RENTAL_IDLE) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (UInt32Util.compare(balance, (short) 0, ApduConstants.MIN_RENT_BALANCE_BYTES, (short) 0) < (byte) 0) {
+            ISOException.throwIt(ApduConstants.SW_INSUFFICIENT_BALANCE);
+        }
+
+        short lc = receiveFull(apdu, buf);
+        short off = ISO7816.OFFSET_CDATA;
+        if (lc < (short) 24) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short pos = off;
+        // calcTmp[0..3] = checkoutTs
+        UInt32Util.copy(buf, pos, calcTmp, (short) 0);
+        pos = (short) (pos + 4);
+
+        short vLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (vLen < (short) 1 || vLen > ApduConstants.MAX_VEHICLE_ID_LEN) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short vOff = pos;
+        pos = (short) (pos + vLen);
+        if ((short) (pos + 1) > (short) (off + lc)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short bLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (bLen < (short) 1 || bLen > ApduConstants.MAX_BATTERY_SERIAL_LEN) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short bOff = pos;
+        pos = (short) (pos + bLen);
+        if ((short) (pos + ApduConstants.CHALLENGE_LEN) != (short) (off + lc)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        Util.arrayCopyNonAtomic(buf, pos, chalScratch, (short) 0, ApduConstants.CHALLENGE_LEN);
+
+        saveStateSnapshot();
+        JCSystem.beginTransaction();
+        try {
+            rentalStatus = ApduConstants.RENTAL_ACTIVE;
+            UInt32Util.copy(calcTmp, (short) 0, checkoutTs, (short) 0);
+            vehicleIdLen = (byte) vLen;
+            Util.arrayCopy(buf, vOff, vehicleId, (short) 0, vLen);
+            batterySerialLen = (byte) bLen;
+            Util.arrayCopy(buf, bOff, batterySerial, (short) 0, bLen);
+            txLog.nextTxSeq(calcTmp, (short) 16);
+            JCSystem.commitTransaction();
+        } catch (RuntimeException e) {
+            if (JCSystem.getTransactionDepth() != (byte) 0) {
+                JCSystem.abortTransaction();
+            }
+            restoreStateSnapshot();
+            throw e;
+        }
+
+        // Canonical receipt: [8B uid][4B txSeq][1B TX_RENT_VEHICLE][4B checkoutTs][1B vLen][vehId][1B bLen][batSerial][4B balance][16B chal]
+        short rPos = (short) 0;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, receiptBuf, rPos, ApduConstants.CARD_UID_LEN);
+        rPos = (short) (rPos + 8);
+        UInt32Util.copy(calcTmp, (short) 16, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = ApduConstants.TX_RENT_VEHICLE;
+        UInt32Util.copy(checkoutTs, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = vehicleIdLen;
+        Util.arrayCopyNonAtomic(vehicleId, (short) 0, receiptBuf, rPos, vLen);
+        rPos = (short) (rPos + vLen);
+        receiptBuf[rPos++] = batterySerialLen;
+        Util.arrayCopyNonAtomic(batterySerial, (short) 0, receiptBuf, rPos, bLen);
+        rPos = (short) (rPos + bLen);
+        UInt32Util.copy(balance, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        Util.arrayCopyNonAtomic(chalScratch, (short) 0, receiptBuf, rPos, ApduConstants.CHALLENGE_LEN);
+        rPos = (short) (rPos + 16);
+
+        UInt32Util.copy(calcTmp, (short) 16, buf, (short) 0);
+        UInt32Util.copy(balance, (short) 0, buf, (short) 4);
+        short sigLen = crypto.signReceipt(receiptBuf, (short) 0, rPos, buf, (short) 8);
+        apdu.setOutgoingAndSend((short) 0, (short) (8 + sigLen));
+    }
+
+    private void handleSwapBattery(APDU apdu, byte[] buf) {
+        requireUserPin();
+        if (rentalStatus != ApduConstants.RENTAL_ACTIVE) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        short lc = receiveFull(apdu, buf);
+        short off = ISO7816.OFFSET_CDATA;
+        if (lc < (short) 25) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short pos = off;
+        // calcTmp[0..3]=ts, [4..7]=zeroAmt, [8..11]=pointsDelta, [12..15]=newEcoPoints, [16..19]=txSeq
+        UInt32Util.copy(buf, pos, calcTmp, (short) 0);
+        pos = (short) (pos + 4);
+
+        short soc = (short) (buf[pos++] & (short) 0x00FF);
+        if (soc > (short) 100) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+
+        short oldLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (oldLen < (short) 1 || oldLen > ApduConstants.MAX_BATTERY_SERIAL_LEN) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short oldOff = pos;
+        pos = (short) (pos + oldLen);
+        if ((short) (pos + 1) > (short) (off + lc)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short newLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (newLen < (short) 1 || newLen > ApduConstants.MAX_BATTERY_SERIAL_LEN) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short newOff = pos;
+        pos = (short) (pos + newLen);
+        if ((short) (pos + ApduConstants.CHALLENGE_LEN) != (short) (off + lc)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        Util.arrayCopyNonAtomic(buf, pos, chalScratch, (short) 0, ApduConstants.CHALLENGE_LEN);
+
+        // Verify returned battery serial matches on-card batterySerial byte-for-byte
+        if (oldLen != (short) (batterySerialLen & (short) 0x00FF)
+                || Util.arrayCompare(buf, oldOff, batterySerial, (short) 0, oldLen) != (byte) 0) {
+            ISOException.throwIt(ApduConstants.SW_BATTERY_MISMATCH);
+        }
+
+        byte ptsAwarded = (soc >= (short) ApduConstants.ECO_SOC_THRESHOLD)
+                ? (byte) ApduConstants.ECO_POINTS_PER_SWAP
+                : (byte) 0;
+        UInt32Util.zero(calcTmp, (short) 4);
+        UInt32Util.setShort(calcTmp, (short) 8, (short) (ptsAwarded & (short) 0x00FF));
+        if (!UInt32Util.add(ecoPoints, (short) 0, calcTmp, (short) 8, calcTmp, (short) 12)) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+
+        saveStateSnapshot();
+        JCSystem.beginTransaction();
+        try {
+            batterySerialLen = (byte) newLen;
+            Util.arrayCopy(buf, newOff, batterySerial, (short) 0, newLen);
+            UInt32Util.copy(calcTmp, (short) 12, ecoPoints, (short) 0);
+            txLog.nextTxSeq(calcTmp, (short) 16);
+            txLog.append(ApduConstants.TX_BATTERY_SWAP, calcTmp, (short) 4, balance, (short) 0, calcTmp, (short) 0);
+            JCSystem.commitTransaction();
+        } catch (RuntimeException e) {
+            if (JCSystem.getTransactionDepth() != (byte) 0) {
+                JCSystem.abortTransaction();
+            }
+            restoreStateSnapshot();
+            throw e;
+        }
+
+        // Canonical receipt: [8B uid][4B txSeq][1B TX_BATTERY_SWAP][4B ts][1B soc][1B ptsAwarded][1B newLen][newBat][4B totalPts][16B chal]
+        short rPos = (short) 0;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, receiptBuf, rPos, ApduConstants.CARD_UID_LEN);
+        rPos = (short) (rPos + 8);
+        UInt32Util.copy(calcTmp, (short) 16, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = ApduConstants.TX_BATTERY_SWAP;
+        UInt32Util.copy(calcTmp, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = (byte) soc;
+        receiptBuf[rPos++] = ptsAwarded;
+        receiptBuf[rPos++] = batterySerialLen;
+        Util.arrayCopyNonAtomic(batterySerial, (short) 0, receiptBuf, rPos, newLen);
+        rPos = (short) (rPos + newLen);
+        UInt32Util.copy(ecoPoints, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        Util.arrayCopyNonAtomic(chalScratch, (short) 0, receiptBuf, rPos, ApduConstants.CHALLENGE_LEN);
+        rPos = (short) (rPos + 16);
+
+        UInt32Util.copy(calcTmp, (short) 16, buf, (short) 0);
+        buf[4] = ptsAwarded;
+        UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 5);
+        short sigLen = crypto.signReceipt(receiptBuf, (short) 0, rPos, buf, (short) 9);
+        apdu.setOutgoingAndSend((short) 0, (short) (9 + sigLen));
+    }
+
+    private void handleReturnVehicle(APDU apdu, byte[] buf) {
+        requireUserPin();
+        if (rentalStatus != ApduConstants.RENTAL_ACTIVE) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        byte p1 = buf[ISO7816.OFFSET_P1];
+        if (p1 != (byte) 0x00 && p1 != ApduConstants.P1_SIMULATE_ABORT) {
+            ISOException.throwIt(ISO7816.SW_WRONG_P1P2);
+        }
+        short lc = receiveFull(apdu, buf);
+        if (lc != (short) 20) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short off = ISO7816.OFFSET_CDATA;
+        // calcTmp layout:
+        // [0..3]=returnTs, [4..7]=durationSec, [8..11]=blocks / scaled, [12..15]=grossFee,
+        // [16..19]=finalFee, [20..23]=newBalance, [24..27]=txSeq
+        UInt32Util.copy(buf, off, calcTmp, (short) 0);
+        Util.arrayCopyNonAtomic(buf, (short) (off + 4), chalScratch, (short) 0, ApduConstants.CHALLENGE_LEN);
+
+        if (!UInt32Util.sub(calcTmp, (short) 0, checkoutTs, (short) 0, calcTmp, (short) 4)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+
+        // blocks = max(1, ceil(durationSec / 900))
+        if (UInt32Util.isZero(calcTmp, (short) 4)) {
+            UInt32Util.setShort(calcTmp, (short) 8, (short) 1);
+        } else {
+            UInt32Util.ceilDivShort(calcTmp, (short) 4, ApduConstants.BLOCK_SECONDS, calcTmp, (short) 8);
+        }
+
+        // grossFee = blocks * 5000
+        if (!UInt32Util.mulShort(calcTmp, (short) 8, ApduConstants.RATE_PER_BLOCK_VND, calcTmp, (short) 12)) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+
+        // Apply tier discount: STANDARD=100%, MONTHLY=80%, VIP=60%
+        short payPercent = (short) 100;
+        if (cardTier == ApduConstants.TIER_MONTHLY) {
+            payPercent = (short) 80;
+        } else if (cardTier == ApduConstants.TIER_VIP) {
+            payPercent = (short) 60;
+        }
+        if (!UInt32Util.mulShort(calcTmp, (short) 12, payPercent, calcTmp, (short) 8)) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        UInt32Util.divShort(calcTmp, (short) 8, (short) 100, calcTmp, (short) 16);
+
+        // Deduct finalFee from balance
+        if (!UInt32Util.sub(balance, (short) 0, calcTmp, (short) 16, calcTmp, (short) 20)) {
+            ISOException.throwIt(ApduConstants.SW_INSUFFICIENT_BALANCE);
+        }
+
+        saveStateSnapshot();
+        JCSystem.beginTransaction();
+        try {
+            UInt32Util.copy(calcTmp, (short) 20, balance, (short) 0);
+            rentalStatus = ApduConstants.RENTAL_IDLE;
+            UInt32Util.zero(checkoutTs, (short) 0);
+            vehicleIdLen = (byte) 0;
+            batterySerialLen = (byte) 0;
+            txLog.nextTxSeq(calcTmp, (short) 24);
+            txLog.append(ApduConstants.TX_RENTAL_PAY, calcTmp, (short) 16, balance, (short) 0, calcTmp, (short) 0);
+            if (p1 == ApduConstants.P1_SIMULATE_ABORT) {
+                JCSystem.abortTransaction();
+                restoreStateSnapshot();
+                ISOException.throwIt(ApduConstants.SW_TX_ABORTED);
+            }
+            JCSystem.commitTransaction();
+        } catch (ISOException iso) {
+            throw iso;
+        } catch (RuntimeException e) {
+            if (JCSystem.getTransactionDepth() != (byte) 0) {
+                JCSystem.abortTransaction();
+            }
+            restoreStateSnapshot();
+            throw e;
+        }
+
+        // Canonical receipt: [8B uid][4B txSeq][1B TX_RENTAL_PAY][4B returnTs][4B dur][4B gross][4B final][4B newBal][16B chal]
+        short rPos = (short) 0;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, receiptBuf, rPos, ApduConstants.CARD_UID_LEN);
+        rPos = (short) (rPos + 8);
+        UInt32Util.copy(calcTmp, (short) 24, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = ApduConstants.TX_RENTAL_PAY;
+        UInt32Util.copy(calcTmp, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(calcTmp, (short) 4, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(calcTmp, (short) 12, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(calcTmp, (short) 16, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(balance, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        Util.arrayCopyNonAtomic(chalScratch, (short) 0, receiptBuf, rPos, ApduConstants.CHALLENGE_LEN);
+        rPos = (short) (rPos + 16);
+
+        UInt32Util.copy(calcTmp, (short) 24, buf, (short) 0);
+        UInt32Util.copy(calcTmp, (short) 4, buf, (short) 4);
+        UInt32Util.copy(calcTmp, (short) 12, buf, (short) 8);
+        UInt32Util.copy(calcTmp, (short) 16, buf, (short) 12);
+        UInt32Util.copy(balance, (short) 0, buf, (short) 16);
+        short sigLen = crypto.signReceipt(receiptBuf, (short) 0, rPos, buf, (short) 20);
+        apdu.setOutgoingAndSend((short) 0, (short) (20 + sigLen));
+    }
+
+    private void handleRedeemPoints(APDU apdu, byte[] buf) {
+        requireUserPin();
+        short lc = receiveFull(apdu, buf);
+        if (lc != (short) 24) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short off = ISO7816.OFFSET_CDATA;
+        // calcTmp: [0..3]=pts, [4..7]=ts, [8..11]=vndAdded, [12..15]=newBalance, [16..19]=remainPts, [24..27]=txSeq
+        UInt32Util.copy(buf, off, calcTmp, (short) 0);
+        UInt32Util.copy(buf, (short) (off + 4), calcTmp, (short) 4);
+        Util.arrayCopyNonAtomic(buf, (short) (off + 8), chalScratch, (short) 0, ApduConstants.CHALLENGE_LEN);
+
+        if (UInt32Util.isZero(calcTmp, (short) 0)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        if (!UInt32Util.sub(ecoPoints, (short) 0, calcTmp, (short) 0, calcTmp, (short) 16)) {
+            ISOException.throwIt(ApduConstants.SW_INSUFFICIENT_POINTS);
+        }
+        if (!UInt32Util.mulShort(calcTmp, (short) 0, ApduConstants.VND_PER_ECO_POINT, calcTmp, (short) 8)) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        if (!UInt32Util.add(balance, (short) 0, calcTmp, (short) 8, calcTmp, (short) 12)) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        if (UInt32Util.compare(calcTmp, (short) 12, ApduConstants.MAX_BALANCE_BYTES, (short) 0) > (byte) 0) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+
+        saveStateSnapshot();
+        JCSystem.beginTransaction();
+        try {
+            UInt32Util.copy(calcTmp, (short) 16, ecoPoints, (short) 0);
+            UInt32Util.copy(calcTmp, (short) 12, balance, (short) 0);
+            txLog.nextTxSeq(calcTmp, (short) 24);
+            txLog.append(ApduConstants.TX_REDEEM_POINTS, calcTmp, (short) 8, balance, (short) 0, calcTmp, (short) 4);
+            JCSystem.commitTransaction();
+        } catch (RuntimeException e) {
+            if (JCSystem.getTransactionDepth() != (byte) 0) {
+                JCSystem.abortTransaction();
+            }
+            restoreStateSnapshot();
+            throw e;
+        }
+
+        // Canonical receipt: [8B uid][4B txSeq][1B TX_REDEEM_POINTS][4B ts][4B vndAdded][4B newBal][4B remainPts][16B chal]
+        short rPos = (short) 0;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, receiptBuf, rPos, ApduConstants.CARD_UID_LEN);
+        rPos = (short) (rPos + 8);
+        UInt32Util.copy(calcTmp, (short) 24, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        receiptBuf[rPos++] = ApduConstants.TX_REDEEM_POINTS;
+        UInt32Util.copy(calcTmp, (short) 4, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(calcTmp, (short) 8, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(balance, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        UInt32Util.copy(ecoPoints, (short) 0, receiptBuf, rPos);
+        rPos = (short) (rPos + 4);
+        Util.arrayCopyNonAtomic(chalScratch, (short) 0, receiptBuf, rPos, ApduConstants.CHALLENGE_LEN);
+        rPos = (short) (rPos + 16);
+
+        UInt32Util.copy(calcTmp, (short) 24, buf, (short) 0);
+        UInt32Util.copy(calcTmp, (short) 8, buf, (short) 4);
+        UInt32Util.copy(balance, (short) 0, buf, (short) 8);
+        UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 12);
+        short sigLen = crypto.signReceipt(receiptBuf, (short) 0, rPos, buf, (short) 16);
+        apdu.setOutgoingAndSend((short) 0, (short) (16 + sigLen));
+    }
+
+    private void handleGetTxLogs(APDU apdu, byte[] buf) {
+        requireUserPin();
+        short len = txLog.writeLogsNewestFirst(buf, (short) 0);
+        apdu.setOutgoingAndSend((short) 0, len);
     }
 }
