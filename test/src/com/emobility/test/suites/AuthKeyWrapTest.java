@@ -221,5 +221,39 @@ public class AuthKeyWrapTest {
                 ctx.assertEquals(ApduConstants.TIER_VIP, st.getData()[12], "tier persisted as VIP");
             }
         });
+
+        ctx.run("Regression #1: failed CHANGE_PIN lockout while authenticated wipes transient MK and blocks profile/avatar", new Runnable() {
+            @Override
+            public void run() {
+                CardSimulator sim = createSimulator();
+                ctx.assertSw(0x9000, issueDefaultCard(sim, ApduConstants.TIER_STANDARD, "123456", "87654321"), "issue");
+                ctx.assertSw(0x9000, verifyPin(sim, "123456"), "login");
+
+                byte[] profile = ProfileAvatarTest.packProfile("KH-LOCK", "Test User", "01/01/2000", "012345678901");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_SET_PROFILE & 0xFF, 0, 0, profile)), "set profile");
+
+                // 3 failed CHANGE_PIN attempts while logged in must lock card AND wipe transient MK
+                ctx.assertSw(0x63C2, sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_CHANGE_PIN & 0xFF, 0, 0,
+                        buildTwoSecretData("000000", "112233"))), "bad change 1");
+                ctx.assertSw(0x63C1, sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_CHANGE_PIN & 0xFF, 0, 0,
+                        buildTwoSecretData("000000", "112233"))), "bad change 2");
+                ctx.assertSw(0x6983, sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_CHANGE_PIN & 0xFF, 0, 0,
+                        buildTwoSecretData("000000", "112233"))), "bad change 3 -> locked");
+
+                ResponseAPDU st = sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_GET_CARD_STATUS & 0xFF, 0, 0, 256));
+                ctx.assertEquals(0x00, st.getData()[11] & 0xFF, "authFlags must be 0x00 (MK wiped)");
+                ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_GET_PROFILE & 0xFF, 0, 0, 256)),
+                        "GET_PROFILE rejected on locked card");
+                ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(
+                        ApduConstants.CLA & 0xFF, ApduConstants.INS_AVATAR_INFO & 0xFF, 0, 0, 256)),
+                        "AVATAR_INFO rejected on locked card");
+            }
+        });
     }
 }

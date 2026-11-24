@@ -134,8 +134,9 @@ public class KioskApiHandler implements HttpHandler {
                 tr.disconnect();
                 client.setTransport(simTransport);
             }
-            int tier = (int) num(body, "tier", 1L);
-            Map<String, Object> res = client.issueQuickSampleCard(tier);
+            long tierVal = num(body, "tier", 1L);
+            if (tierVal < 0L || tierVal > 2L) throw new IllegalArgumentException("Phân hạng thẻ không hợp lệ (0..2)");
+            Map<String, Object> res = client.issueQuickSampleCard((int) tierVal);
             res.put("systemState", buildSystemState());
             return res;
         }
@@ -172,7 +173,9 @@ public class KioskApiHandler implements HttpHandler {
             } else if (!tr.isConnected()) {
                 tr.connect(null);
             }
-            int tier = (int) num(body, "tier", 0L);
+            long tierVal = num(body, "tier", 0L);
+            if (tierVal < 0L || tierVal > 2L) throw new IllegalArgumentException("Phân hạng thẻ không hợp lệ (0..2)");
+            int tier = (int) tierVal;
             String pin = str(body, "pin", "");
             String puk = str(body, "puk", "");
             String cid = str(body, "customerId", "");
@@ -188,7 +191,9 @@ public class KioskApiHandler implements HttpHandler {
             return issued;
         }
         if ("POST".equals(method) && "/api/admin/tier".equals(path)) {
-            client.setTier((int) num(body, "tier", 0L));
+            long tierVal = num(body, "tier", -1L);
+            if (tierVal < 0L || tierVal > 2L) throw new IllegalArgumentException("Phân hạng thẻ không hợp lệ (0..2)");
+            client.setTier((int) tierVal);
             return buildSystemState();
         }
         if ("GET".equals(method) && "/api/profile".equals(path)) {
@@ -236,9 +241,10 @@ public class KioskApiHandler implements HttpHandler {
         }
         if ("POST".equals(method) && "/api/mobility/swap-battery".equals(path)) {
             String returnedSerial = str(body, "returnedSerial", "");
-            int soc = (int) num(body, "returnedSoc", 0L);
+            long socVal = num(body, "returnedSoc", -1L);
+            if (socVal < 0L || socVal > 100L) throw new IllegalArgumentException("Dung lượng pin trả lại (SoC) phải từ 0..100%");
             String newSerial = str(body, "newSerial", "");
-            return client.swapBattery(returnedSerial, soc, newSerial);
+            return client.swapBattery(returnedSerial, (int) socVal, newSerial);
         }
         if ("POST".equals(method) && "/api/mobility/return".equals(path)) {
             long simMinutes = num(body, "simulatedMinutes", -1L);

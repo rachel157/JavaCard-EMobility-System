@@ -203,7 +203,11 @@ public class EMobilityApplet extends Applet {
         short total = apdu.setIncomingAndReceive();
         short lc = apdu.getIncomingLength();
         while (total < lc) {
-            total = (short) (total + apdu.receiveBytes(total));
+            short read = apdu.receiveBytes((short) (ISO7816.OFFSET_CDATA + total));
+            if (read <= (short) 0) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            total = (short) (total + read);
         }
         return total;
     }
@@ -339,11 +343,13 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
         }
         if (userPin.getTriesRemaining() == (byte) 0) {
+            performLogout();
             ISOException.throwIt(ApduConstants.SW_PIN_LOCKED);
         }
         validateDigits(buf, off, len, ApduConstants.PIN_MIN_LEN, ApduConstants.PIN_MAX_LEN);
         if (!userPin.check(buf, off, (byte) len)) {
             byte rem = userPin.getTriesRemaining();
+            performLogout();
             if (rem == (byte) 0) {
                 ISOException.throwIt(ApduConstants.SW_PIN_LOCKED);
             }
@@ -356,11 +362,13 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
         }
         if (adminPuk.getTriesRemaining() == (byte) 0) {
+            performLogout();
             ISOException.throwIt(ApduConstants.SW_PIN_LOCKED);
         }
         validateDigits(buf, off, len, ApduConstants.PUK_LEN, ApduConstants.PUK_LEN);
         if (!adminPuk.check(buf, off, (byte) len)) {
             byte rem = adminPuk.getTriesRemaining();
+            performLogout();
             if (rem == (byte) 0) {
                 ISOException.throwIt(ApduConstants.SW_PIN_LOCKED);
             }
@@ -416,7 +424,8 @@ public class EMobilityApplet extends Applet {
             crypto.restoreKeyWrapSnapshot();
             throw e;
         }
-        // Re-validate session with new PIN so user stays logged in smoothly
+        // Re-validate session with new PIN and revoke any prior admin session
+        adminPuk.reset();
         userPin.check(buf, newOff, (byte) newLen);
     }
 
@@ -474,7 +483,7 @@ public class EMobilityApplet extends Applet {
         if (!isIssued) {
             ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
         }
-        if (!crypto.isMkUnlocked()) {
+        if (!crypto.isMkUnlocked() || (!userPin.isValidated() && !adminPuk.isValidated())) {
             ISOException.throwIt(ApduConstants.SW_AUTH_REQUIRED);
         }
     }
@@ -1022,17 +1031,17 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ApduConstants.SW_FILE_FULL);
         }
 
-        // Apply tier discount: STANDARD=100%, MONTHLY=80%, VIP=60%
-        short payPercent = (short) 100;
-        if (cardTier == ApduConstants.TIER_MONTHLY) {
-            payPercent = (short) 80;
-        } else if (cardTier == ApduConstants.TIER_VIP) {
-            payPercent = (short) 60;
+        // Apply tier discount: grossFee = blocks * 5000 is always divisible by 100.
+        // Dividing by 100 BEFORE multiplying prevents intermediate uint32 overflow near 50M VND cap.
+        if (cardTier == ApduConstants.TIER_STANDARD) {
+            UInt32Util.copy(calcTmp, (short) 12, calcTmp, (short) 16);
+        } else {
+            short payPercent = (cardTier == ApduConstants.TIER_VIP) ? (short) 60 : (short) 80;
+            UInt32Util.divShort(calcTmp, (short) 12, (short) 100, calcTmp, (short) 8);
+            if (!UInt32Util.mulShort(calcTmp, (short) 8, payPercent, calcTmp, (short) 16)) {
+                ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+            }
         }
-        if (!UInt32Util.mulShort(calcTmp, (short) 12, payPercent, calcTmp, (short) 8)) {
-            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
-        }
-        UInt32Util.divShort(calcTmp, (short) 8, (short) 100, calcTmp, (short) 16);
 
         // Deduct finalFee from balance
         if (!UInt32Util.sub(balance, (short) 0, calcTmp, (short) 16, calcTmp, (short) 20)) {

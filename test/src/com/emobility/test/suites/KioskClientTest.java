@@ -116,5 +116,70 @@ public class KioskClientTest {
                 }
             }
         });
+
+        ctx.run("Regression #4 & #6: rejects out-of-range uint32/SoC/tier inputs and oversized avatar before burning issuance", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File tmpStore = Files.createTempFile("emobility-reg-", ".json").toFile();
+                    tmpStore.delete();
+                    tmpStore.deleteOnExit();
+
+                    JCardSimTransport transport = new JCardSimTransport();
+                    transport.connect(null);
+                    StationStore store = new StationStore(tmpStore.toPath());
+                    EMobilityCardClient client = new EMobilityCardClient(transport, store);
+
+                    // Regression #6: oversized avatar (8177B) must fail BEFORE ISSUE_CARD sets isIssued=true
+                    boolean threwAvatar = false;
+                    try {
+                        client.issueCard(0, "123456", "87654321", "KH-1", "Test", "01/01/2000", "123456789012", new byte[8177]);
+                    } catch (IllegalArgumentException expected) {
+                        threwAvatar = true;
+                    }
+                    ctx.assertTrue(threwAvatar, "oversized avatar rejected in issueCard");
+                    ctx.assertEquals(Boolean.FALSE, client.getCardStatus().get("isIssued"), "card MUST remain unissued after validation failure");
+
+                    // Invalid tier = 256 must fail before wrapping to 0
+                    boolean threwTier = false;
+                    try {
+                        client.issueCard(256, "123456", "87654321", "KH-1", "Test", "01/01/2000", "123456789012", null);
+                    } catch (IllegalArgumentException expected) {
+                        threwTier = true;
+                    }
+                    ctx.assertTrue(threwTier, "tier=256 rejected");
+
+                    // Issue validly and test topUp > uint32 max, redeemPoints > uint32 max, swapBattery SoC=276
+                    client.issueCard(0, "123456", "87654321", "KH-1", "Test", "01/01/2000", "123456789012", null);
+                    client.verifyPin("123456");
+
+                    boolean threwTopup = false;
+                    try {
+                        client.topUp(4_295_067_296L, false);
+                    } catch (IllegalArgumentException expected) {
+                        threwTopup = true;
+                    }
+                    ctx.assertTrue(threwTopup, "topUp(2^32 + 100k) rejected instead of wrapping");
+
+                    boolean threwRedeem = false;
+                    try {
+                        client.redeemPoints(4_294_967_300L);
+                    } catch (IllegalArgumentException expected) {
+                        threwRedeem = true;
+                    }
+                    ctx.assertTrue(threwRedeem, "redeemPoints(>uint32) rejected");
+
+                    boolean threwSoc = false;
+                    try {
+                        client.swapBattery("BAT-1", 276, "BAT-2");
+                    } catch (IllegalArgumentException expected) {
+                        threwSoc = true;
+                    }
+                    ctx.assertTrue(threwSoc, "swapBattery(soc=276) rejected instead of wrapping to 20");
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+        });
     }
 }

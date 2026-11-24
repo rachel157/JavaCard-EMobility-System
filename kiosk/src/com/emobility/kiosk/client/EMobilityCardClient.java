@@ -168,10 +168,18 @@ public class EMobilityCardClient {
     public synchronized Map<String, Object> issueCard(int tier, String pin, String puk,
                                                       String customerId, String fullName, String dob, String idNumber,
                                                       byte[] avatarJpeg) throws Exception {
+        validateTierValue(tier);
         validatePinFormat(pin);
         validatePukFormat(puk);
-        if (customerId != null && !customerId.isEmpty()) {
+        boolean hasAnyProfile = (customerId != null && !customerId.isEmpty())
+                || (fullName != null && !fullName.isEmpty())
+                || (dob != null && !dob.isEmpty())
+                || (idNumber != null && !idNumber.isEmpty());
+        if (hasAnyProfile) {
             validateProfileBytes(customerId, fullName, dob, idNumber);
+        }
+        if (avatarJpeg != null && avatarJpeg.length > ApduConstants.AVATAR_MAX_PLAIN_LEN) {
+            throw new IllegalArgumentException("Ảnh chân dung vượt quá giới hạn " + ApduConstants.AVATAR_MAX_PLAIN_LEN + " byte của chip");
         }
 
         byte[] data = packTwoSecrets(pin, puk);
@@ -191,7 +199,7 @@ public class EMobilityCardClient {
                 (fullName != null && !fullName.isEmpty()) ? fullName : cardUidHex);
 
         // During issuance session adminPuk & transientMk are unlocked, so we can immediately encrypt & write profile + avatar
-        if (customerId != null && !customerId.isEmpty()) {
+        if (hasAnyProfile) {
             setProfile(customerId, fullName, dob, idNumber);
         }
         if (avatarJpeg != null && avatarJpeg.length > 0) {
@@ -279,6 +287,7 @@ public class EMobilityCardClient {
     }
 
     public synchronized void setTier(int tier) throws Exception {
+        validateTierValue(tier);
         ResponseAPDU r = send("SET_TIER", new CommandAPDU(
                 ApduConstants.CLA & 0xFF, ApduConstants.INS_SET_TIER & 0xFF, tier & 0xFF, 0), null);
         requireOk(r, "SET_TIER");
@@ -429,8 +438,8 @@ public class EMobilityCardClient {
     }
 
     public synchronized Map<String, Object> topUp(long amountVnd, boolean simulateAbort) throws Exception {
-        if (amountVnd <= 0) {
-            throw new IllegalArgumentException("Số tiền nạp phải lớn hơn 0 VND");
+        if (amountVnd <= 0L || amountVnd > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Số tiền nạp không hợp lệ (1 .. 50.000.000 VND)");
         }
         String uidHex = (String) getCardStatus().get("cardUid");
         byte[] uidBytes = fromHex(uidHex);
@@ -535,6 +544,9 @@ public class EMobilityCardClient {
         if (returnedSerial == null || returnedSerial.isEmpty() || newSerial == null || newSerial.isEmpty()) {
             throw new IllegalArgumentException("Thiếu mã seri pin cũ hoặc pin mới");
         }
+        if (returnedSoc < 0 || returnedSoc > 100) {
+            throw new IllegalArgumentException("Dung lượng pin trả lại (SoC) phải nằm trong 0..100%");
+        }
         String uidHex = (String) getCardStatus().get("cardUid");
         byte[] uidBytes = fromHex(uidHex);
         String activeVehId = (String) getRentalState().get("vehicleId");
@@ -603,6 +615,9 @@ public class EMobilityCardClient {
 
         long nowTs = System.currentTimeMillis() / 1000L;
         long returnTs = (simulatedDurationSec >= 0) ? (checkoutTs + simulatedDurationSec) : Math.max(nowTs, checkoutTs);
+        if (returnTs < checkoutTs || returnTs > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Mốc thời gian trả xe vượt quá giới hạn 32-bit unsigned");
+        }
         byte[] chal = randomChallenge();
 
         ByteArrayOutputStream in = new ByteArrayOutputStream();
@@ -653,8 +668,8 @@ public class EMobilityCardClient {
     }
 
     public synchronized Map<String, Object> redeemPoints(long points) throws Exception {
-        if (points <= 0) {
-            throw new IllegalArgumentException("Số điểm quy đổi phải lớn hơn 0");
+        if (points <= 0L || points > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Số điểm quy đổi không hợp lệ");
         }
         String uidHex = (String) getCardStatus().get("cardUid");
         byte[] uidBytes = fromHex(uidHex);
@@ -769,6 +784,12 @@ public class EMobilityCardClient {
         byte[] c = new byte[16];
         secureRandom.nextBytes(c);
         return c;
+    }
+
+    private static void validateTierValue(int tier) {
+        if (tier < 0 || tier > 2) {
+            throw new IllegalArgumentException("Phân hạng thẻ không hợp lệ (chỉ nhận 0=Thường, 1=Vé tháng, 2=VIP)");
+        }
     }
 
     private static void validatePinFormat(String pin) {

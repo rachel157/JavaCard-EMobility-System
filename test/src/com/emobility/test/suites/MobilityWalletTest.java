@@ -352,5 +352,24 @@ public class MobilityWalletTest {
                 }
             }
         });
+
+        ctx.run("Regression #5: large fee near 50M VND cap (90 days = 43.2M VND) does not overflow uint32 during tier math", new Runnable() {
+            @Override
+            public void run() {
+                CardSimulator sim = AuthKeyWrapTest.createSimulator();
+                ctx.assertSw(0x9000, AuthKeyWrapTest.issueDefaultCard(sim, ApduConstants.TIER_STANDARD, "123456", "87654321"), "issue");
+                ctx.assertSw(0x9000, AuthKeyWrapTest.verifyPin(sim, "123456"), "login");
+                ctx.assertSw(0x9000, topUp(sim, 50_000_000L, 1_700_000_000L, challenge(50), false), "topup 50M");
+                ctx.assertSw(0x9000, rentVehicle(sim, 1_700_000_100L, "EV-HN-001", "BAT-01", challenge(51)), "rent");
+
+                // 90 days = 90 * 86,400 = 7,776,000s = 8,640 blocks = 43,200,000 VND (previously overflowed 43.2M * 100 > 2^32)
+                long ninetyDays = 90L * 86_400L;
+                ResponseAPDU ret = returnVehicle(sim, 1_700_000_100L + ninetyDays, challenge(52), false);
+                ctx.assertSw(0x9000, ret, "90-day Standard return succeeds without intermediate overflow");
+                ctx.assertEquals(43_200_000L, TestContext.readU32(ret.getData(), 8), "gross == 43,200,000");
+                ctx.assertEquals(43_200_000L, TestContext.readU32(ret.getData(), 12), "final Standard == 43,200,000");
+                ctx.assertEquals(6_800_000L, TestContext.readU32(ret.getData(), 16), "remaining == 6,800,000");
+            }
+        });
     }
 }

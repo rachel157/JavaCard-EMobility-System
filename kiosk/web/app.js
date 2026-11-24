@@ -7,8 +7,23 @@
     activeMainTab: "customer",
     activeSubPanel: "panelRent",
     pendingProfAvatarB64: null,
-    pendingAdmAvatarB64: null
+    pendingAdmAvatarB64: null,
+    loadedAvatarKey: null,
+    avatarVersion: 0
   };
+
+  function clearSessionUi() {
+    state.loadedAvatarKey = null;
+    state.pendingProfAvatarB64 = null;
+    $("receiptBanner").classList.add("hidden");
+    $("keyWrapProofBox").classList.add("hidden");
+    $("pinInput").value = "";
+    $("oldPinInput").value = "";
+    $("newPinInput").value = "";
+    $("profAvatarFile").value = "";
+    $("btnUploadAvatar").disabled = true;
+    $("dashAvatar").removeAttribute("src");
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -268,10 +283,15 @@
     $("walletEcoDisplay").textContent = `${cs.ecoPoints} điểm`;
 
     if (cs.avatarPlainLen > 0) {
-      $("dashAvatar").src = "/api/avatar?t=" + Date.now();
+      const nextKey = `${cs.cardUid}:${cs.avatarPlainLen}:${state.avatarVersion}`;
+      if (state.loadedAvatarKey !== nextKey) {
+        state.loadedAvatarKey = nextKey;
+        $("dashAvatar").src = "/api/avatar?v=" + encodeURIComponent(nextKey);
+      }
       $("dashAvatar").classList.remove("hidden");
       $("dashAvatarEmpty").classList.add("hidden");
     } else {
+      state.loadedAvatarKey = null;
       $("dashAvatar").classList.add("hidden");
       $("dashAvatarEmpty").classList.remove("hidden");
     }
@@ -472,7 +492,7 @@
   $("btnDisconnect").addEventListener("click", async () => {
     try {
       await api("POST", "/api/card/disconnect", {});
-      $("receiptBanner").classList.add("hidden");
+      clearSessionUi();
       showToast("Đã rút thẻ — RAM tạm (Master Key) đã được xóa sạch!", false);
       await refreshState();
     } catch (err) { showToast(err.message, true); }
@@ -480,8 +500,10 @@
 
   async function doQuickSample() {
     try {
+      clearSessionUi();
       const tier = Number($("sampleTierSelect").value);
       const res = await api("POST", "/api/card/quick-sample", { tier });
+      state.avatarVersion++;
       state.activeMainTab = "customer";
       showToast("Đã phát hành nhanh thẻ mẫu & nạp 200.000 đ (PIN: 123456, PUK: 87654321)", false);
       showReceipt(
@@ -541,7 +563,7 @@
   $("btnCustomerLogout").addEventListener("click", async () => {
     try {
       await api("POST", "/api/auth/logout", {});
-      $("receiptBanner").classList.add("hidden");
+      clearSessionUi();
       showToast("Đã đăng xuất & xóa trắng Master Key khỏi RAM tạm", false);
       await refreshState();
     } catch (err) { showToast(err.message, true); }
@@ -710,6 +732,8 @@
     try {
       const res = await api("POST", "/api/avatar", { avatarBase64: state.pendingProfAvatarB64 });
       state.pendingProfAvatarB64 = null;
+      state.avatarVersion++;
+      state.loadedAvatarKey = null;
       $("profAvatarFile").value = "";
       $("btnUploadAvatar").disabled = true;
       showToast(`Đã mã hóa AES-128-CBC & nạp ${res.bytesUploaded} byte ảnh chân dung xuống chip!`, false);
@@ -765,6 +789,8 @@
         useDefaultAvatar: !state.pendingAdmAvatarB64
       });
       state.pendingAdmAvatarB64 = null;
+      clearSessionUi();
+      state.avatarVersion++;
       $("admAvatarFile").value = "";
       showToast(`Phát hành thẻ thành công! UID=${res.cardUid} (RSA-${res.rsaModulusBits}). Chuyển sang Kiosk để đăng nhập PIN.`, false);
       await refreshState();
@@ -778,6 +804,7 @@
         puk: $("unblockPukInput").value.trim(),
         newPin: $("unblockNewPinInput").value.trim()
       });
+      clearSessionUi();
       showToast("Đã mở khóa PIN thành công bằng PUK! Hồ sơ & ảnh mã hóa được giữ nguyên 100%. Hãy đăng nhập bằng PIN mới.", false);
       state.activeMainTab = "customer";
       await refreshState();
