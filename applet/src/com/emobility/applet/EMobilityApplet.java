@@ -33,6 +33,11 @@ public class EMobilityApplet extends Applet {
     private short avatarPlainLen;
     private short avatarCipherLen;
 
+    // Transient staging for chunked avatar upload
+    private final byte[] stagingAvatarIv;
+    private final byte[] stagingProfileIv;
+    private final short[] uploadState; // [0]=inProgress, [1]=expectedPlain, [2]=plainWritten, [3]=cipherWritten, [4]=nextChunk
+
     // Mobility & Wallet persistent state (populated in Task 4)
     private byte rentalStatus;
     private final byte[] balance;
@@ -67,6 +72,10 @@ public class EMobilityApplet extends Applet {
         this.avatarPlainLen = (short) 0;
         this.avatarCipherLen = (short) 0;
 
+        this.stagingAvatarIv = JCSystem.makeTransientByteArray(ApduConstants.AES_BLOCK_LEN, JCSystem.CLEAR_ON_DESELECT);
+        this.stagingProfileIv = JCSystem.makeTransientByteArray(ApduConstants.AES_BLOCK_LEN, JCSystem.CLEAR_ON_DESELECT);
+        this.uploadState = JCSystem.makeTransientShortArray((short) 5, JCSystem.CLEAR_ON_DESELECT);
+
         this.rentalStatus = ApduConstants.RENTAL_IDLE;
         this.balance = new byte[4];
         this.ecoPoints = new byte[4];
@@ -80,6 +89,7 @@ public class EMobilityApplet extends Applet {
         userPin.reset();
         adminPuk.reset();
         crypto.clearTransientMk();
+        uploadState[0] = (short) 0;
     }
 
     public void process(APDU apdu) {
@@ -120,8 +130,26 @@ public class EMobilityApplet extends Applet {
             case ApduConstants.INS_UNBLOCK_PUK:
                 handleUnblockPuk(apdu, buf);
                 break;
+            case ApduConstants.INS_SET_PROFILE:
+                handleSetProfile(apdu, buf);
+                break;
+            case ApduConstants.INS_GET_PROFILE:
+                handleGetProfile(apdu, buf);
+                break;
             case ApduConstants.INS_SET_TIER:
                 handleSetTier(buf);
+                break;
+            case ApduConstants.INS_AVATAR_UPLOAD_INIT:
+                handleAvatarUploadInit(apdu, buf);
+                break;
+            case ApduConstants.INS_AVATAR_UPLOAD_CHUNK:
+                handleAvatarUploadChunk(apdu, buf);
+                break;
+            case ApduConstants.INS_AVATAR_INFO:
+                handleAvatarInfo(apdu, buf);
+                break;
+            case ApduConstants.INS_AVATAR_DOWNLOAD_CHUNK:
+                handleAvatarDownloadChunk(apdu, buf);
                 break;
             default:
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
@@ -397,5 +425,213 @@ public class EMobilityApplet extends Applet {
         byte tier = buf[ISO7816.OFFSET_P1];
         validateTier(tier);
         cardTier = tier;
+    }
+
+    private void requireMkUnlocked() {
+        if (!isIssued) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (!crypto.isMkUnlocked()) {
+            ISOException.throwIt(ApduConstants.SW_AUTH_REQUIRED);
+        }
+    }
+
+    private void handleSetProfile(APDU apdu, byte[] buf) {
+        requireMkUnlocked();
+        short lc = receiveFull(apdu, buf);
+        short off = ISO7816.OFFSET_CDATA;
+        if (lc < (short) 4) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        // Validate 4 length-prefixed fields: [id<=20][name<=64][dob<=12][cccd<=20]
+        short pos = off;
+        short end = (short) (off + lc);
+
+        short idLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (idLen > ApduConstants.MAX_CUSTOMER_ID_LEN) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        pos = (short) (pos + idLen);
+        if (pos >= end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short nameLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (nameLen > ApduConstants.MAX_FULL_NAME_LEN) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        pos = (short) (pos + nameLen);
+        if (pos >= end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short dobLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (dobLen > ApduConstants.MAX_DOB_LEN) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        pos = (short) (pos + dobLen);
+        if (pos >= end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short cccdLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (cccdLen > ApduConstants.MAX_ID_NUMBER_LEN) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        pos = (short) (pos + cccdLen);
+        if (pos != end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        crypto.generateRandom(stagingProfileIv, (short) 0, ApduConstants.AES_BLOCK_LEN);
+        JCSystem.beginTransaction();
+        try {
+            short encLen = crypto.encryptCbcPkcs7(
+                    stagingProfileIv, (short) 0, buf, off, lc, profileCipherBuf, (short) 0);
+            Util.arrayCopy(stagingProfileIv, (short) 0, profileIv, (short) 0, ApduConstants.AES_BLOCK_LEN);
+            profileCipherLen = encLen;
+            hasProfile = true;
+            JCSystem.commitTransaction();
+        } catch (RuntimeException e) {
+            if (JCSystem.getTransactionDepth() != (byte) 0) {
+                JCSystem.abortTransaction();
+            }
+            throw e;
+        }
+    }
+
+    private void handleGetProfile(APDU apdu, byte[] buf) {
+        requireMkUnlocked();
+        if (!hasProfile || profileCipherLen == (short) 0) {
+            ISOException.throwIt(ApduConstants.SW_REF_DATA_NOT_FOUND);
+        }
+        short plainLen = crypto.decryptCbcPkcs7(
+                profileIv, (short) 0, profileCipherBuf, (short) 0, profileCipherLen, buf, (short) 0);
+        apdu.setOutgoingAndSend((short) 0, plainLen);
+    }
+
+    private void handleAvatarUploadInit(APDU apdu, byte[] buf) {
+        requireMkUnlocked();
+        short lc = receiveFull(apdu, buf);
+        if (lc != (short) 2) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        short totalPlain = Util.getShort(buf, ISO7816.OFFSET_CDATA);
+        if (totalPlain < (short) 1 || totalPlain > ApduConstants.AVATAR_MAX_PLAIN_LEN) {
+            ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+        }
+        crypto.generateRandom(stagingAvatarIv, (short) 0, ApduConstants.AES_BLOCK_LEN);
+        uploadState[0] = (short) 1;
+        uploadState[1] = totalPlain;
+        uploadState[2] = (short) 0;
+        uploadState[3] = (short) 0;
+        uploadState[4] = (short) 0;
+    }
+
+    private void handleAvatarUploadChunk(APDU apdu, byte[] buf) {
+        requireMkUnlocked();
+        if (uploadState[0] != (short) 1) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        short chunkIdx = (short) (buf[ISO7816.OFFSET_P1] & (short) 0x00FF);
+        byte isLast = buf[ISO7816.OFFSET_P2];
+        if (chunkIdx != uploadState[4]) {
+            ISOException.throwIt(ApduConstants.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (isLast != (byte) 0 && isLast != (byte) 1) {
+            ISOException.throwIt(ISO7816.SW_WRONG_P1P2);
+        }
+
+        short lc = receiveFull(apdu, buf);
+        short cipherWritten = uploadState[3];
+        byte[] ivArr = (chunkIdx == (short) 0) ? stagingAvatarIv : avatarCipherBuf;
+        short ivOff = (chunkIdx == (short) 0) ? (short) 0 : (short) (cipherWritten - ApduConstants.AES_BLOCK_LEN);
+
+        if (isLast == (byte) 0) {
+            if (lc != ApduConstants.AVATAR_CHUNK_SIZE) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            if ((short) (cipherWritten + ApduConstants.AVATAR_CHUNK_SIZE) > ApduConstants.AVATAR_MAX_CIPHER_LEN) {
+                ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+            }
+            if ((short) (uploadState[2] + lc) >= uploadState[1]) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            if (chunkIdx == (short) 0) {
+                avatarPlainLen = (short) 0;
+                avatarCipherLen = (short) 0;
+            }
+            crypto.encryptCbcNoPad(ivArr, ivOff, buf, ISO7816.OFFSET_CDATA, lc, avatarCipherBuf, cipherWritten);
+            uploadState[2] = (short) (uploadState[2] + lc);
+            uploadState[3] = (short) (cipherWritten + lc);
+            uploadState[4] = (short) (chunkIdx + 1);
+        } else {
+            if (lc < (short) 1 || lc > ApduConstants.AVATAR_CHUNK_SIZE) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            if ((short) (uploadState[2] + lc) != uploadState[1]) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            short padLen = (short) (ApduConstants.AES_BLOCK_LEN - (short) (lc % ApduConstants.AES_BLOCK_LEN));
+            short paddedLen = (short) (lc + padLen);
+            if ((short) (cipherWritten + paddedLen) > ApduConstants.AVATAR_MAX_CIPHER_LEN) {
+                ISOException.throwIt(ApduConstants.SW_FILE_FULL);
+            }
+            if (chunkIdx == (short) 0) {
+                avatarPlainLen = (short) 0;
+                avatarCipherLen = (short) 0;
+            }
+            short encLen = crypto.encryptCbcPkcs7(
+                    ivArr, ivOff, buf, ISO7816.OFFSET_CDATA, lc, avatarCipherBuf, cipherWritten);
+
+            JCSystem.beginTransaction();
+            try {
+                Util.arrayCopy(stagingAvatarIv, (short) 0, avatarIv, (short) 0, ApduConstants.AES_BLOCK_LEN);
+                avatarPlainLen = uploadState[1];
+                avatarCipherLen = (short) (cipherWritten + encLen);
+                uploadState[0] = (short) 0;
+                JCSystem.commitTransaction();
+            } catch (RuntimeException e) {
+                if (JCSystem.getTransactionDepth() != (byte) 0) {
+                    JCSystem.abortTransaction();
+                }
+                throw e;
+            }
+        }
+    }
+
+    private void handleAvatarInfo(APDU apdu, byte[] buf) {
+        requireMkUnlocked();
+        Util.setShort(buf, (short) 0, avatarPlainLen);
+        Util.setShort(buf, (short) 2, avatarCipherLen);
+        Util.setShort(buf, (short) 4, ApduConstants.AVATAR_CHUNK_SIZE);
+        apdu.setOutgoingAndSend((short) 0, (short) 6);
+    }
+
+    private void handleAvatarDownloadChunk(APDU apdu, byte[] buf) {
+        requireMkUnlocked();
+        if (avatarPlainLen == (short) 0 || avatarCipherLen == (short) 0) {
+            ISOException.throwIt(ApduConstants.SW_REF_DATA_NOT_FOUND);
+        }
+        short chunkIdx = (short) (buf[ISO7816.OFFSET_P1] & (short) 0x00FF);
+        short numChunks = (short) ((short) (avatarPlainLen + (short) (ApduConstants.AVATAR_CHUNK_SIZE - 1))
+                / ApduConstants.AVATAR_CHUNK_SIZE);
+        if (chunkIdx >= numChunks) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
+
+        short cipherOff = (short) (chunkIdx * ApduConstants.AVATAR_CHUNK_SIZE);
+        byte[] ivArr = (chunkIdx == (short) 0) ? avatarIv : avatarCipherBuf;
+        short ivOff = (chunkIdx == (short) 0) ? (short) 0 : (short) (cipherOff - ApduConstants.AES_BLOCK_LEN);
+
+        if (chunkIdx == (short) (numChunks - 1)) {
+            short remCipher = (short) (avatarCipherLen - cipherOff);
+            short plainLen = crypto.decryptCbcPkcs7(ivArr, ivOff, avatarCipherBuf, cipherOff, remCipher, buf, (short) 0);
+            apdu.setOutgoingAndSend((short) 0, plainLen);
+        } else {
+            crypto.decryptCbcNoPad(ivArr, ivOff, avatarCipherBuf, cipherOff, ApduConstants.AVATAR_CHUNK_SIZE, buf, (short) 0);
+            apdu.setOutgoingAndSend((short) 0, ApduConstants.AVATAR_CHUNK_SIZE);
+        }
     }
 }
