@@ -1,5 +1,6 @@
 package com.emobility.test;
 
+import com.emobility.test.suites.AuthKeyWrapTest;
 import com.emobility.test.suites.FoundationTest;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -18,6 +19,7 @@ public class TestRunner {
 
         TestContext ctx = new TestContext();
         FoundationTest.runAll(ctx);
+        AuthKeyWrapTest.runAll(ctx);
 
         ctx.log("------------------------------------------------------------------");
         ctx.log("TOTAL: " + (ctx.getPassed() + ctx.getFailed())
