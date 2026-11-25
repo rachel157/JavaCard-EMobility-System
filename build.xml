@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="javacard-emobility-milestone1" default="all" basedir=".">
+    <description>
+        JavaCard E-Mobility System — Báo cáo Lần 1 (30/11/2026)
+        1 Applet gọn nhẹ (PIN 3 lần sai khóa + Lưu/Đọc thông tin EEPROM) + Giao diện Kiosk máy tính.
+    </description>
+
+    <property file="local.properties"/>
+    <property name="jc.home" location="D:/JavaCard/oracle_javacard_sdks/jc304_kit"/>
+    <property name="lib.dir" location="D:/JavaCard/lib"/>
+    <property name="jcardsim.jar" location="${lib.dir}/jcardsim-3.0.4.jar"/>
+    <property name="ant-javacard.jar" location="${lib.dir}/ant-javacard.jar"/>
+    <property name="kiosk.port" value="8090"/>
+
+    <property name="applet.src" location="applet/src"/>
+    <property name="kiosk.src" location="kiosk/src"/>
+    <property name="test.src" location="test/src"/>
+    <property name="web.dir" location="kiosk/web"/>
+
+    <property name="build.dir" location="build"/>
+    <property name="applet.classes" location="${build.dir}/applet-classes"/>
+    <property name="kiosk.classes" location="${build.dir}/kiosk-classes"/>
+    <property name="test.classes" location="${build.dir}/test-classes"/>
+    <property name="reports.dir" location="${build.dir}/reports"/>
+
+    <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="${ant-javacard.jar}"/>
+
+    <path id="jc.api.classpath">
+        <pathelement location="${jc.home}/lib/api_classic.jar"/>
+    </path>
+
+    <path id="jcardsim.classpath">
+        <pathelement location="${jcardsim.jar}"/>
+    </path>
+
+    <path id="kiosk.classpath">
+        <path refid="jcardsim.classpath"/>
+        <pathelement location="${applet.classes}"/>
+        <pathelement location="${kiosk.classes}"/>
+    </path>
+
+    <path id="test.classpath">
+        <path refid="kiosk.classpath"/>
+        <pathelement location="${test.classes}"/>
+    </path>
+
+    <target name="clean" description="Xóa thư mục build">
+        <delete dir="${build.dir}"/>
+    </target>
+
+    <target name="init" description="Khởi tạo thư mục build">
+        <mkdir dir="${applet.src}"/>
+        <mkdir dir="${kiosk.src}"/>
+        <mkdir dir="${test.src}"/>
+        <mkdir dir="${build.dir}"/>
+        <mkdir dir="${applet.classes}"/>
+        <mkdir dir="${kiosk.classes}"/>
+        <mkdir dir="${test.classes}"/>
+        <mkdir dir="${reports.dir}"/>
+    </target>
+
+    <target name="compile-applet" depends="init" description="Biên dịch JavaCard Applet (JC 3.0.4 Classic)">
+        <javac srcdir="${applet.src}" destdir="${applet.classes}"
+               includeantruntime="false" debug="true" source="1.7" target="1.7" encoding="UTF-8">
+            <classpath refid="jc.api.classpath"/>
+        </javac>
+    </target>
+
+    <target name="cap" depends="compile-applet" description="Đóng gói &amp; xác minh file build/emobility.cap">
+        <javacard>
+            <cap jckit="${jc.home}" output="${build.dir}/emobility.cap" sources="${applet.src}"
+                 package="com.emobility.applet" aid="45:4D:4F:42:00:01" version="1.0" verify="true">
+                <applet class="com.emobility.applet.EMobilityApplet" aid="45:4D:4F:42:00:01:01"/>
+            </cap>
+        </javacard>
+    </target>
+
+    <target name="compile-kiosk" depends="compile-applet" description="Biên dịch phần mềm Kiosk Backend (JDK 8)">
+        <javac srcdir="${kiosk.src}" destdir="${kiosk.classes}"
+               includeantruntime="false" debug="true" source="1.8" target="1.8" encoding="UTF-8">
+            <classpath>
+                <path refid="jcardsim.classpath"/>
+                <pathelement location="${applet.classes}"/>
+            </classpath>
+        </javac>
+    </target>
+
+    <target name="compile-test" depends="compile-kiosk" description="Biên dịch bộ kiểm thử tự động">
+        <javac srcdir="${test.src}" destdir="${test.classes}"
+               includeantruntime="false" debug="true" source="1.8" target="1.8" encoding="UTF-8">
+            <classpath refid="kiosk.classpath"/>
+        </javac>
+    </target>
+
+    <target name="test" depends="compile-test" description="Chạy kiểm thử tự động trên jCardSim">
+        <java classname="com.emobility.test.TestRunner" fork="true" failonerror="true">
+            <jvmarg value="-Dfile.encoding=UTF-8"/>
+            <classpath refid="test.classpath"/>
+            <arg value="--report-dir=${reports.dir}"/>
+        </java>
+    </target>
+
+    <target name="run-kiosk" depends="compile-kiosk" description="Khởi động giao diện Kiosk trên máy tính">
+        <java classname="com.emobility.kiosk.KioskServerMain" fork="true" failonerror="true">
+            <jvmarg value="-Dfile.encoding=UTF-8"/>
+            <classpath refid="kiosk.classpath"/>
+            <arg value="--port=${kiosk.port}"/>
+            <arg value="--web-dir=${web.dir}"/>
+        </java>
+    </target>
+
+    <target name="all" depends="cap,test" description="Build file .cap và chạy toàn bộ kiểm thử"/>
+</project>

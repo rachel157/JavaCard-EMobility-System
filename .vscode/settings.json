@@ -1,0 +1,18 @@
+{
+    "java.project.sourcePaths": [
+        "applet/src",
+        "kiosk/src",
+        "test/src"
+    ],
+    "java.project.outputPath": "build/vscode-classes",
+    "java.project.referencedLibraries": [
+        "D:/JavaCard/lib/jcardsim-3.0.4.jar"
+    ],
+    "java.configuration.runtimes": [
+        {
+            "name": "JavaSE-1.8",
+            "path": "C:/jdk1.8.0",
+            "default": true
+        }
+    ]
+}
