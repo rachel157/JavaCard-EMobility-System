@@ -4,6 +4,8 @@
   const $ = (id) => document.getElementById(id);
   let appState = null;
   let activeTab = "tabPinInfo";
+  let activeSubTab = "subPanelInfo";
+  let apduVisible = true;
 
   function utf8Bytes(s) {
     return new TextEncoder().encode(s || "").length;
@@ -15,8 +17,16 @@
     }[c]));
   }
 
+  function setStatus(el, dotClass, text) {
+    el.innerHTML = `<span class="dot ${dotClass}"></span>${escapeHtml(text)}`;
+  }
+
   function toast(msg, isErr) {
     const el = $("toastMsg");
+    if (!msg) {
+      el.classList.add("hidden");
+      return;
+    }
     el.textContent = msg;
     el.className = "toast-msg " + (isErr ? "toast-err" : "toast-ok");
   }
@@ -52,18 +62,19 @@
       const json = await r.json();
       if (!json.ok) return;
       const list = json.data || [];
+      $("btnToggleApdu").textContent = (apduVisible ? "Ẩn APDU Log" : "Hiện APDU Log") + (list.length ? ` (${list.length})` : "");
       const box = $("traceList");
       if (!list.length) {
-        box.innerHTML = `<div class="muted" style="text-align:center;padding:18px;">Chưa có lệnh APDU nào.</div>`;
+        box.innerHTML = `<div class="muted" style="text-align:center;padding:24px;">Chưa có lệnh APDU nào.</div>`;
         return;
       }
       box.innerHTML = list.map((t) => `
         <div class="trace-row">
           <div class="trace-top">
-            <strong>${escapeHtml(t.name)}</strong>
-            <span>
-              <span class="pill ${t.sw === "9000" ? "pill-ok" : "pill-danger"}">${t.sw}</span>
-              <span class="muted">${t.ms}ms</span>
+            <span class="trace-name">${escapeHtml(t.name)}</span>
+            <span class="trace-meta">
+              <span class="sw-badge ${t.sw === "9000" ? "sw-ok" : "sw-err"}">${t.sw}</span>
+              <span class="trace-ms">${t.ms}ms</span>
             </span>
           </div>
           <div class="trace-hex"><strong>C:</strong> ${escapeHtml(t.cmdHex)}</div>
@@ -91,28 +102,31 @@
     $("btnConnect").classList.toggle("hidden", !!connected);
     $("btnDisconnect").classList.toggle("hidden", !connected);
 
-    // Status pills
-    $("stConn").textContent = connected ? `Đã cắm thẻ (${mode === "sim" ? "jCardSim" : "PC/SC"})` : "Chưa cắm thẻ";
-    $("stConn").className = "pill " + (connected ? "pill-ok" : "pill-muted");
+    // Status strip cells
+    setStatus(
+      $("stConn"),
+      connected ? "dot-ok" : "dot-muted",
+      connected ? (mode === "sim" ? "Đã cắm (jCardSim)" : "Đã cắm (PC/SC)") : "Chưa cắm thẻ"
+    );
 
     if (!connected || !card) {
-      $("stPin").textContent = "PIN: —";
-      $("stPin").className = "pill pill-muted";
-      $("stAuth").textContent = "Phiên: Chưa kết nối";
-      $("stAuth").className = "pill pill-muted";
-      $("stInfo").textContent = "EEPROM: —";
-      $("stInfo").className = "pill pill-muted";
+      setStatus($("stPin"), "dot-muted", "—");
+      setStatus($("stAuth"), "dot-muted", "Chưa kết nối");
+      setStatus($("stInfo"), "dot-muted", "—");
     } else {
-      $("stPin").textContent = !card.hasPin
-        ? "PIN: Chưa khởi tạo"
-        : card.pinLocked ? "PIN: ĐÃ KHÓA (0/3)" : `PIN: Còn ${card.pinTries}/3 lần`;
-      $("stPin").className = "pill " + (!card.hasPin ? "pill-warn" : card.pinLocked ? "pill-danger" : "pill-ok");
+      if (!card.hasPin) {
+        setStatus($("stPin"), "dot-warn", "Chưa tạo");
+      } else if (card.pinLocked) {
+        setStatus($("stPin"), "dot-danger", "Đã khóa (0/3)");
+      } else {
+        setStatus($("stPin"), "dot-ok", `Còn ${card.pinTries}/3 lượt`);
+      }
 
-      $("stAuth").textContent = card.authenticated ? "Phiên: Đã xác thực PIN" : "Phiên: Chưa đăng nhập";
-      $("stAuth").className = "pill " + (card.authenticated ? "pill-ok" : "pill-muted");
+      setStatus($("stAuth"), card.authenticated ? "dot-ok" : "dot-muted",
+        card.authenticated ? "Đã xác thực" : "Chưa đăng nhập");
 
-      $("stInfo").textContent = card.hasInfo ? `EEPROM: Đã lưu (${card.tierName})` : "EEPROM: Chưa có hồ sơ";
-      $("stInfo").className = "pill " + (card.hasInfo ? "pill-ok" : "pill-muted");
+      setStatus($("stInfo"), card.hasInfo ? "dot-ok" : "dot-muted",
+        card.hasInfo ? `Đã lưu (${card.tierName})` : "Chưa có hồ sơ");
     }
 
     // Main tab views
@@ -126,7 +140,7 @@
     $("boxAuthenticated").classList.toggle("hidden", !connected || !card || !card.authenticated);
 
     if (connected && card && card.hasPin && !card.authenticated) {
-      $("triesIndicator").textContent = `Còn ${card.pinTries} / 3 lần thử`;
+      $("triesIndicator").textContent = `Còn ${card.pinTries} / 3 lượt`;
       $("lockedAlert").classList.toggle("hidden", !card.pinLocked);
       $("unblockPanel").classList.toggle("hidden", !card.pinLocked);
       $("verifyPinInput").disabled = !!card.pinLocked;
@@ -154,7 +168,17 @@
         $("dispTierBadge").textContent = "Hạng: Thường";
       }
       updateByteCounters();
+      renderSubTabs();
     }
+  }
+
+  function renderSubTabs() {
+    document.querySelectorAll("#authSubNav .sub-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.sub === activeSubTab);
+    });
+    document.querySelectorAll(".sub-panel").forEach((p) => {
+      p.classList.toggle("hidden", p.id !== activeSubTab);
+    });
   }
 
   function updateByteCounters() {
@@ -178,6 +202,27 @@
     if (btn) { activeTab = btn.dataset.tab; render(); }
   });
 
+  $("authSubNav").addEventListener("click", (e) => {
+    const btn = e.target.closest(".sub-tab");
+    if (btn) { activeSubTab = btn.dataset.sub; renderSubTabs(); }
+  });
+
+  $("btnToggleApdu").addEventListener("click", () => {
+    apduVisible = !apduVisible;
+    $("workspace").classList.toggle("apdu-hidden", !apduVisible);
+    loadTraces();
+  });
+
+  document.querySelectorAll(".toggle-vis").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ids = btn.dataset.target.split(",");
+      const first = $(ids[0]);
+      const show = first.type === "password";
+      ids.forEach((id) => { $(id).type = show ? "text" : "password"; });
+      btn.textContent = show ? "Ẩn PIN" : "Hiện PIN";
+    });
+  });
+
   $("modeSelect").addEventListener("change", async (e) => {
     try {
       appState = await api("POST", "/api/card/mode", { mode: e.target.value });
@@ -189,7 +234,7 @@
   $("btnConnect").addEventListener("click", async () => {
     try {
       appState = await api("POST", "/api/card/connect", { reader: $("readerSelect").value || null });
-      toast("Đã cắm thẻ thành công!", false);
+      toast("Đã cắm thẻ thành công", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -198,7 +243,7 @@
     try {
       appState = await api("POST", "/api/card/disconnect", {});
       $("verifyPinInput").value = "";
-      toast("Đã rút thẻ khỏi đầu đọc (phiên RAM đã xóa, dữ liệu EEPROM giữ nguyên)", false);
+      toast("Đã rút thẻ (phiên RAM đã xóa, dữ liệu EEPROM được giữ nguyên)", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -208,7 +253,7 @@
       appState = await api("POST", "/api/card/reset", {});
       activeTab = "tabPinInfo";
       $("verifyPinInput").value = "";
-      toast("Đã lắp phôi thẻ trắng mới — mời tạo mã PIN!", false);
+      toast("Đã lắp phôi thẻ trắng mới — mời tạo mã PIN", false);
       render();
     } catch (err) { toast(err.message, true); }
   }
@@ -219,7 +264,8 @@
     try {
       appState = await api("POST", "/api/card/sample", {});
       activeTab = "tabPinInfo";
-      toast("Đã nạp nhanh thẻ mẫu (PIN: 123456, Chủ thẻ: Phạm Viết Hùng)", false);
+      activeSubTab = "subPanelInfo";
+      toast("Đã nạp thẻ mẫu (PIN: 123456, Chủ thẻ: Phạm Viết Hùng)", false);
       render();
     } catch (err) { toast(err.message, true); }
   }
@@ -230,12 +276,12 @@
     e.preventDefault();
     const p1 = $("newCardPin").value.trim();
     const p2 = $("newCardPinConfirm").value.trim();
-    if (p1 !== p2) { toast("Hai lần nhập mã PIN không khớp!", true); return; }
+    if (p1 !== p2) { toast("Hai lần nhập mã PIN không khớp", true); return; }
     try {
       appState = await api("POST", "/api/pin/create", { pin: p1 });
       $("newCardPin").value = "";
       $("newCardPinConfirm").value = "";
-      toast("Đã tạo mã PIN trên thẻ thành công! Mời nhập PIN để đăng nhập.", false);
+      toast("Đã tạo mã PIN thành công — mời đăng nhập thẻ", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -255,7 +301,8 @@
     try {
       appState = await api("POST", "/api/pin/verify", { pin: pinVal });
       $("verifyPinInput").value = "";
-      toast("Xác thực mã PIN thành công!", false);
+      activeSubTab = "subPanelInfo";
+      toast("Xác thực mã PIN thành công", false);
       render();
     } catch (err) {
       $("verifyPinInput").value = "";
@@ -277,7 +324,7 @@
         newPin: $("unblockNewPin").value.trim()
       });
       $("verifyPinInput").value = "";
-      toast("Đã mở khóa thẻ thành công! Bộ đếm khôi phục 3/3, mời đăng nhập bằng PIN mới.", false);
+      toast("Đã mở khóa thẻ — mời đăng nhập bằng PIN mới", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -294,7 +341,7 @@
     try {
       const info = await api("GET", "/api/info");
       appState.info = info;
-      toast("Đã đọc trực tiếp thông tin từ EEPROM của thẻ (GET_INFO)!", false);
+      toast("Đã đọc lại thông tin từ EEPROM của thẻ", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -311,7 +358,7 @@
         dob: $("inpDob").value.trim(),
         idNumber: $("inpCccd").value.trim()
       });
-      toast("Đã lưu thông tin chủ thẻ xuống EEPROM thành công (SET_INFO)!", false);
+      toast("Đã ghi thông tin chủ thẻ xuống EEPROM", false);
       await loadState();
     } catch (err) { toast(err.message, true); }
   });
@@ -321,13 +368,13 @@
     const oldPin = $("chgOldPin").value.trim();
     const newPin = $("chgNewPin").value.trim();
     const cfm = $("chgConfirmPin").value.trim();
-    if (newPin !== cfm) { toast("Xác nhận mã PIN mới không khớp!", true); return; }
+    if (newPin !== cfm) { toast("Xác nhận mã PIN mới không khớp", true); return; }
     try {
       appState = await api("POST", "/api/pin/change", { oldPin, newPin });
       $("chgOldPin").value = "";
       $("chgNewPin").value = "";
       $("chgConfirmPin").value = "";
-      toast("Đã thay đổi mã PIN thành công (CHANGE_PIN)!", false);
+      toast("Đã cập nhật mã PIN mới", false);
       render();
     } catch (err) {
       toast(err.message, true);
