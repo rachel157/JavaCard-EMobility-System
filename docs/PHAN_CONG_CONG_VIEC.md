@@ -1,9 +1,9 @@
-# PHÂN CÔNG CÔNG VIỆC NHÓM 4 NGƯỜI — MILESTONE 1 & LÕI THUÊ/TRẢ XE ĐIỆN
+# PHÂN CÔNG CÔNG VIỆC NHÓM 4 NGƯỜI — QUẢN LÝ THẺ (ADMIN/KHÁCH) & LÕI THUÊ/TRẢ XE ĐIỆN
 
 **Đề tài:** Hệ thống Thẻ Thông Minh Quản lý Thuê Xe Điện & Trạm Đổi Pin Nhanh (`JavaCard E-Mobility System`)  
 **Phạm vi hiện tại (cập nhật 04/12/2026):**
-- **Milestone 1 (Đã hoàn thành):** Xác thực PIN/PUK (khóa sau 3 lần sai `6983`, mở khóa PUK `87654321`), Lưu/Đọc thông tin chủ thẻ & hạng thẻ trên EEPROM, Kiosk nền + APDU Inspector.
-- **Tính năng Lõi mới (Đã hoàn thành):** **Quản lý Mượn/Trả xe điện, Mã xe, Seri pin, Thời gian nhận xe & Tự động tính cước + chiết khấu theo hạng thẻ trực tiếp trên chip** (`UInt32Util.java` + `INS 0x30, 0x31, 0x33` + Kiosk Tab 2 + `RentalTest`).
+- **Vòng đời thẻ chuẩn (Admin & Khách hàng):** Admin phát hành thẻ (`cardUid` 8 byte + `PUK` riêng từng thẻ + hồ sơ + gói thành viên), khách hàng tự đăng ký PIN cá nhân lần đầu cắm thẻ; sai PIN 3 lần khóa thẻ (`6983`), Admin dùng PUK riêng mở khóa để khách tự đặt lại PIN mới; chỉ Admin có PUK mới đổi được hạng thẻ (`SET_TIER`).
+- **Tính năng Lõi Thuê & Trả xe điện:** Lưu trực tiếp trạng thái thuê, mã xe, seri pin, thời gian nhận xe và tự tính cước (5.000 đ/block 15 phút) + chiết khấu hạng thẻ (**0% / 20% / 40%**) trên chip.
 - **Đặc tả kỹ thuật tương ứng:** [`docs/superpowers/specs/2026-12-04-rental-core-design.md`](superpowers/specs/2026-12-04-rental-core-design.md)
 
 ---
@@ -12,54 +12,59 @@
 
 | Thành viên | Phần việc phụ trách | File code nắm giữ | Việc chính & Trọng tâm vấn đáp |
 |---|---|---|---|
-| **Người 1** | **Applet: Bảo mật PIN/PUK & Trạng thái Mượn xe trên chip** | - `applet/src/com/emobility/applet/EMobilityApplet.java`:<br>&nbsp;&nbsp;• Khai báo & `process()` (`dòng 1 – 327`, gồm `INS 0x01..0x13`)<br>&nbsp;&nbsp;• `handleGetRentalState()` & `handleRentVehicle()` (`INS 0x30, 0x31`, `dòng 391 – 461`)<br>- Test: `Milestone1AppletTest.java` (`dòng 56 – 122`) & `RentalTest.java` (`dòng 76 – 127`) | - Khởi tạo `OwnerPIN` (PIN 3 lần sai khóa `6983`, PUK `87654321`), mở rộng `GET_STATUS` trả 6 byte (gồm `rentalStatus`).<br>- Cài đặt `INS 0x30 (GET_RENTAL_STATE)` và `INS 0x31 (RENT_VEHICLE)`: kiểm tra PIN (`6982`), chặn thuê trùng (`6985`), ghi nguyên tử `checkoutTs`, `vehicleId`, `batterySerial` vào EEPROM. |
-| **Người 2** | **Applet: Số học 32-bit, Hồ sơ EEPROM, Tính cước & Build `.cap`** | - `applet/src/com/emobility/applet/UInt32Util.java` (`dòng 1 – 147`)<br>- `applet/src/com/emobility/applet/EMobilityApplet.java`:<br>&nbsp;&nbsp;• `handleSetInfo()` & `handleGetInfo()` (`INS 0x20, 0x21`, `dòng 329 – 389`)<br>&nbsp;&nbsp;• `handleReturnVehicle()` (`INS 0x33`, `dòng 463 – 535`)<br>- Test: `Milestone1AppletTest.java` (`dòng 124 – 154`) & `RentalTest.java` (`dòng 129 – 186`)<br>- Build: `build.xml`, `bin/build_cap.ps1` | - Xây dựng lớp `UInt32Util` thuần `byte`/`short` xử lý số 32-bit `byte[4]` (timestamp & VND) không tràn `short`.<br>- Cài đặt `INS 0x20/0x21` lưu `infoBuf[128]` và `INS 0x33 (RETURN_VEHICLE)` tính thời lượng, block 15 phút (5.000 đ/block), chiết khấu (`0% / 20% / 40%`) trong `ramScratch[32]`, trả biên lai 22 byte và đóng gói `build/emobility.cap`. |
-| **Người 3** | **Backend: Giao tiếp APDU, Mã hóa gói 32-bit & REST API** | - `kiosk/src/com/emobility/kiosk/CardManager.java` (`dòng 1 – 423`, gồm `getRentalState()`, `rentVehicle()`, `returnVehicle()`, `writeUint32`/`readUint32`)<br>- `kiosk/src/com/emobility/kiosk/KioskServerMain.java` (`dòng 1 – 293`, gồm `createDefaultFleet()`, `/api/rental*`, `buildState()`)<br>- `kiosk/src/com/emobility/kiosk/MiniJson.java`<br>- Test: `Milestone1ApiTest.java`, `RentalTest.java` (`dòng 188 – 229`), `TestRunner.java` | - Kết nối thẻ ảo `jCardSim 3.0.4` & đầu đọc thật `PC/SC` (`javax.smartcardio`).<br>- Đóng gói chuỗi UTF-8 & timestamp `uint32` Big-Endian gửi `CommandAPDU`, giải mã biên lai 22 byte từ `ResponseAPDU`, dịch mã `SW` và ghi log APDU.<br>- Mở API `/api/rental`, `/api/rental/rent`, `/api/rental/return` (hỗ trợ `simulatedMinutes` để demo nhanh). |
-| **Người 4** | **Frontend: Giao diện Kiosk 4 phân khu, Tab Thuê/Trả xe & Tài liệu** | - `kiosk/web/index.html` (`dòng 1 – 474`, gồm Tab 1, **Tab 2 `#tabRentLive` dòng 303 – 410**, Tab 3–4, APDU Inspector)<br>- `kiosk/web/app.js` (`dòng 1 – 566`, gồm `formatVnd/Ts/Duration`, `renderRental()`, handler Tab 2)<br>- `kiosk/web/styles.css` (`dòng 1 – 677`, pill thời lượng & bảng biên lai `.receipt-card`)<br>- `docs/superpowers/specs/2026-12-04-rental-core-design.md`, `docs/BAO_CAO_LAN_1.md`, `README.md` | - Thiết kế giao diện Kiosk Offline (Tab 1 & Tab 2 chạy thật trên chip; Tab 3 & Tab 4 khung cho giai đoạn sau).<br>- Xây dựng luồng UX Tab 2: khóa khi chưa nhập PIN, hiển thị trạng thái thuê đọc từ EEPROM, chọn xe nhận xe, chọn mốc thời lượng demo và hiển thị biên lai 22 byte.<br>- Tổng hợp spec, phân công và kịch bản demo nhóm. |
+| **Người 1** | **Applet: Vòng đời Phát hành, Bảo mật PIN/PUK & Nhận xe** | - `applet/src/com/emobility/applet/EMobilityApplet.java`:<br>&nbsp;&nbsp;• Khai báo & `process()` (`dòng 1 – 268`)<br>&nbsp;&nbsp;• `handleGetStatus()` (`0x01`), `handleIssueCard()` (`0x02`), `handleCreatePin()`..`handleUnblockPin()` (`0x10..0x13`, `dòng 270 – 414`)<br>&nbsp;&nbsp;• `handleGetRentalState()` (`0x30`), `handleRentVehicle()` (`0x31`, `dòng 470 – 541`)<br>- Test: `Milestone1AppletTest.java` (case 1–3) & `RentalTest.java` (case 1) | - Sinh `cardUid` 8 byte bằng `RandomData`, lưu PUK riêng từng thẻ khi Admin gọi `ISSUE_CARD` (`isIssued=true, hasPin=false`).<br>- Chặn tạo PIN trên phôi trắng chưa phát hành (`6985`).<br>- Khi mở khóa PUK (`0x13`), gọi `userPin.resetAndUnblock()` + `hasPin=false` để khách tự đặt PIN mới.<br>- Ghi nguyên tử trạng thái thuê xe, mã xe, seri pin (`0x31`) và chặn thuê trùng (`6985`). |
+| **Người 2** | **Applet: Số học 32-bit, Hồ sơ, Đổi hạng & Tính cước + Build `.cap`** | - `applet/src/com/emobility/applet/UInt32Util.java` (`dòng 1 – 147`)<br>- `applet/src/com/emobility/applet/EMobilityApplet.java`:<br>&nbsp;&nbsp;• `handleSetInfo()` (`0x20`), `handleGetInfo()` (`0x21`), `handleSetTier()` (`0x22`, `dòng 416 – 468`)<br>&nbsp;&nbsp;• `handleReturnVehicle()` (`0x33`, `dòng 543 – 612`)<br>- Test: `Milestone1AppletTest.java` (case 4) & `RentalTest.java` (case 2)<br>- Build: `build.xml`, `bin/build_cap.ps1` | - Cài đặt `UInt32Util` thuần `byte`/`short` xử lý số 32-bit `byte[4]` không tràn `short`.<br>- Tách `cardTier` khỏi `SET_INFO` để khách không tự nâng hạng VIP; chỉ Admin có PUK mới gọi được `SET_TIER (0x22)`.<br>- Tính thời lượng, block 15 phút, chiết khấu (`0% / 20% / 40%`) trong `ramScratch[32]`, xuất biên lai 22 byte (`0x33`) và build `build/emobility.cap`. |
+| **Người 3** | **Backend: Kho Admin `StationStore`, Giao tiếp APDU & REST API** | - `kiosk/src/com/emobility/kiosk/StationStore.java` (`dòng 1 – 108`)<br>- `kiosk/src/com/emobility/kiosk/CardManager.java` (`dòng 1 – 504`)<br>- `kiosk/src/com/emobility/kiosk/KioskServerMain.java` (`dòng 1 – 372`)<br>- `kiosk/src/com/emobility/kiosk/MiniJson.java`<br>- Test: `Milestone1ApiTest.java`, `RentalTest.java` (case 3), `TestRunner.java` | - Lưu danh sách thẻ đã phát hành (`cardUid -> PUK`) trong `data/station-store.json`.<br>- Đóng gói APDU cho `ISSUE_CARD`, `SET_TIER`, `UNBLOCK_PIN`, `SET_INFO`, `RENT/RETURN_VEHICLE`, giải mã `cardUid` & biên lai 22B.<br>- Mở API Admin (`/api/admin/cards`, `/api/admin/issue`, `/api/admin/tier`, `/api/admin/unblock`) và API Thuê xe (`/api/rental*`), tách riêng `/api/state` của Khách hàng không lộ PUK. |
+| **Người 4** | **Frontend: 2 trang tách biệt (Khách hàng `/` & Admin `/admin`) & Tài liệu** | - Trang Khách hàng: `kiosk/web/index.html`, `kiosk/web/app.js`<br>- Trang Quản trị viên: `kiosk/web/admin.html`, `kiosk/web/admin.js`<br>- Style chung: `kiosk/web/styles.css`<br>- Tài liệu: `docs/superpowers/specs/2026-12-04-rental-core-design.md`, `docs/BAO_CAO_LAN_1.md`, `README.md` | - Tách hẳn 2 màn hình riêng biệt: **Trạm Khách hàng (`/` )** không chứa bất kỳ nút Admin/PUK nào, và **Quầy Quản trị viên (`/admin`)** quản lý phôi trắng, phát hành thẻ + sinh PUK riêng, tra cứu `cardUid → PUK`, mở khóa & đổi hạng.<br>- Tự động đồng bộ trạng thái giữa 2 tab khi chuyển qua lại; giữ ngôn ngữ thân thiện + giữ bảng **APDU Inspector**. |
 
 ---
 
 ## 2. Chi tiết phần việc & Câu hỏi vấn đáp cho từng người
 
-### Người 1 — Applet: Bảo mật PIN/PUK & Trạng thái Mượn xe (`INS 0x01..0x13`, `0x30`, `0x31`)
-- **Hàm phụ trách trong `EMobilityApplet.java`:**
-  - `EMobilityApplet()` (`dòng 106–124`): khởi tạo `userPin`, `adminPuk` (`"87654321"`), các mảng EEPROM (`rentalStatus`, `checkoutTs[4]`, `vehicleIdBuf[20]`, `batterySerialBuf[20]`) và `ramScratch[32]`.
-  - `process()` (`dòng 131–181`) và `handleGetStatus()` (`dòng 208–217`, trả 6 byte gồm `rentalStatus`).
-  - `handleCreatePin()` (`0x10`), `handleVerifyPin()` (`0x11`), `handleChangePin()` (`0x12`), `handleUnblockPin()` (`0x13`).
-  - `handleGetRentalState()` (`0x30`, `dòng 393–412`) và `handleRentVehicle()` (`0x31`, `dòng 416–461`).
-- **Điểm cốt lõi để trả lời giảng viên:**
-  - Bộ đếm số lần nhập sai của `OwnerPIN` nằm trong EEPROM nên rút thẻ đột ngột không thể reset gian lận; sai 3 lần trả `SW_PIN_LOCKED (0x6983)`, mở khóa PUK bằng `userPin.update(...)` khôi phục lượt thử về `3/3` và giữ nguyên cả `infoBuf` lẫn trạng thái thuê xe.
-  - Tại sao `handleRentVehicle` kiểm tra `rentalStatus != RENTAL_IDLE` (trả `0x6985` nếu đang thuê xe khác) và bọc việc ghi `checkoutTs`, `vehicleIdBuf`, `batterySerialBuf`, `rentalStatus = 1` trong `JCSystem.beginTransaction()` / `commitTransaction()`.
-  - Cấu trúc phản hồi Length-Prefixed của `INS 0x30`: `[1B status][4B checkoutTs][1B vehLen][vehId][1B batLen][batSerial]`.
+### Người 1 — Applet: Vòng đời Phát hành, Bảo mật PIN/PUK & Nhận xe (`INS 0x01..0x13`, `0x30`, `0x31`)
+- **Hàm phụ trách:** `EMobilityApplet()`, `process()`, `handleGetStatus()` (16B), `handleIssueCard()` (`0x02`), `handleCreatePin()` (`0x10`), `handleVerifyPin()` (`0x11`), `handleChangePin()` (`0x12`), `handleUnblockPin()` (`0x13`), `handleGetRentalState()` (`0x30`), `handleRentVehicle()` (`0x31`).
+- **Điểm cốt lõi trả lời giảng viên:**
+  - Tại sao bỏ mã PUK cố định `"87654321"` và sinh `cardUid` 8 byte ngẫu nhiên (`RandomData.ALG_SECURE_RANDOM`)? Để **mỗi thẻ có 1 mã PUK riêng**, tránh lộ PUK hàng loạt nếu mất 1 thẻ.
+  - Tại sao khi Admin phát hành (`0x02`) và khi mở khóa PUK (`0x13`), chip đặt `hasPin = false` (dùng `userPin.resetAndUnblock()`)? Để **Admin không bao giờ biết mã PIN của khách**, khách hàng tự đặt lại mã PIN cá nhân khi cắm thẻ tại Kiosk (`0x10`).
+  - Tại sao `handleCreatePin` chặn `!isIssued`? Chống người lạ lấy phôi thẻ trắng tự ý kích hoạt không qua quầy Admin.
 
-### Người 2 — Applet: Số học 32-bit (`UInt32Util`), Hồ sơ EEPROM & Tính cước trên chip (`INS 0x20, 0x21, 0x33`)
-- **File & Hàm phụ trách:**
-  - `UInt32Util.java` (`dòng 1–147`): `setZero`, `setShort`, `isZero`, `copy`, `compare`, `add`, `addShort`, `sub`, `mulShort`, `divShort`.
-  - `EMobilityApplet.java`: `handleSetInfo()` (`0x20`), `handleGetInfo()` (`0x21`) và `handleReturnVehicle()` (`0x33`, `dòng 466–534`).
-  - Build: `build.xml`, `bin/build_cap.ps1` (xuất và xác minh bytecode `build/emobility.cap`).
-- **Điểm cốt lõi để trả lời giảng viên:**
-  - **Tại sao phải viết `UInt32Util`?** Chuẩn Java Card 3.0.4 Classic mặc định chỉ có `byte` và `short` (tối đa `32.767`), không đủ chứa Unix timestamp (~1,79 tỷ) hay tiền cước VND (`> 32.767 đ`). `UInt32Util` xử lý số không dấu 32-bit trên mảng `byte[4]` bằng phép dịch/cộng/chia từng bit nên không bao giờ tràn `short` và không cấp phát bộ nhớ động (`new`).
-  - **Tại sao dùng `ramScratch[32]` (`CLEAR_ON_DESELECT`)?** Để tính toán trung gian (`durationSec`, `blocks`, `grossFee`, `discountAmt`, `finalFee`) ngay trên RAM nhanh, giảm hao mòn EEPROM và tự xóa trắng khi rút thẻ.
-  - **Công thức tính cước trên chip:** `blocks = (durationSec == 0) ? 1 : (durationSec + 899) / 900`, đơn giá `5.000 đ/block`, áp dụng chiết khấu trực tiếp từ `cardTier` trên EEPROM (**Thường 0%**, **Vé tháng 20%**, **VIP 40%**), rồi xóa trạng thái thuê nguyên tử và trả biên lai 22 byte.
+### Người 2 — Applet: Số học 32-bit (`UInt32Util`), Hồ sơ, Đổi hạng & Tính cước (`INS 0x20..0x22`, `0x33`)
+- **File & Hàm phụ trách:** Toàn bộ `UInt32Util.java`; `handleSetInfo()` (`0x20`), `handleGetInfo()` (`0x21`), `handleSetTier()` (`0x22`), `handleReturnVehicle()` (`0x33`), `build.xml`.
+- **Điểm cốt lõi trả lời giảng viên:**
+  - **Chống tự nâng hạng VIP:** `SET_INFO` chỉ cho khách sửa 4 trường cơ bản và không chạm vào `cardTier`; muốn đổi hạng (`0 = Thường`, `1 = Vé tháng`, `2 = VIP`) bắt buộc phải gọi `SET_TIER (0x22)` kèm `adminPuk`.
+  - **Vì sao viết `UInt32Util` & dùng `ramScratch[32]`?** Do Java Card 3.0.4 Classic không có `int`/`long`, phép toán 32-bit viết trên `byte[4]` (dịch/cộng/chia từng bit) không tràn `short` 16-bit, và tính nháp trong RAM `CLEAR_ON_DESELECT` giúp không ghi mòn EEPROM.
+  - **Công thức tính cước:** `blocks = (durationSec == 0) ? 1 : (durationSec + 899) / 900`, `5.000 đ/block`, áp chiết khấu `0% / 20% / 40%` ngay trên chip và trả biên lai 22 byte.
 
-### Người 3 — Backend: Giao tiếp Thẻ (APDU) & Server API
-- **File phụ trách:** `CardManager.java`, `KioskServerMain.java`, `MiniJson.java`, `Milestone1ApiTest.java`, `RentalTest.java` (API test), `TestRunner.java`.
-- **Điểm cốt lõi để trả lời giảng viên:**
-  - Chuyển đổi linh hoạt giữa `jCardSim 3.0.4` và đầu đọc vật lý `PC/SC` (`javax.smartcardio`) mà không sửa code nghiệp vụ.
-  - Cách chuyển đổi `long` ở Java SE sang 4 byte Big-Endian (`writeUint32`) khi gọi `INS 0x31 / 0x33` và giải mã 22 byte biên lai từ `R-APDU` (`readUint32`) trong `returnVehicle()`.
-  - Cơ chế `POST /api/rental/return`: khi demo với `simulatedMinutes`, Backend chỉ tính `returnTs = checkoutTs + simulatedMinutes * 60` rồi gửi xuống chip (`INS 0x33`); toàn bộ phép tính block, giá gốc và chiết khấu vẫn do chip thực hiện và trả về.
+### Người 3 — Backend: Kho Admin `StationStore`, Giao tiếp APDU & REST API
+- **File phụ trách:** `StationStore.java`, `CardManager.java`, `KioskServerMain.java`, `MiniJson.java`, `Milestone1ApiTest.java`, `RentalTest.java` (API), `TestRunner.java`.
+- **Điểm cốt lõi trả lời giảng viên:**
+  - **Admin biết PUK từng thẻ bằng cách nào?** Lúc phát hành (`/api/admin/issue`), Backend gọi `ISSUE_CARD` nhận về `cardUid` 8 byte rồi lưu `{ cardUid -> PUK, hồ sơ, hạng }` vào `StationStore` (`data/station-store.json`). Khi cắm thẻ bị khóa ở màn hình Admin, Backend đọc `cardUid` từ `GET_STATUS` (`0x01`) để tra đúng PUK riêng của thẻ đó.
+  - **Phân tách dữ liệu API:** `/api/state` phục vụ Khách hàng không bao giờ trả `puk`; chỉ `/api/admin/cards` phía Quản trị viên mới tra cứu được.
+  - Hỗ trợ song song `jCardSim 3.0.4` và `PC/SC` thật, chuyển đổi `uint32` Big-Endian (`writeUint32` / `readUint32`), giải mã biên lai 22B và hỗ trợ `simulatedMinutes` để demo nhanh.
 
-### Người 4 — Frontend: Giao diện Kiosk, Tab Thuê/Trả xe & Tài liệu
-- **File phụ trách:** `index.html`, `styles.css`, `app.js`, `docs/superpowers/specs/2026-12-04-rental-core-design.md`, `docs/BAO_CAO_LAN_1.md`, `README.md`.
-- **Điểm cốt lõi để trả lời giảng viên:**
-  - Kiến trúc giao diện Kiosk 4 phân khu: Tab 1 (PIN/PUK & Hồ sơ) và Tab 2 (Thuê & Trả xe điện) kết nối trực tiếp với chip; Tab 3 (Đổi pin & Eco-Points) và Tab 4 (Ví điện tử & Nhật ký 5 GD) là khung giao diện cho chặng hoàn thiện.
-  - Cách Tab 2 (`renderRental()` trong `app.js`) đồng bộ 100% theo trạng thái EEPROM của chip: chưa nhập PIN thì khóa thao tác; đang `0x00` hiện danh sách 4 xe trạm; đang `0x01` hiện thông tin xe/pin/thời gian nhận xe đọc từ chip + thanh chọn thời lượng mô phỏng; trả xe xong hiện ngay biên lai 22 byte kèm log gói `C-APDU / R-APDU` bên phải.
+### Người 4 — Frontend: 2 trang tách biệt (Khách hàng `/` & Admin `/admin`) & Tài liệu
+- **File phụ trách:** `index.html`, `app.js`, `admin.html`, `admin.js`, `styles.css`, `docs/`.
+- **Điểm cốt lõi trả lời giảng viên:**
+  - Tách hẳn 2 ứng dụng web riêng biệt trên cùng Backend: **Kiosk Khách hàng (`http://localhost:8090/`)** hoàn toàn sạch, không có nút Admin/phôi trắng/PUK và khóa ô Hạng thành viên; **Quầy Quản trị viên (`http://localhost:8090/admin`)** chuyên trách cấp thẻ, tra `cardUid → PUK`, mở khóa và đổi hạng.
+  - Quy trình trực quan theo đúng trạng thái thẻ từ chip: Phôi trắng → Admin cấp phát → Khách tự đặt PIN lần đầu → Đăng nhập PIN → Thuê/Trả xe & Biên lai → Khóa 3 lần → Admin tra `cardUid` mở khóa → Khách tự đặt lại PIN mới.
+  - Ngôn ngữ giao diện thân thiện người dùng cuối, giữ nguyên **APDU Inspector** phục vụ vấn đáp kỹ thuật.
 
 ---
 
-## 3. Cách phối hợp & Kịch bản Demo trước giảng viên (4 bước)
+## 3. Kịch bản Demo 4 bước trước giảng viên (Mở 2 tab song song)
 
-1. **Người 4 (Giao diện & Kịch bản tổng thể):** Chạy `.\bin\start_kiosk.ps1` → mở `http://localhost:8090`, giới thiệu tổng quan Kiosk & thanh trạng thái (`Kết nối`, `Mã PIN`, `Phiên`, `EEPROM`, `Thuê xe`), bấm **Nạp thẻ mẫu** (PIN `123456`, Hạng **Vé tháng -20%**), chuyển sang Tab **Thuê & Trả xe điện** và thao tác demo.
-2. **Người 1 (Applet Bảo mật & Nhận xe):** Giải thích quy trình xác thực `OwnerPIN` (3 lần sai khóa `6983`, mở khóa PUK) và lúc bấm **Nhận xe này** (`EV-HN-001` / `BAT-2026-0001`): chỉ vào lệnh `RENT_VEHICLE (80 31 ...)` trên APDU Inspector, rồi bấm **Rút thẻ → Cắm thẻ → Nhập PIN** để chứng minh trạng thái thuê vẫn còn nguyên trên EEPROM qua lệnh `GET_RENTAL_STATE (80 30)`.
-3. **Người 2 (Applet Số học 32-bit & Tính cước):** Khi bấm chọn mốc **+65 phút (5 block)** và bấm **Trả xe & Tính cước trên chip**, giải thích `UInt32Util` xử lý `byte[4]` không tràn `short`, cách tính 5 block × 5.000 đ = 25.000 đ, tự động trừ 20% (-5.000 đ) còn **20.000 đ** ngay trên chip (có thể đổi hạng thẻ ở Tab 1 sang **VIP -40%** rồi test lại ra **15.000 đ**).
-4. **Người 3 (Backend & APDU Monitor):** Chỉ vào **APDU Inspector** bên phải màn hình, giải thích cách Backend đóng gói Unix timestamp 4 byte, gửi lệnh `80 33 00 00 04 ...`, nhận về đúng **22 byte R-APDU** biên lai và trả JSON lên Web UI; đồng thời minh chứng toàn bộ bộ test tự động (`ant all` → 8/8 PASS + `.cap` verified).
+Mở sẵn 2 tab trình duyệt: **Tab Admin (`http://localhost:8090/admin`)** và **Tab Khách hàng (`http://localhost:8090/`)**:
+
+1. **Bước 1 — Admin cấp thẻ mới tại `/admin` (Người 4 thao tác, Người 3 & Người 1 giải thích):**
+   - Trên tab **Admin**: bấm **Phôi thẻ trắng mới** → nhập thông tin khách khai báo, chọn gói **Vé tháng (Giảm 20%)**, bấm **Sinh PUK ngẫu nhiên** → **Phát hành thẻ cho khách**.
+   - Chỉ bảng danh sách đã lưu `Card UID → Mã PUK riêng` và `ISSUE_CARD (80 02 ...)` trả về 8 byte `cardUid`.
+2. **Bước 2 — Khách hàng kích hoạt & tự đặt PIN lần đầu tại `/` (Người 4 & Người 1):**
+   - Chuyển sang tab **Khách hàng (`/`)** → giao diện tự đồng bộ hiển thị **Tạo mã PIN cá nhân của bạn** (kèm gói `Vé tháng` đã đăng ký).
+   - Khách tự nhập mã PIN (VD: `246810`) → gọi `CREATE_PIN (80 10 ...)` → đăng nhập bằng `246810`.
+3. **Bước 3 — Khách thuê & trả xe tính cước trên chip tại `/` (Người 2 & Người 3):**
+   - Sang tab **Thuê & Trả xe điện** → bấm **Nhận xe này** (`EV-HN-001`) → bấm **Rút thẻ → Cắm thẻ → Đăng nhập lại `246810`** để chứng minh trạng thái thuê còn nguyên trên EEPROM (`GET_RENTAL_STATE 80 30`).
+   - Chọn **+65 phút** → bấm **Xác nhận trả xe** → chip tự tính `5 × 5.000 đ = 25.000 đ`, giảm 20% còn **20.000 đ** qua `RETURN_VEHICLE (80 33 ...)`.
+4. **Bước 4 — Khóa thẻ 3 lần sai, Admin mở khóa bằng PUK riêng & Khách tự đặt PIN mới (Cả nhóm):**
+   - Trên tab **Khách hàng**: Đăng xuất → bấm **Thử PIN sai** 3 lần → thẻ khóa (`6983`), màn hình Khách hàng không lộ PUK hay nút Admin.
+   - Chuyển qua tab **Admin (`/admin`)**: hệ thống tự khớp `Card UID` đang cắm và hiện `PUK riêng` → bấm **Điền PUK** → **Mở khóa & Cho khách đặt lại PIN** (`UNBLOCK_PIN 80 13 ...`).
+   - Quay lại tab **Khách hàng (`/`)**: khách tự nhập PIN mới (VD: `135790`) → đăng nhập lại thành công, hồ sơ và hạng `Vé tháng` vẫn giữ nguyên 100%!
