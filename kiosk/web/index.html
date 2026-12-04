@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>JavaCard E-Mobility — Kiosk Báo cáo Lần 1</title>
+  <title>E-Mobility Kiosk — Trạm Khách Hàng</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -11,30 +11,27 @@
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-title">
-          <span class="brand-name">JavaCard E-Mobility</span>
+          <span class="brand-name">E-Mobility Kiosk</span>
           <span class="brand-sep">/</span>
-          <span class="brand-scope">Kiosk Lần 1</span>
-          <span class="badge-date">30/11/2026</span>
+          <span class="brand-scope">Trạm Khách Hàng</span>
         </div>
-        <div class="brand-sub">Hệ thống Thẻ Thông Minh Thuê Xe Điện &amp; Đổi Pin (JC 3.0.4)</div>
+        <div class="brand-sub">Hệ thống thẻ thành viên thuê xe điện &amp; đổi pin nhanh</div>
       </div>
 
       <div class="topbar-actions">
         <select id="modeSelect" class="select-sm" title="Chế độ kết nối thẻ">
-          <option value="sim">Giả lập (jCardSim)</option>
-          <option value="pcsc">Đầu đọc thật (PC/SC)</option>
+          <option value="sim">Thẻ ảo mô phỏng</option>
+          <option value="pcsc">Đầu đọc thẻ vật lý</option>
         </select>
-        <select id="readerSelect" class="select-sm hidden" title="Chọn đầu đọc PC/SC"></select>
+        <select id="readerSelect" class="select-sm hidden" title="Chọn đầu đọc thẻ"></select>
         <button id="btnConnect" class="btn btn-primary btn-sm">Cắm thẻ</button>
         <button id="btnDisconnect" class="btn btn-outline btn-sm hidden">Rút thẻ</button>
-        <button id="btnResetBlank" class="btn btn-outline btn-sm" title="Lắp phôi thẻ trắng chưa có PIN">Thẻ trắng mới</button>
-        <button id="btnInitSample" class="btn btn-outline btn-sm" title="Tạo nhanh thẻ mẫu PIN 123456 + Thông tin mẫu">Nạp thẻ mẫu</button>
         <button id="btnToggleApdu" class="btn btn-ghost btn-sm" type="button">Ẩn APDU Log</button>
       </div>
     </div>
   </header>
 
-  <!-- Thanh trạng thái tổng quan kiểu Vercel Deployment Bar -->
+  <!-- Thanh trạng thái tổng quan -->
   <div class="status-strip">
     <div class="status-strip-inner">
       <div class="status-cells">
@@ -43,16 +40,16 @@
           <span id="stConn" class="status-val"><span class="dot dot-muted"></span>Chưa cắm thẻ</span>
         </div>
         <div class="status-cell">
+          <span class="status-label">Thẻ</span>
+          <span id="stCardState" class="status-val"><span class="dot dot-muted"></span>—</span>
+        </div>
+        <div class="status-cell">
           <span class="status-label">Mã PIN</span>
           <span id="stPin" class="status-val"><span class="dot dot-muted"></span>—</span>
         </div>
         <div class="status-cell">
-          <span class="status-label">Phiên</span>
-          <span id="stAuth" class="status-val"><span class="dot dot-muted"></span>Chưa xác thực</span>
-        </div>
-        <div class="status-cell">
-          <span class="status-label">EEPROM</span>
-          <span id="stInfo" class="status-val"><span class="dot dot-muted"></span>Trống</span>
+          <span class="status-label">Đăng nhập</span>
+          <span id="stAuth" class="status-val"><span class="dot dot-muted"></span>Chưa đăng nhập</span>
         </div>
         <div class="status-cell">
           <span class="status-label">Thuê xe</span>
@@ -63,51 +60,61 @@
     </div>
   </div>
 
-  <!-- Thanh điều hướng dạng underline giống Vercel Dashboard -->
+  <!-- Thanh điều hướng Khách hàng -->
   <nav class="main-nav-wrap">
     <div class="main-nav" id="mainNav">
       <button class="nav-tab active" data-tab="tabPinInfo">
-        Quản lý PIN &amp; Hồ sơ <span class="tab-tag tab-tag-active">Lần 1</span>
+        Tài khoản &amp; Mã PIN
       </button>
       <button class="nav-tab" data-tab="tabRentLive">
-        Thuê &amp; Trả xe điện <span class="tab-tag tab-tag-active">Đang chạy</span>
+        Thuê &amp; Trả xe điện
       </button>
       <button class="nav-tab" data-tab="tabSwapMock">
-        Đổi pin &amp; Eco-Points <span class="tab-tag">Lần 2</span>
+        Đổi pin &amp; Điểm thưởng <span class="tab-tag">Sắp ra mắt</span>
       </button>
       <button class="nav-tab" data-tab="tabWalletMock">
-        Ví điện tử &amp; Nhật ký <span class="tab-tag">Lần 2</span>
+        Ví điện tử &amp; Lịch sử <span class="tab-tag">Sắp ra mắt</span>
       </button>
     </div>
   </nav>
 
   <div id="workspace" class="workspace">
     <main class="stage">
-      <!-- ==================== TAB 1: CHỨC NĂNG LẦN 1 (CHẠY THẬT TRÊN CHIP) ==================== -->
+      <!-- ==================== TAB 1: TÀI KHOẢN & MÃ PIN ==================== -->
       <section id="tabPinInfo" class="tab-view">
 
         <!-- Trạng thái 0: Chưa cắm thẻ -->
         <div id="boxUnconnected" class="card empty-card">
-          <div class="kicker">Sẵn sàng kết nối</div>
-          <h2>Chưa có thẻ trong khe đọc</h2>
+          <div class="kicker">Chào mừng đến trạm Kiosk</div>
+          <h2>Vui lòng cắm thẻ vào khe đọc</h2>
           <p class="muted">
-            Chọn <strong>Cắm thẻ trắng</strong> để tự tạo mã PIN mới từ đầu, hoặc <strong>Nạp nhanh thẻ mẫu</strong> để mở sẵn thẻ có mã PIN <code>123456</code> và thông tin chủ thẻ lưu trên EEPROM.
+            Đặt thẻ thành viên của bạn lên đầu đọc để bắt đầu sử dụng dịch vụ thuê xe điện và đổi pin.
           </p>
           <div class="btn-group">
-            <button id="btnWelcomeBlank" class="btn btn-primary">Cắm thẻ trắng (Tạo PIN mới)</button>
-            <button id="btnWelcomeSample" class="btn btn-outline">Nạp nhanh thẻ mẫu</button>
+            <button id="btnWelcomeConnect" class="btn btn-primary">Cắm thẻ vào khe đọc</button>
           </div>
         </div>
 
-        <!-- Trạng thái 1: Thẻ trắng -> Tạo mã PIN (CREATE_PIN 0x10) -->
+        <!-- Trạng thái 0b: Thẻ trắng chưa phát hành -->
+        <div id="boxUnissued" class="card empty-card hidden">
+          <div class="kicker">Thẻ chưa kích hoạt</div>
+          <h2>Thẻ này chưa được đăng ký gói thành viên</h2>
+          <p class="muted">
+            Vui lòng mang thẻ đến quầy nhân viên để khai báo thông tin cá nhân, chọn gói thành viên và cấp phát thẻ trước khi đặt mã PIN sử dụng.
+          </p>
+        </div>
+
+        <!-- Trạng thái 1: Thẻ đã phát hành -> Lần đầu khách hàng tự tạo mã PIN -->
         <div id="boxCreatePin" class="card narrow-card hidden">
           <div class="card-head">
             <div>
-              <div class="kicker">Bước 1 · Khởi tạo thẻ · <span class="mono">INS 0x10</span></div>
-              <h2>Tạo mã PIN chủ thẻ</h2>
+              <div class="kicker">Kích hoạt lần đầu · Đăng ký mã PIN</div>
+              <h2>Tạo mã PIN cá nhân của bạn</h2>
             </div>
           </div>
-          <p class="muted">Thẻ này chưa được đặt mã PIN. Nhập mã PIN gồm <strong>4 đến 8 chữ số</strong> (tối đa 3 lần nhập sai trước khi thẻ tự khóa).</p>
+          <p class="muted">
+            Thẻ của bạn đã được đăng ký gói <strong id="createPinTierHint">Thường</strong>. Vui lòng tự nhập mã PIN bảo mật gồm <strong>4 đến 8 chữ số</strong> (nhập sai quá 3 lần thẻ sẽ tự khóa).
+          </p>
           <form id="formCreatePin" class="stack-form">
             <div class="field">
               <div class="field-top">
@@ -120,23 +127,23 @@
               <label for="newCardPinConfirm">Xác nhận lại mã PIN</label>
               <input id="newCardPinConfirm" type="password" inputmode="numeric" maxlength="8" class="input input-mono" placeholder="Nhập lại mã PIN" required>
             </div>
-            <button type="submit" class="btn btn-primary btn-block">Lưu mã PIN lên thẻ</button>
+            <button type="submit" class="btn btn-primary btn-block">Kích hoạt thẻ với mã PIN này</button>
           </form>
         </div>
 
-        <!-- Trạng thái 2: Đã có PIN -> Kiểm tra mã PIN (VERIFY_PIN 0x11) -->
+        <!-- Trạng thái 2: Đã có PIN -> Kiểm tra mã PIN -->
         <div id="boxVerifyPin" class="card narrow-card hidden">
           <div class="card-head">
             <div>
-              <div class="kicker">Xác thực chủ thẻ · <span class="mono">INS 0x11</span></div>
+              <div class="kicker">Đăng nhập thành viên</div>
               <h2>Nhập mã PIN để mở thẻ</h2>
             </div>
             <div id="triesIndicator" class="tries-badge">Còn 3 / 3 lượt</div>
           </div>
 
           <div id="lockedAlert" class="alert-danger hidden">
-            <strong>Thẻ đã tự động khóa (SW = 6983)</strong>
-            <p>Đã nhập sai mã PIN 3 lần liên tiếp. Mọi thao tác đọc/ghi dữ liệu trên chip đều bị từ chối cho tới khi Quản trị viên mở khóa bằng mã PUK bên dưới.</p>
+            <strong>Thẻ đã bị khóa tạm thời</strong>
+            <p>Bạn đã nhập sai mã PIN 3 lần liên tiếp. Vui lòng mang thẻ đến quầy nhân viên để được hỗ trợ mở khóa và đặt lại mã PIN mới.</p>
           </div>
 
           <div class="pin-layout">
@@ -148,9 +155,8 @@
               <input id="verifyPinInput" type="password" inputmode="numeric" maxlength="8" class="input input-pin" placeholder="••••••" autocomplete="off">
               <div class="btn-group" style="margin-top:12px;">
                 <button id="btnDoVerify" class="btn btn-primary" style="flex:1;">Đăng nhập thẻ</button>
-                <button id="btnTryWrongPin" type="button" class="btn btn-outline" title="Gửi nhanh PIN sai 000000 để demo khóa sau 3 lần">Thử PIN sai</button>
+                <button id="btnTryWrongPin" type="button" class="btn btn-outline" title="Thử nhập sai PIN để kiểm tra khóa sau 3 lần">Thử PIN sai</button>
               </div>
-              <p class="hint">Thẻ mẫu mặc định có PIN: <code>123456</code></p>
             </div>
 
             <div class="keypad" id="keypad">
@@ -168,26 +174,14 @@
               <button type="button" class="k-btn k-fn" data-k="back">Lùi</button>
             </div>
           </div>
-
-          <!-- Khung Mở khóa PUK khi thẻ bị khóa -->
-          <div id="unblockPanel" class="unblock-box hidden">
-            <div class="kicker">Khôi phục Quản trị viên · <span class="mono">INS 0x13</span></div>
-            <h4>Mở khóa thẻ bằng mã PUK</h4>
-            <p class="hint">Mã PUK mặc định: <code>87654321</code> — khôi phục lượt thử về 3/3 và giữ nguyên toàn bộ thông tin trên EEPROM.</p>
-            <form id="formUnblock" class="unblock-form">
-              <input id="unblockPuk" class="input input-mono" value="87654321" maxlength="8" placeholder="PUK 8 số" required>
-              <input id="unblockNewPin" class="input input-mono" value="123456" maxlength="8" placeholder="PIN mới (4–8 số)" required>
-              <button type="submit" class="btn btn-danger">Mở khóa thẻ</button>
-            </form>
-          </div>
         </div>
 
-        <!-- Trạng thái 3: Đã đăng nhập -> Tổng quan EEPROM + Sub-tabs rõ ràng -->
+        <!-- Trạng thái 3: Đã đăng nhập -->
         <div id="boxAuthenticated" class="hidden">
           <div class="card member-card">
             <div class="member-main">
               <div class="member-top">
-                <h2 id="dispFullName">(Chưa lưu thông tin trên thẻ)</h2>
+                <h2 id="dispFullName">(Chưa có thông tin trên thẻ)</h2>
                 <span id="dispTierBadge" class="badge-neutral">Hạng: Thường</span>
               </div>
               <div class="member-meta">
@@ -197,71 +191,54 @@
               </div>
             </div>
             <div class="member-actions">
-              <button id="btnReadFromCard" class="btn btn-outline btn-sm">Đọc lại từ EEPROM</button>
+              <button id="btnReadFromCard" class="btn btn-outline btn-sm">Làm mới từ thẻ</button>
               <button id="btnLogout" class="btn btn-outline btn-sm">Đăng xuất</button>
             </div>
           </div>
 
-          <!-- Sub-tabs để mỗi form rộng rãi, dễ dùng -->
           <div class="sub-nav" id="authSubNav">
-            <button type="button" class="sub-tab active" data-sub="subPanelInfo">Thông tin chủ thẻ (EEPROM)</button>
-            <button type="button" class="sub-tab" data-sub="subPanelPin">Thay đổi mã PIN</button>
+            <button type="button" class="sub-tab active" data-sub="subPanelInfo">Thông tin chủ thẻ</button>
+            <button type="button" class="sub-tab" data-sub="subPanelPin">Đổi mã PIN</button>
           </div>
 
           <div id="subPanelInfo" class="card sub-panel">
             <div class="card-head">
               <div>
-                <div class="kicker">Lưu trữ bền vững trên chip · <span class="mono">INS 0x20 / 0x21</span></div>
-                <h3>Cập nhật thông tin chủ thẻ</h3>
+                <div class="kicker">Hồ sơ thành viên</div>
+                <h3>Thông tin chủ thẻ</h3>
               </div>
             </div>
-            <p class="muted">Dữ liệu được đóng gói nhị phân và ghi trực tiếp vào bộ nhớ <strong>EEPROM</strong> (rút thẻ ra cắm lại vẫn còn nguyên).</p>
+            <p class="muted">Bạn có thể cập nhật thông tin cá nhân cơ bản. Việc nâng hoặc hạ hạng thành viên do nhân viên quầy thực hiện.</p>
             <form id="formSaveInfo" class="stack-form">
               <div class="form-row-2">
                 <div class="field">
-                  <div class="field-top">
-                    <label for="inpCid">Mã khách hàng</label>
-                    <span id="cntCid" class="byte-count">0/20B</span>
-                  </div>
+                  <label for="inpCid">Mã khách hàng</label>
                   <input id="inpCid" class="input" placeholder="VD: KH-2026-001" required>
                 </div>
                 <div class="field">
-                  <label for="inpTier">Phân hạng thẻ</label>
-                  <select id="inpTier" class="input">
-                    <option value="0">Thường (0% chiết khấu)</option>
-                    <option value="1">Vé tháng (20% chiết khấu)</option>
-                    <option value="2">VIP (40% chiết khấu)</option>
-                  </select>
+                  <label for="dispTierReadonly">Gói / Hạng thành viên</label>
+                  <input id="dispTierReadonly" class="input" value="Thường (0% ưu đãi)" readonly disabled>
                 </div>
               </div>
 
               <div class="field">
-                <div class="field-top">
-                  <label for="inpName">Họ và tên (UTF-8)</label>
-                  <span id="cntName" class="byte-count">0/64B</span>
-                </div>
+                <label for="inpName">Họ và tên</label>
                 <input id="inpName" class="input" placeholder="VD: Phạm Viết Hùng" required>
               </div>
 
               <div class="form-row-2">
                 <div class="field">
-                  <div class="field-top">
-                    <label for="inpDob">Ngày sinh</label>
-                    <span id="cntDob" class="byte-count">0/12B</span>
-                  </div>
+                  <label for="inpDob">Ngày sinh</label>
                   <input id="inpDob" class="input" placeholder="DD/MM/YYYY" required>
                 </div>
                 <div class="field">
-                  <div class="field-top">
-                    <label for="inpCccd">CCCD / GPLX</label>
-                    <span id="cntCccd" class="byte-count">0/20B</span>
-                  </div>
+                  <label for="inpCccd">CCCD / GPLX</label>
                   <input id="inpCccd" class="input" placeholder="022204001234" required>
                 </div>
               </div>
 
               <div class="form-footer">
-                <button type="submit" class="btn btn-primary">Ghi thông tin xuống thẻ</button>
+                <button type="submit" class="btn btn-primary">Lưu cập nhật</button>
               </div>
             </form>
           </div>
@@ -269,11 +246,11 @@
           <div id="subPanelPin" class="card sub-panel hidden">
             <div class="card-head">
               <div>
-                <div class="kicker">Bảo mật chủ thẻ · <span class="mono">INS 0x12</span></div>
+                <div class="kicker">Bảo mật tài khoản</div>
                 <h3>Thay đổi mã PIN</h3>
               </div>
             </div>
-            <p class="muted">Chip xác thực mã PIN hiện tại trước khi ghi đè mã PIN mới trong giao dịch nguyên tử (nhập sai PIN cũ vẫn bị trừ lượt thử).</p>
+            <p class="muted">Vui lòng nhập đúng mã PIN hiện tại trước khi đổi sang mã PIN mới.</p>
             <form id="formChangePin" class="stack-form">
               <div class="field">
                 <div class="field-top">
@@ -293,88 +270,81 @@
                 </div>
               </div>
               <div class="form-footer">
-                <button type="submit" class="btn btn-primary">Cập nhật mã PIN mới</button>
+                <button type="submit" class="btn btn-primary">Cập nhật mã PIN</button>
               </div>
             </form>
           </div>
         </div>
       </section>
 
-      <!-- ==================== TAB 2: THUÊ & TRẢ XE ĐIỆN (CHẠY THẬT TRÊN CHIP) ==================== -->
+      <!-- ==================== TAB 2: THUÊ & TRẢ XE ĐIỆN ==================== -->
       <section id="tabRentLive" class="tab-view hidden">
 
-        <!-- Yêu cầu đăng nhập trước khi thuê/trả xe -->
         <div id="rentLockedBox" class="card empty-card">
-          <div class="kicker">Yêu cầu xác thực · <span class="mono">INS 0x30 / 0x31 / 0x33</span></div>
-          <h2>Cần cắm thẻ và xác thực mã PIN</h2>
+          <div class="kicker">Yêu cầu đăng nhập</div>
+          <h2>Vui lòng cắm thẻ và nhập mã PIN</h2>
           <p class="muted">
-            Mọi lệnh đọc/ghi trạng thái thuê xe và tính cước trên chip đều yêu cầu phiên đăng nhập mã PIN hợp lệ.
+            Bạn cần kích hoạt thẻ và đăng nhập bằng mã PIN cá nhân trước khi nhận hoặc trả xe tại trạm.
           </p>
           <div class="btn-group">
-            <button id="btnRentGoAuth" type="button" class="btn btn-primary">Quay lại màn hình PIN</button>
-            <button id="btnRentQuickSample" type="button" class="btn btn-outline">Nạp nhanh thẻ mẫu (PIN 123456)</button>
+            <button id="btnRentGoAuth" type="button" class="btn btn-primary">Quay lại màn hình tài khoản</button>
           </div>
         </div>
 
-        <!-- Nội dung chính khi đã xác thực PIN -->
         <div id="rentMainBox" class="hidden">
-
-          <!-- Thẻ trạng thái thuê xe đọc trực tiếp từ EEPROM -->
           <div class="card member-card">
             <div class="member-main">
               <div class="member-top">
                 <h2 id="rentStatusTitle">Sẵn sàng nhận xe điện</h2>
-                <span id="rentTierBadge" class="badge-neutral">Hạng: Thường (0% chiết khấu)</span>
+                <span id="rentTierBadge" class="badge-neutral">Hạng: Thường (0% ưu đãi)</span>
               </div>
               <div class="member-meta">
-                <div class="meta-item"><span class="meta-k">Trạng thái chip</span><span id="rentChipState" class="status-val"><span class="dot dot-ok"></span>Rảnh (0x00)</span></div>
+                <div class="meta-item"><span class="meta-k">Trạng thái</span><span id="rentChipState" class="status-val"><span class="dot dot-ok"></span>Chưa thuê xe</span></div>
                 <div class="meta-item"><span class="meta-k">Mã xe</span><code id="rentVehDisp">—</code></div>
-                <div class="meta-item"><span class="meta-k">Seri pin</span><code id="rentBatDisp">—</code></div>
+                <div class="meta-item"><span class="meta-k">Mã pin</span><code id="rentBatDisp">—</code></div>
                 <div class="meta-item"><span class="meta-k">Thời gian nhận xe</span><span id="rentTimeDisp">—</span></div>
               </div>
             </div>
             <div class="member-actions">
-              <button id="btnReadRental" type="button" class="btn btn-outline btn-sm">Đọc lại từ EEPROM</button>
+              <button id="btnReadRental" type="button" class="btn btn-outline btn-sm">Cập nhật trạng thái</button>
             </div>
           </div>
 
-          <!-- Khu vực 1: Chọn xe để mượn (hiển thị khi chip đang Rảnh) -->
           <div id="rentFleetCard" class="card" style="margin-top:16px;">
             <div class="card-head">
               <div>
-                <div class="kicker">Mượn xe điện · <span class="mono">INS 0x31 (RENT_VEHICLE)</span></div>
-                <h3>Chọn xe điện tại trạm để nhận xe</h3>
+                <div class="kicker">Nhận xe tại trạm</div>
+                <h3>Chọn xe điện muốn thuê</h3>
               </div>
             </div>
             <p class="muted">
-              Khi bấm <strong>Nhận xe</strong>, Kiosk gửi <code>checkoutTs</code>, <code>Mã xe</code>, <code>Mã seri pin</code> xuống chip để ghi nguyên tử vào EEPROM. Đơn giá: <strong>5.000 đ / block 15 phút</strong> (làm tròn lên, tối thiểu 1 block).
+              Đơn giá thuê: <strong>5.000 đ / 15 phút</strong> (tối thiểu 5.000 đ). Hệ thống tự động áp dụng ưu đãi theo hạng thành viên của bạn.
             </p>
             <div id="fleetGrid" class="mock-grid"></div>
           </div>
 
-          <!-- Khu vực 2: Trả xe & Tính cước trên chip (hiển thị khi chip đang Đang thuê) -->
           <div id="rentReturnCard" class="card hidden" style="margin-top:16px;">
             <div class="card-head">
               <div>
-                <div class="kicker">Trả xe &amp; Tính cước trên chip · <span class="mono">INS 0x33 (RETURN_VEHICLE)</span></div>
+                <div class="kicker">Trả xe &amp; Thanh toán</div>
                 <h3>Xác nhận trả xe điện</h3>
               </div>
             </div>
             <p class="muted">
-              Chip tự tính thời lượng từ <code>checkoutTs</code> lưu trên EEPROM đến <code>returnTs</code>, quy đổi block 15 phút (5.000 đ/block) và trừ chiết khấu theo hạng thẻ (<strong>Thường 0% · Vé tháng 20% · VIP 40%</strong>).
+              Hệ thống tự động tính tiền theo thời gian đã thuê và áp dụng ưu đãi hạng thẻ (<strong>Thường 0% · Vé tháng 20% · VIP 40%</strong>).
             </p>
 
             <div class="sim-duration-box">
               <div class="field-top">
-                <label>Chọn thời lượng thuê để demo tính cước</label>
-                <span id="simPreviewHint" class="byte-count">Chế độ: Thời gian thực</span>
+                <label>Chọn thời lượng thuê</label>
+                <span id="simPreviewHint" class="byte-count">Thời gian thực</span>
               </div>
               <div class="pill-group" id="simDurationPills">
                 <button type="button" class="pill-btn active" data-min="-1">Thời gian thực</button>
-                <button type="button" class="pill-btn" data-min="15">+15 phút (1 block)</button>
-                <button type="button" class="pill-btn" data-min="30">+30 phút (2 block)</button>
-                <button type="button" class="pill-btn" data-min="65">+65 phút (5 block)</button>
-                <button type="button" class="pill-btn" data-min="135">+2h15p (9 block)</button>
+                <button type="button" class="pill-btn" data-min="15">+15 phút</button>
+                <button type="button" class="pill-btn" data-min="30">+30 phút</button>
+                <button type="button" class="pill-btn" data-min="65">+65 phút</button>
+                <button type="button" class="pill-btn" data-min="135">+2 giờ 15 phút</button>
               </div>
               <div class="custom-min-row">
                 <label for="inpCustomMinutes">Hoặc nhập số phút tùy chỉnh:</label>
@@ -383,71 +353,69 @@
             </div>
 
             <div class="form-footer" style="margin-top:16px;">
-              <button id="btnReturnVehicle" type="button" class="btn btn-primary">Trả xe &amp; Tính cước trên chip</button>
+              <button id="btnReturnVehicle" type="button" class="btn btn-primary">Xác nhận trả xe</button>
             </div>
           </div>
 
-          <!-- Khu vực 3: Biên lai cước phí trả về trực tiếp từ chip -->
           <div id="rentReceiptCard" class="card receipt-card hidden" style="margin-top:16px;">
             <div class="card-head">
               <div>
-                <div class="kicker">Biên lai tính cước từ R-APDU (22 byte) · <span class="mono">INS 0x33</span></div>
-                <h3>Kết quả tính cước trực tiếp trên chip</h3>
+                <div class="kicker">Biên lai chuyến đi</div>
+                <h3>Chi tiết cước phí thanh toán</h3>
               </div>
               <button id="btnCloseReceipt" type="button" class="btn btn-ghost btn-sm">Ẩn biên lai</button>
             </div>
             <div class="receipt-grid">
-              <div class="receipt-row"><span>Mã xe / Seri pin</span><code id="rcptVehBat">—</code></div>
-              <div class="receipt-row"><span>Thời lượng thuê</span><strong id="rcptDuration">—</strong></div>
-              <div class="receipt-row"><span>Số block tính cước (15 phút/block)</span><strong id="rcptBlocks">—</strong></div>
-              <div class="receipt-row"><span>Cước gốc (5.000 đ × số block)</span><span id="rcptGross" class="mono">—</span></div>
-              <div class="receipt-row"><span>Chiết khấu hạng thẻ (<span id="rcptTierInfo">—</span>)</span><span id="rcptDiscount" class="mono text-ok">—</span></div>
-              <div class="receipt-row receipt-total"><span>Tổng cước thanh toán</span><strong id="rcptFinal" class="mono">—</strong></div>
+              <div class="receipt-row"><span>Mã xe / Mã pin</span><code id="rcptVehBat">—</code></div>
+              <div class="receipt-row"><span>Thời gian thuê</span><strong id="rcptDuration">—</strong></div>
+              <div class="receipt-row"><span>Số lượt tính cước (15 phút/lượt)</span><strong id="rcptBlocks">—</strong></div>
+              <div class="receipt-row"><span>Giá gốc (5.000 đ / 15 phút)</span><span id="rcptGross" class="mono">—</span></div>
+              <div class="receipt-row"><span>Ưu đãi hạng thẻ (<span id="rcptTierInfo">—</span>)</span><span id="rcptDiscount" class="mono text-ok">—</span></div>
+              <div class="receipt-row receipt-total"><span>Tổng tiền thanh toán</span><strong id="rcptFinal" class="mono">—</strong></div>
             </div>
           </div>
-
         </div>
       </section>
 
-      <!-- ==================== TAB 3: GIAO DIỆN ĐỔI PIN & ECO-POINTS (LẦN 2) ==================== -->
+      <!-- ==================== TAB 3: ĐỔI PIN & ĐIỂM THƯỞNG (SẮP RA MẮT) ==================== -->
       <section id="tabSwapMock" class="tab-view hidden">
         <div class="notice-bar">
-          <strong>Phạm vi Lần 2:</strong> Khung giao diện Trạm Đổi pin nhanh, Đối chiếu seri pin &amp; Cộng điểm thưởng Eco-Points.
+          <strong>Tính năng sắp ra mắt:</strong> Đổi pin nhanh tại tủ tự động và tích điểm thưởng Eco-Points.
         </div>
         <div class="card">
-          <h3>Đổi pin nhanh tại tủ pin</h3>
+          <h3>Đổi pin nhanh tại trạm</h3>
           <div class="form-row-2" style="margin-top:12px;">
             <div class="mock-item">
-              <div class="mock-title">1. Đối chiếu mã seri pin</div>
-              <p class="muted">Trạm đọc seri viên pin khách trả để đối chiếu với <code>batterySerial</code> lưu trên chip nhằm chống tráo pin giả.</p>
-              <code>BAT-2026-0001 == BAT-2026-0001</code>
+              <div class="mock-title">1. Kiểm tra mã pin</div>
+              <p class="muted">Trạm tự động đối chiếu mã pin bạn mang trả với mã pin đã ghi nhận khi nhận xe.</p>
+              <code>BAT-2026-0001</code>
             </div>
             <div class="mock-item">
-              <div class="mock-title">2. Kiểm tra dung lượng &ge; 15%</div>
-              <p class="muted">Nếu dung lượng pin trả <strong>&ge; 15%</strong>, chip cộng <strong>+10 Eco-Points</strong> và cho phép đổi sang tiền ví (1 điểm = 1.000 đ).</p>
-              <button class="btn btn-outline btn-sm" disabled>Xác nhận Đổi pin (Lần 2)</button>
+              <div class="mock-title">2. Tặng điểm thưởng &ge; 15%</div>
+              <p class="muted">Nếu pin trả còn từ <strong>15% trở lên</strong>, bạn được tặng <strong>+10 Eco-Points</strong> để đổi tiền vào ví (1 điểm = 1.000 đ).</p>
+              <button class="btn btn-outline btn-sm" disabled>Đổi pin (Sắp ra mắt)</button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- ==================== TAB 4: GIAO DIỆN VÍ & LOG 5 GIAO DỊCH (LẦN 2) ==================== -->
+      <!-- ==================== TAB 4: VÍ ĐIỆN TỬ & LỊCH SỬ (SẮP RA MẮT) ==================== -->
       <section id="tabWalletMock" class="tab-view hidden">
         <div class="notice-bar">
-          <strong>Phạm vi Lần 2:</strong> Ví điện tử nguyên tử (Atomic Transaction), Chữ ký số RSA-1024 &amp; Nhật ký 5 giao dịch trên EEPROM.
+          <strong>Tính năng sắp ra mắt:</strong> Ví điện tử thanh toán cước và tra cứu 5 giao dịch gần nhất.
         </div>
         <div class="card">
           <div class="form-row-2">
             <div class="mock-item">
-              <div class="mock-title">Ví điện tử &amp; Chữ ký số RSA</div>
-              <p class="muted">Nạp tiền và thanh toán cước bọc trong <code>JCSystem.beginTransaction()</code> và ký xác thực bằng khóa RSA trên thẻ.</p>
+              <div class="mock-title">Ví điện tử</div>
+              <p class="muted">Nạp tiền vào thẻ và thanh toán cước thuê xe nhanh chóng, an toàn.</p>
               <div class="mock-balance">Số dư mẫu: 200.000 đ</div>
-              <button class="btn btn-outline btn-sm" disabled>Nạp tiền ví (Lần 2)</button>
+              <button class="btn btn-outline btn-sm" disabled>Nạp tiền vào ví (Sắp ra mắt)</button>
             </div>
             <div class="mock-item">
-              <div class="mock-title">Nhật ký 5 giao dịch gần nhất</div>
-              <p class="muted">Lưu xoay vòng 5 giao dịch gần nhất trực tiếp vào bộ nhớ EEPROM; giao dịch thứ 6 tự ghi đè giao dịch cũ nhất.</p>
-              <code>[Ring Buffer 5 slots — Lần 2]</code>
+              <div class="mock-title">Lịch sử 5 giao dịch gần nhất</div>
+              <p class="muted">Lưu trực tiếp 5 giao dịch gần nhất ngay trên thẻ để bạn tra cứu bất cứ lúc nào.</p>
+              <code>Chưa có dữ liệu (Sắp ra mắt)</code>
             </div>
           </div>
         </div>

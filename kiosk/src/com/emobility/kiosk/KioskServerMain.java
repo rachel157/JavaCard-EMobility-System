@@ -20,20 +20,25 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * Máy chủ HTTP cục bộ (JDK 8 HttpServer) phục vụ giao diện phần mềm Kiosk cho Báo cáo Lần 1.
+ * Máy chủ HTTP cục bộ (JDK 8 HttpServer) phục vụ giao diện phần mềm Kiosk.
  */
 public class KioskServerMain {
     public static HttpServer startServer(int port, Path webDir) throws IOException {
+        return startServer(port, webDir, Paths.get("data/station-store.json"));
+    }
+
+    public static HttpServer startServer(int port, Path webDir, Path storePath) throws IOException {
         final Path webRoot = webDir.toAbsolutePath().normalize();
         final CardManager card = new CardManager();
+        final StationStore store = new StationStore(storePath);
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-        server.createContext("/api/", new ApiHandler(card));
+        server.createContext("/api/", new ApiHandler(card, store));
         server.createContext("/", new StaticHandler(webRoot));
         server.setExecutor(Executors.newFixedThreadPool(4, new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
-                Thread t = new Thread(r, "kiosk-m1-worker");
+                Thread t = new Thread(r, "kiosk-worker");
                 t.setDaemon(true);
                 return t;
             }
@@ -45,24 +50,30 @@ public class KioskServerMain {
     public static void main(String[] args) throws Exception {
         int port = 8090;
         Path webDir = Paths.get("kiosk/web");
+        Path storePath = Paths.get("data/station-store.json");
         for (String arg : args) {
             if (arg.startsWith("--port=")) port = Integer.parseInt(arg.substring("--port=".length()));
             else if (arg.startsWith("--web-dir=")) webDir = Paths.get(arg.substring("--web-dir=".length()));
+            else if (arg.startsWith("--store=")) storePath = Paths.get(arg.substring("--store=".length()));
         }
-        HttpServer server = startServer(port, webDir);
+        HttpServer server = startServer(port, webDir, storePath);
+        int actualPort = server.getAddress().getPort();
         System.out.println("==================================================================");
-        System.out.println("  JavaCard E-Mobility Kiosk — BAO CAO LAN 1 READY");
-        System.out.println("  Mo trinh duyet tai: http://localhost:" + server.getAddress().getPort());
+        System.out.println("  E-Mobility Kiosk Server READY");
+        System.out.println("  Kiosk Khach hang : http://localhost:" + actualPort + "/");
+        System.out.println("  Quay Quan tri    : http://localhost:" + actualPort + "/admin");
         System.out.println("  Nhan Ctrl+C de dung.");
         System.out.println("==================================================================");
     }
 
     private static final class ApiHandler implements HttpHandler {
         private final CardManager card;
+        private final StationStore store;
         private final List<Map<String, Object>> fleet;
 
-        ApiHandler(CardManager card) {
+        ApiHandler(CardManager card, StationStore store) {
             this.card = card;
+            this.store = store;
             this.fleet = createDefaultFleet();
         }
 
@@ -129,7 +140,8 @@ public class KioskServerMain {
                 return buildState();
             }
             if ("POST".equals(method) && "/api/card/sample".equals(path)) {
-                card.initSampleCard();
+                Map<String, Object> sampleRec = card.initSampleCard();
+                store.upsertCard(sampleRec);
                 return buildState();
             }
             if ("POST".equals(method) && "/api/pin/create".equals(path)) {
@@ -145,8 +157,15 @@ public class KioskServerMain {
                 return buildState();
             }
             if ("POST".equals(method) && "/api/pin/unblock".equals(path)) {
-                card.unblockPin(str(b, "puk", ""), str(b, "newPin", ""));
+                card.unblockPin(str(b, "puk", ""));
                 return buildState();
+            }
+            if ("POST".equals(method) && "/api/admin/unblock".equals(path)) {
+                card.unblockPin(str(b, "puk", ""));
+                Map<String, Object> out = new LinkedHashMap<String, Object>();
+                out.put("state", buildState());
+                out.put("admin", buildAdminSnapshot());
+                return out;
             }
             if ("POST".equals(method) && "/api/pin/logout".equals(path)) {
                 card.logout();
@@ -156,10 +175,59 @@ public class KioskServerMain {
                 return card.readInfo();
             }
             if ("POST".equals(method) && "/api/info".equals(path)) {
-                long t = num(b, "tier", 0L);
-                card.saveInfo((int) t, str(b, "customerId", ""), str(b, "fullName", ""),
-                        str(b, "dob", ""), str(b, "idNumber", ""));
+                String cid = str(b, "customerId", "");
+                String name = str(b, "fullName", "");
+                String dob = str(b, "dob", "");
+                String cccd = str(b, "idNumber", "");
+                card.saveInfo(cid, name, dob, cccd);
+                Map<String, Object> cs = card.getCardStatus();
+                String uid = str(cs, "cardUid", "");
+                store.updateInfo(uid, cid, name, dob, cccd);
                 return card.readInfo();
+            }
+            if ("GET".equals(method) && "/api/admin/cards".equals(path)) {
+                return buildAdminSnapshot();
+            }
+            if ("POST".equals(method) && "/api/admin/issue".equals(path)) {
+                String puk = str(b, "puk", "").trim();
+                if (puk.isEmpty()) puk = CardManager.generateRandomPuk();
+                int tier = (int) num(b, "tier", 0L);
+                String cid = str(b, "customerId", "").trim();
+                String name = str(b, "fullName", "").trim();
+                String dob = str(b, "dob", "").trim();
+                String cccd = str(b, "idNumber", "").trim();
+
+                String uid = card.issueCard(puk, tier, cid, name, dob, cccd);
+                Map<String, Object> rec = new LinkedHashMap<String, Object>();
+                rec.put("cardUid", uid);
+                rec.put("puk", puk);
+                rec.put("tier", Long.valueOf(tier));
+                rec.put("tierName", CardManager.tierName(tier));
+                rec.put("customerId", cid);
+                rec.put("fullName", name);
+                rec.put("dob", dob);
+                rec.put("idNumber", cccd);
+                rec.put("issuedAt", Long.valueOf(System.currentTimeMillis() / 1000L));
+                store.upsertCard(rec);
+
+                Map<String, Object> out = new LinkedHashMap<String, Object>();
+                out.put("issued", rec);
+                out.put("state", buildState());
+                out.put("admin", buildAdminSnapshot());
+                return out;
+            }
+            if ("POST".equals(method) && "/api/admin/tier".equals(path)) {
+                int tier = (int) num(b, "tier", 0L);
+                String puk = str(b, "puk", "").trim();
+                card.setTier(tier, puk);
+                Map<String, Object> cs = card.getCardStatus();
+                String uid = str(cs, "cardUid", "");
+                store.updateTier(uid, tier, CardManager.tierName(tier));
+
+                Map<String, Object> out = new LinkedHashMap<String, Object>();
+                out.put("state", buildState());
+                out.put("admin", buildAdminSnapshot());
+                return out;
             }
             if ("GET".equals(method) && "/api/rental".equals(path)) {
                 return card.getRentalState();
@@ -232,6 +300,19 @@ public class KioskServerMain {
             }
             return st;
         }
+
+        private Map<String, Object> buildAdminSnapshot() throws Exception {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            String uid = "";
+            if (card.isConnected()) {
+                Map<String, Object> cs = card.getCardStatus();
+                uid = str(cs, "cardUid", "");
+            }
+            out.put("currentUid", uid);
+            out.put("currentCardRecord", uid.isEmpty() ? null : store.findByUid(uid));
+            out.put("cards", store.listCards());
+            return out;
+        }
     }
 
     private static final class StaticHandler implements HttpHandler {
@@ -245,7 +326,10 @@ public class KioskServerMain {
                 ex.sendResponseHeaders(403, -1);
                 return;
             }
-            Path target = root.resolve(raw.equals("/") ? "index.html" : raw.substring(1)).normalize();
+            String rel = raw.equals("/") ? "index.html"
+                    : (raw.equals("/admin") || raw.equals("/admin/")) ? "admin.html"
+                    : raw.substring(1);
+            Path target = root.resolve(rel).normalize();
             if (!target.startsWith(root) || !Files.exists(target) || Files.isDirectory(target)) {
                 ex.sendResponseHeaders(404, -1);
                 return;

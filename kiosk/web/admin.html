@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>E-Mobility Admin — Quầy Quản Trị Viên</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-title">
+          <span class="brand-name">E-Mobility Admin</span>
+          <span class="brand-sep">/</span>
+          <span class="brand-scope">Quầy Quản Trị Viên</span>
+        </div>
+        <div class="brand-sub">Cấp phát thẻ mới, quản lý gói thành viên &amp; mở khóa PUK theo Card UID</div>
+      </div>
+
+      <div class="topbar-actions">
+        <select id="modeSelect" class="select-sm" title="Chế độ kết nối thẻ">
+          <option value="sim">Thẻ ảo mô phỏng</option>
+          <option value="pcsc">Đầu đọc thẻ vật lý</option>
+        </select>
+        <select id="readerSelect" class="select-sm hidden" title="Chọn đầu đọc thẻ"></select>
+        <button id="btnConnect" class="btn btn-primary btn-sm">Cắm thẻ</button>
+        <button id="btnDisconnect" class="btn btn-outline btn-sm hidden">Rút thẻ</button>
+        <button id="btnAdminBlank" class="btn btn-outline btn-sm">Phôi thẻ trắng mới</button>
+        <button id="btnInitSample" class="btn btn-outline btn-sm" title="Tạo nhanh 1 thẻ mẫu đã kích hoạt (PIN: 123456)">Nạp thẻ mẫu</button>
+        <button id="btnToggleApdu" class="btn btn-ghost btn-sm" type="button">Ẩn APDU Log</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Thanh trạng thái Quản trị -->
+  <div class="status-strip">
+    <div class="status-strip-inner">
+      <div class="status-cells">
+        <div class="status-cell">
+          <span class="status-label">Kết nối</span>
+          <span id="stConn" class="status-val"><span class="dot dot-muted"></span>Chưa cắm thẻ</span>
+        </div>
+        <div class="status-cell">
+          <span class="status-label">Card UID</span>
+          <span id="stUid" class="status-val mono">—</span>
+        </div>
+        <div class="status-cell">
+          <span class="status-label">Trạng thái</span>
+          <span id="stCardState" class="status-val"><span class="dot dot-muted"></span>—</span>
+        </div>
+        <div class="status-cell">
+          <span class="status-label">PUK còn lại</span>
+          <span id="stPukTries" class="status-val">—</span>
+        </div>
+      </div>
+      <div id="toastMsg" class="toast-msg hidden" role="status"></div>
+    </div>
+  </div>
+
+  <div id="workspace" class="workspace">
+    <main class="stage">
+      <!-- Tổng quan thẻ đang cắm trên đầu đọc quầy Admin -->
+      <div class="card member-card">
+        <div class="member-main">
+          <div class="member-top">
+            <h2>Quầy Quản trị viên · Cấp phát &amp; Hỗ trợ thẻ</h2>
+            <span id="admCardBadge" class="badge-neutral">Chưa cắm thẻ</span>
+          </div>
+          <div class="member-meta">
+            <div class="meta-item"><span class="meta-k">Card UID</span><code id="admUidDisp">—</code></div>
+            <div class="meta-item"><span class="meta-k">Trạng thái</span><span id="admStateDisp">—</span></div>
+            <div class="meta-item"><span class="meta-k">Hạng hiện tại</span><span id="admTierDisp">—</span></div>
+            <div class="meta-item"><span class="meta-k">PUK còn lại</span><span id="admPukTriesDisp">—</span></div>
+          </div>
+        </div>
+        <div class="member-actions">
+          <a href="/" target="_blank" class="btn btn-outline btn-sm" style="text-decoration:none;">Mở Kiosk Khách hàng</a>
+        </div>
+      </div>
+
+      <!-- Khi chưa cắm thẻ -->
+      <div id="admUnconnectedBox" class="card empty-card" style="margin-top:16px;">
+        <div class="kicker">Chưa có thẻ trên đầu đọc</div>
+        <h3>Cắm thẻ hoặc lắp phôi trắng để thao tác</h3>
+        <p class="muted">
+          Cắm lại thẻ khách hàng cần hỗ trợ, hoặc bấm <strong>Phôi thẻ trắng mới</strong> để đăng ký gói và phát hành thẻ mới.
+        </p>
+        <div class="btn-group">
+          <button id="btnAdmConnect" type="button" class="btn btn-primary">Cắm thẻ hiện tại</button>
+          <button id="btnAdmNewBlank" type="button" class="btn btn-outline">Lắp phôi thẻ trắng mới</button>
+        </div>
+      </div>
+
+      <!-- Thông báo sau khi phát hành thành công -->
+      <div id="adminIssuedBanner" class="card receipt-card hidden" style="margin-top:16px;">
+        <div class="card-head">
+          <div>
+            <div class="kicker">Phát hành thẻ thành công</div>
+            <h3>Đã ghi hồ sơ &amp; gói thành viên xuống thẻ</h3>
+          </div>
+          <a href="/" target="_blank" class="btn btn-primary btn-sm" style="text-decoration:none;">Mở Kiosk Khách đặt PIN</a>
+        </div>
+        <div class="receipt-grid">
+          <div class="receipt-row"><span>Card UID</span><code id="issuedUidDisp">—</code></div>
+          <div class="receipt-row"><span>Khách hàng &amp; Gói</span><strong id="issuedOwnerDisp">—</strong></div>
+          <div class="receipt-row"><span>Mã PUK riêng của thẻ (lưu tại quầy Admin)</span><code id="issuedPukDisp">—</code></div>
+        </div>
+      </div>
+
+      <!-- Khu vực 1: Phát hành thẻ mới (khi đang cắm phôi trắng chưa phát hành) -->
+      <div id="adminIssueBox" class="card hidden" style="margin-top:16px;">
+        <div class="card-head">
+          <div>
+            <div class="kicker">Đăng ký gói &amp; Cấp thẻ mới</div>
+            <h3>Khai báo thông tin khách hàng</h3>
+          </div>
+        </div>
+        <p class="muted">
+          Khách hàng khai báo thông tin và gói thành viên tại quầy. Sau khi nhận thẻ, khách sẽ tự đặt mã PIN ở lần đầu cắm thẻ tại Kiosk Khách hàng.
+        </p>
+        <form id="formAdminIssue" class="stack-form">
+          <div class="form-row-2">
+            <div class="field">
+              <label for="admCid">Mã khách hàng</label>
+              <input id="admCid" class="input" placeholder="VD: KH-2026-002" required>
+            </div>
+            <div class="field">
+              <label for="admTier">Chọn gói thành viên</label>
+              <select id="admTier" class="input">
+                <option value="0">Thường (0% ưu đãi)</option>
+                <option value="1">Vé tháng (Giảm 20%)</option>
+                <option value="2">VIP (Giảm 40%)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="admName">Họ và tên</label>
+            <input id="admName" class="input" placeholder="VD: Nguyễn Minh Anh" required>
+          </div>
+
+          <div class="form-row-2">
+            <div class="field">
+              <label for="admDob">Ngày sinh</label>
+              <input id="admDob" class="input" placeholder="DD/MM/YYYY" required>
+            </div>
+            <div class="field">
+              <label for="admCccd">CCCD / GPLX</label>
+              <input id="admCccd" class="input" placeholder="022204009999" required>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-top">
+              <label for="admIssuePuk">Mã PUK bảo mật riêng cho thẻ (8 chữ số)</label>
+              <button id="btnGenRandomPuk" type="button" class="link-btn">Sinh PUK ngẫu nhiên</button>
+            </div>
+            <input id="admIssuePuk" class="input input-mono" maxlength="8" placeholder="8 chữ số PUK riêng cho thẻ này" required>
+          </div>
+
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary">Phát hành thẻ cho khách</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Khu vực 2: Hỗ trợ thẻ đã phát hành (Mở khóa PUK + Nâng/Hạ hạng) -->
+      <div id="adminManageBox" class="hidden" style="margin-top:16px;">
+        <div id="admLookupBanner" class="notice-bar hidden" style="margin-bottom:16px;">
+          <span id="admLookupText">Đã nhận diện thẻ trong hệ thống.</span>
+          <button id="btnFillMatchedPuk" type="button" class="btn btn-outline btn-sm" style="margin-left:10px;">Điền PUK của thẻ này</button>
+        </div>
+
+        <div class="form-row-2">
+          <div class="card">
+            <div class="kicker">Khôi phục khi quên hoặc khóa PIN</div>
+            <h3>Mở khóa thẻ bằng PUK</h3>
+            <p class="muted">Nhập đúng mã PUK riêng của thẻ. Mã PIN cũ sẽ được xóa để khách tự đặt lại mã PIN mới tại Kiosk (giữ nguyên toàn bộ hồ sơ và xe đang thuê).</p>
+            <form id="formAdmUnblock" class="stack-form">
+              <div class="field">
+                <label for="admUnblockPuk">Mã PUK của thẻ (8 chữ số)</label>
+                <input id="admUnblockPuk" class="input input-mono" maxlength="8" placeholder="Nhập PUK 8 số" required>
+              </div>
+              <button id="btnAdmUnblock" type="submit" class="btn btn-danger">Mở khóa &amp; Cho khách đặt lại PIN</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="kicker">Quản lý gói thành viên</div>
+            <h3>Nâng / Hạ hạng thẻ</h3>
+            <p class="muted">Chỉ Quản trị viên có mã PUK của thẻ mới được thay đổi hạng ưu đãi cho khách.</p>
+            <form id="formAdmTier" class="stack-form">
+              <div class="field">
+                <label for="admUpdateTier">Hạng mới</label>
+                <select id="admUpdateTier" class="input">
+                  <option value="0">Thường (0% ưu đãi)</option>
+                  <option value="1">Vé tháng (Giảm 20%)</option>
+                  <option value="2">VIP (Giảm 40%)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="admTierPuk">Mã PUK xác nhận (8 chữ số)</label>
+                <input id="admTierPuk" class="input input-mono" maxlength="8" placeholder="Nhập PUK 8 số" required>
+              </div>
+              <button type="submit" class="btn btn-primary">Cập nhật hạng thẻ</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Khu vực 3: Danh sách thẻ đã phát hành theo Card UID -->
+      <div class="card" style="margin-top:16px;">
+        <div class="card-head">
+          <div>
+            <div class="kicker">Kho quản lý thẻ theo Card UID</div>
+            <h3>Danh sách thẻ đã phát hành</h3>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Card UID</th>
+                <th>Mã KH</th>
+                <th>Họ và tên</th>
+                <th>Hạng</th>
+                <th>Mã PUK riêng</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="adminCardTableBody">
+              <tr><td colspan="6" class="muted" style="text-align:center;">Chưa có thẻ nào được phát hành.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bảng theo dõi lệnh APDU (có thể ẩn/hiện) -->
+    <aside id="apduPanel" class="apdu-panel">
+      <div class="apdu-head">
+        <div>
+          <h3>APDU Inspector</h3>
+          <div class="hint">Gói tin C-APDU &amp; phản hồi R-APDU</div>
+        </div>
+        <button id="btnClearTraces" class="btn btn-outline btn-sm">Xóa</button>
+      </div>
+      <div id="traceList" class="trace-list">
+        <div class="muted" style="text-align:center;padding:24px;">Chưa có lệnh APDU nào.</div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

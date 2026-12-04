@@ -43,33 +43,54 @@ public class Milestone1ApiTest {
     public static void runAll(final TestContext ctx) {
         ctx.startSuite("Milestone1ApiTest");
 
-        ctx.run("HTTP API covers blank card -> create PIN -> lock 3x -> unblock -> save/read EEPROM info -> change PIN", new Runnable() {
+        ctx.run("HTTP API covers admin issue (per-card PUK) -> customer set PIN -> lock 3x -> unblock -> customer set new PIN -> profile & tier", new Runnable() {
             @Override
             public void run() {
                 HttpServer server = null;
+                Path tmpWeb = null;
+                Path tmpStore = null;
                 try {
-                    Path tmpWeb = Files.createTempDirectory("m1-web-");
+                    tmpWeb = Files.createTempDirectory("m1-web-");
+                    tmpStore = Files.createTempFile("m1-store-", ".json");
+                    Files.deleteIfExists(tmpStore);
                     Files.write(tmpWeb.resolve("index.html"), "<h1>Milestone 1</h1>".getBytes(StandardCharsets.UTF_8));
-                    server = KioskServerMain.startServer(0, tmpWeb);
+                    server = KioskServerMain.startServer(0, tmpWeb, tmpStore);
                     int port = server.getAddress().getPort();
 
-                    // Connect blank virtual card & create PIN
+                    // Connect blank virtual card & Admin issues it with unique PUK + tier 1 (Monthly)
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/connect", "{}").get("ok"), "connect");
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/create", "{\"pin\":\"123456\"}").get("ok"), "create PIN");
+                    Map<String, Object> issueRes = reqJson(port, "POST", "/api/admin/issue",
+                            "{\"puk\":\"44556677\",\"tier\":1,\"customerId\":\"KH-2026-001\",\"fullName\":\"Phạm Viết Hùng\",\"dob\":\"15/07/2004\",\"idNumber\":\"022204001234\"}");
+                    ctx.assertEquals(Boolean.TRUE, issueRes.get("ok"), "admin issue");
+                    Map<String, Object> issueData = (Map<String, Object>) issueRes.get("data");
+                    Map<String, Object> issued = (Map<String, Object>) issueData.get("issued");
+                    String uid = String.valueOf(issued.get("cardUid"));
+                    ctx.assertEquals(16, uid.length(), "8-byte UID hex length");
+                    ctx.assertEquals("44556677", issued.get("puk"), "PUK stored in admin record");
+
+                    // Admin card lookup matches current cardUid
+                    Map<String, Object> adminCards = (Map<String, Object>) reqJson(port, "GET", "/api/admin/cards", null).get("data");
+                    ctx.assertEquals(uid, adminCards.get("currentUid"), "admin currentUid matches");
+                    Map<String, Object> matched = (Map<String, Object>) adminCards.get("currentCardRecord");
+                    ctx.assertEquals("44556677", matched.get("puk"), "matched record has per-card PUK");
+
+                    // Customer creates their own PIN on first plug-in
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/create", "{\"pin\":\"123456\"}").get("ok"), "customer create PIN");
 
                     // Wrong PIN 3x -> locked (SW=6983)
                     ctx.assertEquals("63C2", reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"000000\"}").get("sw"), "strike 1");
                     ctx.assertEquals("63C1", reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"000000\"}").get("sw"), "strike 2");
                     ctx.assertEquals("6983", reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"000000\"}").get("sw"), "strike 3 locked");
 
-                    // Unblock & login
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/unblock",
-                            "{\"puk\":\"87654321\",\"newPin\":\"112233\"}").get("ok"), "unblock");
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"112233\"}").get("ok"), "login");
+                    // Admin unblocks with per-card PUK -> customer sets new PIN & logs in
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/admin/unblock",
+                            "{\"puk\":\"44556677\"}").get("ok"), "admin unblock");
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/create", "{\"pin\":\"112233\"}").get("ok"), "customer re-creates PIN");
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"112233\"}").get("ok"), "login new PIN");
 
-                    // Save Vietnamese customer info to EEPROM, disconnect + reconnect, login & read back
+                    // Customer updates profile fields, disconnect + reconnect, login & verify persisted
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/info",
-                            "{\"tier\":2,\"customerId\":\"KH-2026-001\",\"fullName\":\"Phạm Viết Hùng\",\"dob\":\"15/07/2004\",\"idNumber\":\"022204001234\"}").get("ok"),
+                            "{\"customerId\":\"KH-2026-001\",\"fullName\":\"Phạm Viết Hùng\",\"dob\":\"15/07/2004\",\"idNumber\":\"022204001234\"}").get("ok"),
                             "save info");
 
                     reqJson(port, "POST", "/api/card/disconnect", "{}");
@@ -80,20 +101,30 @@ public class Milestone1ApiTest {
                     ctx.assertEquals(Boolean.TRUE, infoRes.get("ok"), "get info ok");
                     Map<String, Object> info = (Map<String, Object>) infoRes.get("data");
                     ctx.assertEquals("Phạm Viết Hùng", info.get("fullName"), "EEPROM fullName persisted");
-                    ctx.assertEquals(2L, ((Number) info.get("tier")).longValue(), "EEPROM tier VIP persisted");
+                    ctx.assertEquals(1L, ((Number) info.get("tier")).longValue(), "EEPROM tier Monthly preserved");
+
+                    // Admin updates tier to VIP (2) using PUK
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/admin/tier",
+                            "{\"tier\":2,\"puk\":\"44556677\"}").get("ok"), "admin set VIP tier");
+                    Map<String, Object> infoAfterTier = (Map<String, Object>) reqJson(port, "GET", "/api/info", null).get("data");
+                    ctx.assertEquals(2L, ((Number) infoAfterTier.get("tier")).longValue(), "tier upgraded to VIP");
 
                     // Change PIN & verify APDU traces recorded
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/change",
                             "{\"oldPin\":\"112233\",\"newPin\":\"654321\"}").get("ok"), "change PIN");
                     List<Object> traces = (List<Object>) reqJson(port, "GET", "/api/traces", null).get("data");
                     ctx.assertTrue(traces.size() >= 6, "APDU traces recorded");
-
-                    Files.deleteIfExists(tmpWeb.resolve("index.html"));
-                    Files.deleteIfExists(tmpWeb);
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 } finally {
                     if (server != null) server.stop(0);
+                    try {
+                        if (tmpWeb != null) {
+                            Files.deleteIfExists(tmpWeb.resolve("index.html"));
+                            Files.deleteIfExists(tmpWeb);
+                        }
+                        if (tmpStore != null) Files.deleteIfExists(tmpStore);
+                    } catch (Exception ignored) {}
                 }
             }
         });

@@ -675,3 +675,74 @@ code {
   color: var(--ok);
 }
 .text-ok { color: var(--ok); }
+
+/* Role Switch & Admin Table */
+.role-switch {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+.role-btn {
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: var(--font);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.role-btn:hover { color: var(--text); }
+.role-btn.active {
+  background: var(--btn-bg);
+  color: var(--btn-text);
+}
+.input[readonly], .input:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+  background: var(--surface-2);
+}
+.table-wrap {
+  margin-top: 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.data-table th, .data-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.data-table th {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+.data-table tr:last-child td { border-bottom: none; }
+.data-table tr.row-active td {
+  background: rgba(70, 167, 88, 0.08);
+}
+.uid-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tag-plugged {
+  font-size: 11px;
+  color: var(--ok);
+  border: 1px solid rgba(70, 167, 88, 0.45);
+  border-radius: 999px;
+  padding: 1px 7px;
+}

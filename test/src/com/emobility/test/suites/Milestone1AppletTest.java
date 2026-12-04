@@ -7,6 +7,7 @@ import com.licel.jcardsim.utils.AIDUtil;
 import javacard.framework.AID;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
@@ -32,13 +33,12 @@ public class Milestone1AppletTest {
         return out;
     }
 
-    public static byte[] packInfo(int tier, String id, String name, String dob, String cccd) {
+    public static byte[] packInfoFields(String id, String name, String dob, String cccd) {
         byte[] idB = id.getBytes(StandardCharsets.UTF_8);
         byte[] nameB = name.getBytes(StandardCharsets.UTF_8);
         byte[] dobB = dob.getBytes(StandardCharsets.UTF_8);
         byte[] cccdB = cccd.getBytes(StandardCharsets.UTF_8);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(tier & 0xFF);
         out.write(idB.length);
         out.write(idB, 0, idB.length);
         out.write(nameB.length);
@@ -50,25 +50,71 @@ public class Milestone1AppletTest {
         return out.toByteArray();
     }
 
+    public static byte[] packIssue(String puk, int tier, String id, String name, String dob, String cccd) {
+        byte[] pukB = puk.getBytes(StandardCharsets.US_ASCII);
+        byte[] info = packInfoFields(id, name, dob, cccd);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(pukB.length);
+        out.write(pukB, 0, pukB.length);
+        out.write(tier & 0xFF);
+        out.write(info, 0, info.length);
+        return out.toByteArray();
+    }
+
+    public static byte[] packSetTier(int tier, String puk) {
+        byte[] pukB = puk.getBytes(StandardCharsets.US_ASCII);
+        byte[] out = new byte[1 + pukB.length];
+        out[0] = (byte) (tier & 0xFF);
+        System.arraycopy(pukB, 0, out, 1, pukB.length);
+        return out;
+    }
+
     public static void runAll(final TestContext ctx) {
         ctx.startSuite("Milestone1AppletTest");
 
-        ctx.run("Create PIN, reject invalid PIN, and reject duplicate CREATE_PIN", new Runnable() {
+        ctx.run("Admin issues blank card with unique UID & per-card PUK, then customer sets own PIN", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = newSim();
                 ResponseAPDU st0 = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
                 ctx.assertSw(0x9000, st0, "initial status");
-                ctx.assertEquals(0, st0.getData()[0] & 0xFF, "hasPin == 0");
-                ctx.assertEquals(3, st0.getData()[1] & 0xFF, "pinTries == 3");
+                ctx.assertEquals(16, st0.getData().length, "status 16B");
+                ctx.assertEquals(0, st0.getData()[0] & 0xFF, "isIssued == 0");
+                ctx.assertEquals(0, st0.getData()[1] & 0xFF, "hasPin == 0");
 
-                // Invalid PIN (< 4 digits or non-digit)
+                // Unissued blank card cannot create PIN
+                ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN on unissued rejected");
+
+                // Admin issues card with per-card PUK "39481720" and tier 1 (Monthly)
+                ResponseAPDU issueR = sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        packIssue("39481720", 1, "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234"),
+                        256));
+                ctx.assertSw(0x9000, issueR, "ISSUE_CARD");
+                ctx.assertEquals(8, issueR.getData().length, "cardUid 8B returned");
+
+                // Duplicate ISSUE_CARD rejected
+                ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        packIssue("11112222", 0, "KH-2", "Other", "01/01/2000", "999"),
+                        256)), "duplicate ISSUE_CARD rejected");
+
+                // Status now shows isIssued=1, hasPin=0, tier=1, cardUid matched
+                ResponseAPDU st1 = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
+                ctx.assertSw(0x9000, st1, "post-issue status");
+                ctx.assertEquals(1, st1.getData()[0] & 0xFF, "isIssued == 1");
+                ctx.assertEquals(0, st1.getData()[1] & 0xFF, "hasPin == 0");
+                ctx.assertEquals(1, st1.getData()[5] & 0xFF, "tier == 1");
+                ctx.assertArrayEquals(issueR.getData(), Arrays.copyOfRange(st1.getData(), 8, 16), "status cardUid matches");
+
+                // Invalid PIN (< 4 digits or non-digit) rejected
                 ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123".getBytes(StandardCharsets.US_ASCII))), "PIN < 4 digits rejected");
                 ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "12ab56".getBytes(StandardCharsets.US_ASCII))), "non-digit PIN rejected");
 
-                // Valid CREATE_PIN
+                // Customer registers PIN
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
                 // Duplicate CREATE_PIN rejected
@@ -77,10 +123,13 @@ public class Milestone1AppletTest {
             }
         });
 
-        ctx.run("Verify PIN limits wrong tries to 3, locks card (6983), and unblocks with Admin PUK", new Runnable() {
+        ctx.run("Verify PIN locks after 3 wrong tries (6983); Admin PUK unblocks and lets customer set new PIN", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = newSim();
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        packIssue("55667788", 2, "KH-01", "User A", "01/01/2000", "123456"), 256)), "ISSUE_CARD");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
 
@@ -91,20 +140,42 @@ public class Milestone1AppletTest {
                 ctx.assertSw(0x6983, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x11, 0, 0, "000000".getBytes(StandardCharsets.US_ASCII))), "wrong 3 -> locked");
                 ctx.assertSw(0x6983, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "correct PIN still blocked when locked");
+                        0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "correct PIN blocked when locked");
 
-                // Unblock via Admin PUK (default "87654321")
+                // Wrong hardcoded PUK "87654321" rejected (4 tries left for PUK)
+                ctx.assertSw(0x63C4, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x13, 0, 0, "87654321".getBytes(StandardCharsets.US_ASCII))), "wrong PUK rejected");
+
+                // Correct per-card PUK "55667788" unblocks and resets hasPin=false
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x13, 0, 0, packTwoSecrets("87654321", "654321"))), "UNBLOCK_PIN");
+                        0x80, 0x13, 0, 0, "55667788".getBytes(StandardCharsets.US_ASCII))), "UNBLOCK_PIN");
+
+                ResponseAPDU st = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
+                ctx.assertEquals(0, st.getData()[1] & 0xFF, "hasPin reset to 0 after unblock");
+                ctx.assertEquals(3, st.getData()[2] & 0xFF, "pinTries restored to 3");
+                ctx.assertEquals(2, st.getData()[5] & 0xFF, "tier preserved");
+
+                // Cannot verify before customer sets new PIN
+                ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "verify before new CREATE_PIN rejected");
+
+                // Customer sets their own new PIN and logs in; pre-existing info is still intact
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x11, 0, 0, "654321".getBytes(StandardCharsets.US_ASCII))), "new PIN works");
+                        0x80, 0x10, 0, 0, "654321".getBytes(StandardCharsets.US_ASCII))), "customer sets new PIN");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x11, 0, 0, "654321".getBytes(StandardCharsets.US_ASCII))), "login with new PIN");
+                ResponseAPDU infoR = sim.transmitCommand(new CommandAPDU(0x80, 0x21, 0, 0, 256));
+                ctx.assertSw(0x9000, infoR, "GET_INFO preserved after unblock");
             }
         });
 
-        ctx.run("Change PIN updates PIN, and 3 wrong old PINs lock session", new Runnable() {
+        ctx.run("Change PIN updates PIN, and old PIN fails", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = newSim();
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        packIssue("12121212", 0, "KH-01", "User", "01/01/2000", "111"), 256)), "ISSUE_CARD");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
@@ -121,22 +192,25 @@ public class Milestone1AppletTest {
             }
         });
 
-        ctx.run("Store and read Vietnamese customer info on EEPROM across card reset/replug", new Runnable() {
+        ctx.run("Vietnamese profile persists across replug; customer cannot change tier; Admin SET_TIER works with PUK", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = newSim();
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        packIssue("90909090", 1, "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234"), 256)), "ISSUE_CARD");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
 
-                byte[] info = packInfo(1, "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234");
+                byte[] updatedFields = packInfoFields("KH-2026-001", "Nguyễn Văn An", "15/07/2004", "022204001234");
                 // Must fail before VERIFY_PIN
-                ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x20, 0, 0, info)), "SET_INFO unauth rejected");
+                ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x20, 0, 0, updatedFields)), "SET_INFO unauth rejected");
 
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x20, 0, 0, info)), "SET_INFO");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x20, 0, 0, updatedFields)), "SET_INFO");
 
-                // Simulate unplug + replug (reset + select) -> EEPROM data MUST persist while session requires PIN again
+                // Simulate unplug + replug
                 sim.reset();
                 sim.selectApplet(AIDUtil.create(AID_HEX));
                 ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x21, 0, 0, 256)), "GET_INFO requires PIN after replug");
@@ -145,10 +219,21 @@ public class Milestone1AppletTest {
                         0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "re-login");
                 ResponseAPDU getR = sim.transmitCommand(new CommandAPDU(0x80, 0x21, 0, 0, 256));
                 ctx.assertSw(0x9000, getR, "GET_INFO");
-                ctx.assertArrayEquals(info, getR.getData(), "EEPROM customer info preserved byte-for-byte");
+                byte[] expectedFull = new byte[1 + updatedFields.length];
+                expectedFull[0] = 1; // tier preserved as 1
+                System.arraycopy(updatedFields, 0, expectedFull, 1, updatedFields.length);
+                ctx.assertArrayEquals(expectedFull, getR.getData(), "EEPROM customer info & tier preserved");
+
+                // Admin SET_TIER with wrong PUK fails; with correct PUK updates to VIP (2)
+                ctx.assertSw(0x63C4, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x22, 0, 0, packSetTier(2, "00000000"))), "SET_TIER wrong PUK");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x22, 0, 0, packSetTier(2, "90909090"))), "SET_TIER VIP");
+                ResponseAPDU getR2 = sim.transmitCommand(new CommandAPDU(0x80, 0x21, 0, 0, 256));
+                ctx.assertEquals(2, getR2.getData()[0] & 0xFF, "tier updated to VIP (2)");
 
                 // Oversized UTF-8 name (>64B) rejected with 6A84
-                byte[] bad = packInfo(0, "KH-1", "Nguyễn Trần Hoàng Phương Thảo Đặng Thị Minh Ánh Việt Nam", "01/01/2000", "123456789012");
+                byte[] bad = packInfoFields("KH-1", "Nguyễn Trần Hoàng Phương Thảo Đặng Thị Minh Ánh Việt Nam", "01/01/2000", "123456789012");
                 ctx.assertSw(0x6A84, sim.transmitCommand(new CommandAPDU(0x80, 0x20, 0, 0, bad)), "oversized UTF-8 rejected");
             }
         });

@@ -78,6 +78,9 @@ public class RentalTest {
             public void run() {
                 CardSimulator sim = Milestone1AppletTest.newSim();
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        Milestone1AppletTest.packIssue("11223344", 0, "KH-01", "User A", "01/01/2000", "111"), 256)), "ISSUE_CARD");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
 
                 // Unauthenticated rejected
@@ -130,6 +133,10 @@ public class RentalTest {
             @Override
             public void run() {
                 CardSimulator sim = Milestone1AppletTest.newSim();
+                String puk = "77889900";
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x02, 0, 0,
+                        Milestone1AppletTest.packIssue(puk, 0, "KH-01", "User A", "01/01/2000", "111"), 256)), "ISSUE_CARD");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
@@ -138,8 +145,6 @@ public class RentalTest {
                 long t0 = 1796200000L;
 
                 // Case 1: Standard (tier 0, 0%), duration = 0s -> min 1 block = 5,000 VND
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x20, 0, 0, Milestone1AppletTest.packInfo(0, "KH-01", "User A", "01/01/2000", "111"))), "tier 0");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x31, 0, 0, packRent(t0, "EV-HN-001", "BAT-01"))), "rent 1");
                 ResponseAPDU r1 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0), 256));
@@ -153,9 +158,9 @@ public class RentalTest {
                 ctx.assertEquals(0L, readU32(b1, 14), "disc 0");
                 ctx.assertEquals(5000L, readU32(b1, 18), "final 5000");
 
-                // Case 2: Monthly (tier 1, 20%), duration = 901s (15m1s) -> 2 blocks = 10,000 -> -2,000 = 8,000 VND
+                // Case 2: Admin sets Monthly (tier 1, 20%), duration = 901s -> 2 blocks = 10,000 -> 8,000 VND
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x20, 0, 0, Milestone1AppletTest.packInfo(1, "KH-01", "User A", "01/01/2000", "111"))), "tier 1");
+                        0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(1, puk))), "SET_TIER 1");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x31, 0, 0, packRent(t0, "EV-HN-002", "BAT-02"))), "rent 2");
                 ResponseAPDU r2 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0 + 901L), 256));
@@ -168,9 +173,9 @@ public class RentalTest {
                 ctx.assertEquals(2000L, readU32(b2, 14), "disc 2000");
                 ctx.assertEquals(8000L, readU32(b2, 18), "final 8000");
 
-                // Case 3: VIP (tier 2, 40%), duration = 3900s (65m) -> 5 blocks = 25,000 -> -10,000 = 15,000 VND
+                // Case 3: Admin sets VIP (tier 2, 40%), duration = 3900s (65m) -> 5 blocks = 25,000 -> 15,000 VND
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x20, 0, 0, Milestone1AppletTest.packInfo(2, "KH-01", "User A", "01/01/2000", "111"))), "tier 2");
+                        0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(2, puk))), "SET_TIER 2");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x31, 0, 0, packRent(t0, "EV-HN-003", "BAT-03"))), "rent 3");
                 ResponseAPDU r3 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0 + 3900L), 256));
@@ -190,10 +195,14 @@ public class RentalTest {
             @SuppressWarnings("unchecked")
             public void run() {
                 HttpServer server = null;
+                Path tmpWeb = null;
+                Path tmpStore = null;
                 try {
-                    Path tmpWeb = Files.createTempDirectory("rental-web-");
+                    tmpWeb = Files.createTempDirectory("rental-web-");
+                    tmpStore = Files.createTempFile("rental-store-", ".json");
+                    Files.deleteIfExists(tmpStore);
                     Files.write(tmpWeb.resolve("index.html"), "<h1>Rental</h1>".getBytes(StandardCharsets.UTF_8));
-                    server = KioskServerMain.startServer(0, tmpWeb);
+                    server = KioskServerMain.startServer(0, tmpWeb, tmpStore);
                     int port = server.getAddress().getPort();
 
                     // Sample card has tier = 1 (Vé tháng, 20% discount)
@@ -217,13 +226,17 @@ public class RentalTest {
                     ctx.assertEquals(20L, ((Number) rcpt.get("discountPercent")).longValue(), "20%");
                     ctx.assertEquals(5000L, ((Number) rcpt.get("discountAmount")).longValue(), "disc 5000");
                     ctx.assertEquals(20000L, ((Number) rcpt.get("finalFee")).longValue(), "final 20000");
-
-                    Files.deleteIfExists(tmpWeb.resolve("index.html"));
-                    Files.deleteIfExists(tmpWeb);
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 } finally {
                     if (server != null) server.stop(0);
+                    try {
+                        if (tmpWeb != null) {
+                            Files.deleteIfExists(tmpWeb.resolve("index.html"));
+                            Files.deleteIfExists(tmpWeb);
+                        }
+                        if (tmpStore != null) Files.deleteIfExists(tmpStore);
+                    } catch (Exception ignored) {}
                 }
             }
         });

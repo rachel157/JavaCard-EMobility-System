@@ -6,6 +6,7 @@ import com.licel.jcardsim.utils.AIDUtil;
 import javacard.framework.AID;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,7 +22,7 @@ import javax.smartcardio.ResponseAPDU;
 import javax.smartcardio.TerminalFactory;
 
 /**
- * Lớp giao tiếp thẻ thông minh cho Báo cáo Lần 1 (hỗ trợ cả jCardSim giả lập & đầu đọc PC/SC thật).
+ * Lớp giao tiếp thẻ thông minh (hỗ trợ cả jCardSim giả lập & đầu đọc PC/SC thật).
  */
 public class CardManager {
     public static final class ApduError extends Exception {
@@ -31,6 +32,7 @@ public class CardManager {
 
     private static final String APPLET_AID_HEX = "454D4F42000101";
     private static final byte[] APPLET_AID_BYTES = { 0x45, 0x4D, 0x4F, 0x42, 0x00, 0x01, 0x01 };
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private String mode = "sim"; // "sim" hoặc "pcsc"
     private CardSimulator sim;
@@ -51,6 +53,11 @@ public class CardManager {
         this.sim = new CardSimulator();
         this.sim.installApplet(simAid, EMobilityApplet.class);
         this.simConnected = false;
+    }
+
+    public static String generateRandomPuk() {
+        int val = SECURE_RANDOM.nextInt(100_000_000);
+        return String.format("%08d", Integer.valueOf(val));
     }
 
     public synchronized void setMode(String newMode) {
@@ -137,12 +144,30 @@ public class CardManager {
         }
     }
 
-    public synchronized void initSampleCard() throws Exception {
+    public synchronized Map<String, Object> initSampleCard() throws Exception {
         setMode("sim");
         resetBlankCard();
+        String puk = generateRandomPuk();
+        String cid = "KH-2026-001";
+        String name = "Phạm Viết Hùng";
+        String dob = "15/07/2004";
+        String cccd = "022204001234";
+        int tier = 1;
+        String uid = issueCard(puk, tier, cid, name, dob, cccd);
         createPin("123456");
         verifyPin("123456");
-        saveInfo(1, "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234");
+
+        Map<String, Object> rec = new LinkedHashMap<String, Object>();
+        rec.put("cardUid", uid);
+        rec.put("puk", puk);
+        rec.put("tier", Long.valueOf(tier));
+        rec.put("tierName", tierName(tier));
+        rec.put("customerId", cid);
+        rec.put("fullName", name);
+        rec.put("dob", dob);
+        rec.put("idNumber", cccd);
+        rec.put("issuedAt", Long.valueOf(System.currentTimeMillis() / 1000L));
+        return rec;
     }
 
     private ResponseAPDU send(String name, CommandAPDU cmd) throws Exception {
@@ -172,7 +197,7 @@ public class CardManager {
         }
         switch (sw) {
             case 0x6982: throw new ApduError(sw, "Chưa xác thực mã PIN (" + op + ").");
-            case 0x6983: throw new ApduError(sw, "THẺ ĐÃ BỊ KHÓA do nhập sai mã PIN 3 lần liên tiếp!");
+            case 0x6983: throw new ApduError(sw, "THẺ ĐÃ BỊ KHÓA do nhập sai quá số lần quy định!");
             case 0x6985: throw new ApduError(sw, "Trạng thái thẻ không hợp lệ (" + op + ").");
             case 0x6A80: throw new ApduError(sw, "Định dạng dữ liệu không hợp lệ (" + op + ").");
             case 0x6A84: throw new ApduError(sw, "Dữ liệu vượt quá kích thước vùng nhớ cho phép trên thẻ.");
@@ -185,17 +210,23 @@ public class CardManager {
         ResponseAPDU r = send("GET_STATUS", new CommandAPDU(0x80, 0x01, 0, 0, 256));
         checkSw(r, "GET_STATUS");
         byte[] d = r.getData();
-        boolean hasPin = d[0] != 0;
-        int pinTries = d[1] & 0xFF;
-        boolean validated = d[2] != 0;
-        boolean hasInfo = d[3] != 0;
-        int tier = d[4] & 0xFF;
-        int rentalStatus = d.length > 5 ? (d[5] & 0xFF) : 0;
+        boolean isIssued = d[0] != 0;
+        boolean hasPin = d[1] != 0;
+        int pinTries = d[2] & 0xFF;
+        boolean validated = d[3] != 0;
+        boolean hasInfo = d[4] != 0;
+        int tier = d[5] & 0xFF;
+        int rentalStatus = d[6] & 0xFF;
+        int pukTries = d[7] & 0xFF;
+        String cardUid = isIssued ? toCompactHex(d, 8, 8) : "";
 
         Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("isIssued", Boolean.valueOf(isIssued));
         m.put("hasPin", Boolean.valueOf(hasPin));
         m.put("pinTries", Long.valueOf(pinTries));
-        m.put("pinLocked", Boolean.valueOf(hasPin && pinTries == 0));
+        m.put("pinLocked", Boolean.valueOf(isIssued && hasPin && pinTries == 0));
+        m.put("pukTries", Long.valueOf(pukTries));
+        m.put("pukLocked", Boolean.valueOf(isIssued && pukTries == 0));
         m.put("authenticated", Boolean.valueOf(validated));
         m.put("hasInfo", Boolean.valueOf(hasInfo));
         m.put("tier", Long.valueOf(tier));
@@ -203,7 +234,29 @@ public class CardManager {
         m.put("discountPercent", Long.valueOf(tierDiscount(tier)));
         m.put("rentalStatus", Long.valueOf(rentalStatus));
         m.put("renting", Boolean.valueOf(rentalStatus == 1));
+        m.put("cardUid", cardUid);
         return m;
+    }
+
+    public synchronized String issueCard(String puk, int tier, String customerId, String fullName, String dob, String idNumber)
+            throws Exception {
+        validatePuk(puk);
+        if (tier < 0 || tier > 2) {
+            throw new IllegalArgumentException("Hạng thẻ không hợp lệ (0..2)");
+        }
+        byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
+        byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(pukBytes.length);
+        out.write(pukBytes);
+        out.write(tier);
+        out.write(infoBytes);
+
+        ResponseAPDU r = send("ISSUE_CARD", new CommandAPDU(0x80, 0x02, 0, 0, out.toByteArray(), 256));
+        checkSw(r, "ISSUE_CARD");
+        byte[] d = r.getData();
+        return toCompactHex(d, 0, d.length);
     }
 
     public synchronized void createPin(String pin) throws Exception {
@@ -225,12 +278,9 @@ public class CardManager {
         checkSw(r, "CHANGE_PIN");
     }
 
-    public synchronized void unblockPin(String puk, String newPin) throws Exception {
-        if (puk == null || !puk.matches("\\d{8}")) {
-            throw new IllegalArgumentException("Mã PUK Quản trị phải gồm đúng 8 chữ số");
-        }
-        validatePin(newPin);
-        ResponseAPDU r = send("UNBLOCK_PIN", new CommandAPDU(0x80, 0x13, 0, 0, packTwo(puk, newPin)));
+    public synchronized void unblockPin(String puk) throws Exception {
+        validatePuk(puk);
+        ResponseAPDU r = send("UNBLOCK_PIN", new CommandAPDU(0x80, 0x13, 0, 0, puk.getBytes(StandardCharsets.US_ASCII)));
         checkSw(r, "UNBLOCK_PIN");
     }
 
@@ -239,26 +289,9 @@ public class CardManager {
         checkSw(r, "LOGOUT");
     }
 
-    public synchronized void saveInfo(int tier, String customerId, String fullName, String dob, String idNumber) throws Exception {
-        if (tier < 0 || tier > 2) throw new IllegalArgumentException("Hạng thẻ không hợp lệ (0..2)");
-        byte[] idB = (customerId == null ? "" : customerId).getBytes(StandardCharsets.UTF_8);
-        byte[] nameB = (fullName == null ? "" : fullName).getBytes(StandardCharsets.UTF_8);
-        byte[] dobB = (dob == null ? "" : dob).getBytes(StandardCharsets.UTF_8);
-        byte[] cccdB = (idNumber == null ? "" : idNumber).getBytes(StandardCharsets.UTF_8);
-
-        if (idB.length == 0 || idB.length > 20) throw new IllegalArgumentException("Mã KH phải từ 1..20 byte UTF-8");
-        if (nameB.length == 0 || nameB.length > 64) throw new IllegalArgumentException("Họ tên phải từ 1..64 byte UTF-8");
-        if (dobB.length == 0 || dobB.length > 12) throw new IllegalArgumentException("Ngày sinh phải từ 1..12 byte");
-        if (cccdB.length == 0 || cccdB.length > 20) throw new IllegalArgumentException("CCCD/GPLX phải từ 1..20 byte");
-
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(tier);
-        out.write(idB.length); out.write(idB);
-        out.write(nameB.length); out.write(nameB);
-        out.write(dobB.length); out.write(dobB);
-        out.write(cccdB.length); out.write(cccdB);
-
-        ResponseAPDU r = send("SET_INFO", new CommandAPDU(0x80, 0x20, 0, 0, out.toByteArray()));
+    public synchronized void saveInfo(String customerId, String fullName, String dob, String idNumber) throws Exception {
+        byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
+        ResponseAPDU r = send("SET_INFO", new CommandAPDU(0x80, 0x20, 0, 0, infoBytes));
         checkSw(r, "SET_INFO");
     }
 
@@ -280,11 +313,26 @@ public class CardManager {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("tier", Long.valueOf(tier));
         m.put("tierName", tierName(tier));
+        m.put("discountPercent", Long.valueOf(tierDiscount(tier)));
         m.put("customerId", cid);
         m.put("fullName", name);
         m.put("dob", dob);
         m.put("idNumber", cccd);
         return m;
+    }
+
+    public synchronized void setTier(int tier, String puk) throws Exception {
+        if (tier < 0 || tier > 2) {
+            throw new IllegalArgumentException("Hạng thẻ không hợp lệ (0..2)");
+        }
+        validatePuk(puk);
+        byte[] pukB = puk.getBytes(StandardCharsets.US_ASCII);
+        byte[] payload = new byte[1 + pukB.length];
+        payload[0] = (byte) tier;
+        System.arraycopy(pukB, 0, payload, 1, pukB.length);
+
+        ResponseAPDU r = send("SET_TIER", new CommandAPDU(0x80, 0x22, 0, 0, payload));
+        checkSw(r, "SET_TIER");
     }
 
     public synchronized Map<String, Object> getRentalState() throws Exception {
@@ -368,9 +416,34 @@ public class CardManager {
 
     public synchronized void clearTraces() { traces.clear(); }
 
+    private static byte[] packInfoFields(String customerId, String fullName, String dob, String idNumber) {
+        byte[] idB = (customerId == null ? "" : customerId).getBytes(StandardCharsets.UTF_8);
+        byte[] nameB = (fullName == null ? "" : fullName).getBytes(StandardCharsets.UTF_8);
+        byte[] dobB = (dob == null ? "" : dob).getBytes(StandardCharsets.UTF_8);
+        byte[] cccdB = (idNumber == null ? "" : idNumber).getBytes(StandardCharsets.UTF_8);
+
+        if (idB.length == 0 || idB.length > 20) throw new IllegalArgumentException("Mã KH phải từ 1..20 byte UTF-8");
+        if (nameB.length == 0 || nameB.length > 64) throw new IllegalArgumentException("Họ tên phải từ 1..64 byte UTF-8");
+        if (dobB.length == 0 || dobB.length > 12) throw new IllegalArgumentException("Ngày sinh phải từ 1..12 byte");
+        if (cccdB.length == 0 || cccdB.length > 20) throw new IllegalArgumentException("CCCD/GPLX phải từ 1..20 byte");
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(idB.length); out.write(idB, 0, idB.length);
+        out.write(nameB.length); out.write(nameB, 0, nameB.length);
+        out.write(dobB.length); out.write(dobB, 0, dobB.length);
+        out.write(cccdB.length); out.write(cccdB, 0, cccdB.length);
+        return out.toByteArray();
+    }
+
     private static void validatePin(String pin) {
         if (pin == null || !pin.matches("\\d{4,8}")) {
             throw new IllegalArgumentException("Mã PIN phải gồm 4 đến 8 chữ số (0-9)");
+        }
+    }
+
+    private static void validatePuk(String puk) {
+        if (puk == null || !puk.matches("\\d{8}")) {
+            throw new IllegalArgumentException("Mã PUK Quản trị phải gồm đúng 8 chữ số");
         }
     }
 
@@ -385,7 +458,7 @@ public class CardManager {
         return out;
     }
 
-    private static String tierName(int t) {
+    public static String tierName(int t) {
         if (t == 1) return "Vé tháng";
         if (t == 2) return "VIP";
         return "Thường";
@@ -409,6 +482,14 @@ public class CardManager {
                 | ((long) (d[off + 1] & 0xFF) << 16)
                 | ((long) (d[off + 2] & 0xFF) << 8)
                 | ((long) (d[off + 3] & 0xFF));
+    }
+
+    private static String toCompactHex(byte[] data, int off, int len) {
+        StringBuilder sb = new StringBuilder(len * 2);
+        for (int i = 0; i < len; i++) {
+            sb.append(String.format("%02X", data[off + i] & 0xFF));
+        }
+        return sb.toString();
     }
 
     private static String toHex(byte[] data) {

@@ -16,7 +16,7 @@
   function formatTs(sec) {
     if (!sec) return "—";
     const d = new Date(Number(sec) * 1000);
-    return d.toLocaleString("vi-VN") + ` (${sec})`;
+    return d.toLocaleString("vi-VN");
   }
 
   function formatDuration(sec) {
@@ -28,11 +28,7 @@
     if (h > 0) parts.push(`${h} giờ`);
     if (m > 0) parts.push(`${m} phút`);
     if (r > 0 || parts.length === 0) parts.push(`${r} giây`);
-    return `${parts.join(" ")} (${s}s)`;
-  }
-
-  function utf8Bytes(s) {
-    return new TextEncoder().encode(s || "").length;
+    return parts.join(" ");
   }
 
   function escapeHtml(s) {
@@ -65,8 +61,7 @@
     const json = await r.json();
     loadTraces();
     if (!json.ok) {
-      const sw = json.sw ? ` [SW=${json.sw}]` : "";
-      throw new Error((json.error || "Lỗi thao tác") + sw);
+      throw new Error(json.error || "Thao tác không thành công");
     }
     return json.data;
   }
@@ -130,16 +125,24 @@
     setStatus(
       $("stConn"),
       connected ? "dot-ok" : "dot-muted",
-      connected ? (mode === "sim" ? "Đã cắm (jCardSim)" : "Đã cắm (PC/SC)") : "Chưa cắm thẻ"
+      connected ? "Đã cắm thẻ" : "Chưa cắm thẻ"
     );
 
     if (!connected || !card) {
+      setStatus($("stCardState"), "dot-muted", "—");
       setStatus($("stPin"), "dot-muted", "—");
       setStatus($("stAuth"), "dot-muted", "Chưa kết nối");
-      setStatus($("stInfo"), "dot-muted", "—");
       setStatus($("stRental"), "dot-muted", "—");
     } else {
-      if (!card.hasPin) {
+      if (!card.isIssued) {
+        setStatus($("stCardState"), "dot-warn", "Chưa kích hoạt");
+      } else if (!card.hasPin) {
+        setStatus($("stCardState"), "dot-warn", `Chờ đặt PIN (${card.tierName})`);
+      } else {
+        setStatus($("stCardState"), "dot-ok", `Đã kích hoạt (${card.tierName})`);
+      }
+
+      if (!card.isIssued || !card.hasPin) {
         setStatus($("stPin"), "dot-warn", "Chưa tạo");
       } else if (card.pinLocked) {
         setStatus($("stPin"), "dot-danger", "Đã khóa (0/3)");
@@ -148,38 +151,38 @@
       }
 
       setStatus($("stAuth"), card.authenticated ? "dot-ok" : "dot-muted",
-        card.authenticated ? "Đã xác thực" : "Chưa đăng nhập");
-
-      setStatus($("stInfo"), card.hasInfo ? "dot-ok" : "dot-muted",
-        card.hasInfo ? `Đã lưu (${card.tierName})` : "Chưa có hồ sơ");
+        card.authenticated ? "Đã đăng nhập" : "Chưa đăng nhập");
 
       if (card.renting) {
         const veh = appState.rental && appState.rental.vehicleId ? appState.rental.vehicleId : "Xe điện";
         setStatus($("stRental"), "dot-warn", `Đang thuê (${veh})`);
       } else {
-        setStatus($("stRental"), "dot-ok", "Rảnh");
+        setStatus($("stRental"), "dot-ok", "Sẵn sàng");
       }
     }
 
-    // Main tab views
     document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
     document.querySelectorAll(".tab-view").forEach((v) => v.classList.toggle("hidden", v.id !== activeTab));
 
-    // Inside Tab 1
     $("boxUnconnected").classList.toggle("hidden", !!connected);
-    $("boxCreatePin").classList.toggle("hidden", !connected || !card || card.hasPin);
-    $("boxVerifyPin").classList.toggle("hidden", !connected || !card || !card.hasPin || card.authenticated);
-    $("boxAuthenticated").classList.toggle("hidden", !connected || !card || !card.authenticated);
+    $("boxUnissued").classList.toggle("hidden", !connected || !card || card.isIssued);
+    $("boxCreatePin").classList.toggle("hidden", !connected || !card || !card.isIssued || card.hasPin);
+    $("boxVerifyPin").classList.toggle("hidden", !connected || !card || !card.isIssued || !card.hasPin || card.authenticated);
+    $("boxAuthenticated").classList.toggle("hidden", !connected || !card || !card.isIssued || !card.hasPin || !card.authenticated);
 
-    if (connected && card && card.hasPin && !card.authenticated) {
+    if (connected && card && card.isIssued && !card.hasPin) {
+      $("createPinTierHint").textContent = `${card.tierName} (-${card.discountPercent}% ưu đãi)`;
+    }
+
+    if (connected && card && card.isIssued && card.hasPin && !card.authenticated) {
       $("triesIndicator").textContent = `Còn ${card.pinTries} / 3 lượt`;
       $("lockedAlert").classList.toggle("hidden", !card.pinLocked);
-      $("unblockPanel").classList.toggle("hidden", !card.pinLocked);
       $("verifyPinInput").disabled = !!card.pinLocked;
       $("btnDoVerify").disabled = !!card.pinLocked;
     }
 
     if (connected && card && card.authenticated) {
+      const discText = `${card.tierName} (${card.discountPercent}% ưu đãi)`;
       if (info) {
         $("dispFullName").textContent = info.fullName;
         $("dispCid").textContent = info.customerId;
@@ -191,15 +194,15 @@
         $("inpName").value = info.fullName;
         $("inpDob").value = info.dob;
         $("inpCccd").value = info.idNumber;
-        $("inpTier").value = String(info.tier);
+        $("dispTierReadonly").value = `${info.tierName} (${info.discountPercent}% ưu đãi)`;
       } else {
-        $("dispFullName").textContent = "(Chưa có thông tin lưu trên thẻ)";
+        $("dispFullName").textContent = "(Chưa có thông tin trên thẻ)";
         $("dispCid").textContent = "—";
         $("dispDob").textContent = "—";
         $("dispCccd").textContent = "—";
-        $("dispTierBadge").textContent = "Hạng: Thường";
+        $("dispTierBadge").textContent = "Hạng: " + card.tierName;
+        $("dispTierReadonly").value = discText;
       }
-      updateByteCounters();
       renderSubTabs();
     }
 
@@ -217,7 +220,7 @@
     const tierName = card.tierName || "Thường";
     const discPct = Number(card.discountPercent || 0);
 
-    $("rentTierBadge").textContent = `Hạng: ${tierName} (-${discPct}% chiết khấu)`;
+    $("rentTierBadge").textContent = `Hạng: ${tierName} (-${discPct}% ưu đãi)`;
     $("rentStatusTitle").textContent = renting
       ? `Đang thuê xe ${rental.vehicleId}`
       : "Sẵn sàng nhận xe điện";
@@ -225,7 +228,7 @@
     setStatus(
       $("rentChipState"),
       renting ? "dot-warn" : "dot-ok",
-      renting ? "Đang thuê (0x01)" : "Rảnh (0x00)"
+      renting ? "Đang thuê xe" : "Chưa thuê xe"
     );
     $("rentVehDisp").textContent = renting ? rental.vehicleId : "—";
     $("rentBatDisp").textContent = renting ? rental.batterySerial : "—";
@@ -234,7 +237,6 @@
     $("rentFleetCard").classList.toggle("hidden", renting);
     $("rentReturnCard").classList.toggle("hidden", !renting);
 
-    // Render station fleet
     const grid = $("fleetGrid");
     const list = fleet || [];
     grid.innerHTML = list.map((v) => `
@@ -244,20 +246,19 @@
           <span class="status-val"><span class="dot dot-ok"></span>Sẵn sàng</span>
         </div>
         <div class="mock-sub">${escapeHtml(v.model)}</div>
-        <div class="muted">Pin gắn kèm: <code>${escapeHtml(v.batterySerial)}</code> (${v.batterySoc}%)</div>
+        <div class="muted">Pin đi kèm: <code>${escapeHtml(v.batterySerial)}</code> (${v.batterySoc}%)</div>
         <button type="button" class="btn btn-primary btn-sm btn-rent-bike"
           data-veh="${escapeHtml(v.vehicleId)}"
           data-bat="${escapeHtml(v.batterySerial)}">Nhận xe này</button>
       </div>
     `).join("");
 
-    // Render receipt if present
     const rcptBox = $("rentReceiptCard");
     if (lastReceipt && !renting) {
       rcptBox.classList.remove("hidden");
       $("rcptVehBat").textContent = `${lastReceipt.vehicleId || "—"} / ${lastReceipt.batterySerial || "—"}`;
       $("rcptDuration").textContent = formatDuration(lastReceipt.durationSec);
-      $("rcptBlocks").textContent = `${lastReceipt.blocks} block`;
+      $("rcptBlocks").textContent = `${lastReceipt.blocks} lượt`;
       $("rcptGross").textContent = formatVnd(lastReceipt.grossFee);
       $("rcptTierInfo").textContent = `${lastReceipt.tierName} -${lastReceipt.discountPercent}%`;
       $("rcptDiscount").textContent = "-" + formatVnd(lastReceipt.discountAmount);
@@ -276,22 +277,6 @@
     });
   }
 
-  function updateByteCounters() {
-    const fields = [
-      ["inpCid", "cntCid", 20],
-      ["inpName", "cntName", 64],
-      ["inpDob", "cntDob", 12],
-      ["inpCccd", "cntCccd", 20]
-    ];
-    for (const [id, cnt, max] of fields) {
-      const len = utf8Bytes($(id).value);
-      const el = $(cnt);
-      el.textContent = `${len}/${max}B`;
-      el.classList.toggle("over", len > max);
-    }
-  }
-
-  // Events
   $("mainNav").addEventListener("click", (e) => {
     const btn = e.target.closest(".nav-tab");
     if (btn) { activeTab = btn.dataset.tab; render(); }
@@ -321,51 +306,29 @@
   $("modeSelect").addEventListener("change", async (e) => {
     try {
       appState = await api("POST", "/api/card/mode", { mode: e.target.value });
-      toast("Đã chuyển sang chế độ " + (e.target.value === "sim" ? "Giả lập jCardSim" : "Đầu đọc PC/SC"), false);
+      toast("Đã chuyển sang chế độ " + (e.target.value === "sim" ? "Thẻ ảo mô phỏng" : "Đầu đọc thẻ vật lý"), false);
       render();
     } catch (err) { toast(err.message, true); }
   });
 
-  $("btnConnect").addEventListener("click", async () => {
+  async function connectCard() {
     try {
       appState = await api("POST", "/api/card/connect", { reader: $("readerSelect").value || null });
       toast("Đã cắm thẻ thành công", false);
       render();
     } catch (err) { toast(err.message, true); }
-  });
+  }
+  $("btnConnect").addEventListener("click", connectCard);
+  $("btnWelcomeConnect").addEventListener("click", connectCard);
 
   $("btnDisconnect").addEventListener("click", async () => {
     try {
       appState = await api("POST", "/api/card/disconnect", {});
       $("verifyPinInput").value = "";
-      toast("Đã rút thẻ (phiên RAM đã xóa, dữ liệu EEPROM được giữ nguyên)", false);
+      toast("Đã rút thẻ (dữ liệu trên thẻ vẫn được giữ nguyên)", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
-
-  async function resetBlank() {
-    try {
-      appState = await api("POST", "/api/card/reset", {});
-      activeTab = "tabPinInfo";
-      $("verifyPinInput").value = "";
-      toast("Đã lắp phôi thẻ trắng mới — mời tạo mã PIN", false);
-      render();
-    } catch (err) { toast(err.message, true); }
-  }
-  $("btnResetBlank").addEventListener("click", resetBlank);
-  $("btnWelcomeBlank").addEventListener("click", resetBlank);
-
-  async function initSample() {
-    try {
-      appState = await api("POST", "/api/card/sample", {});
-      activeTab = "tabPinInfo";
-      activeSubTab = "subPanelInfo";
-      toast("Đã nạp thẻ mẫu (PIN: 123456, Chủ thẻ: Phạm Viết Hùng)", false);
-      render();
-    } catch (err) { toast(err.message, true); }
-  }
-  $("btnInitSample").addEventListener("click", initSample);
-  $("btnWelcomeSample").addEventListener("click", initSample);
 
   $("formCreatePin").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -376,7 +339,7 @@
       appState = await api("POST", "/api/pin/create", { pin: p1 });
       $("newCardPin").value = "";
       $("newCardPinConfirm").value = "";
-      toast("Đã tạo mã PIN thành công — mời đăng nhập thẻ", false);
+      toast("Đã đăng ký mã PIN thành công — mời đăng nhập thẻ", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -397,7 +360,7 @@
       appState = await api("POST", "/api/pin/verify", { pin: pinVal });
       $("verifyPinInput").value = "";
       activeSubTab = "subPanelInfo";
-      toast("Xác thực mã PIN thành công", false);
+      toast("Đăng nhập thẻ thành công", false);
       render();
     } catch (err) {
       $("verifyPinInput").value = "";
@@ -411,23 +374,10 @@
   });
   $("btnTryWrongPin").addEventListener("click", () => submitVerifyPin("000000"));
 
-  $("formUnblock").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      appState = await api("POST", "/api/pin/unblock", {
-        puk: $("unblockPuk").value.trim(),
-        newPin: $("unblockNewPin").value.trim()
-      });
-      $("verifyPinInput").value = "";
-      toast("Đã mở khóa thẻ — mời đăng nhập bằng PIN mới", false);
-      render();
-    } catch (err) { toast(err.message, true); }
-  });
-
   $("btnLogout").addEventListener("click", async () => {
     try {
       appState = await api("POST", "/api/pin/logout", {});
-      toast("Đã đăng xuất phiên thẻ", false);
+      toast("Đã đăng xuất thẻ", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -436,24 +386,21 @@
     try {
       const info = await api("GET", "/api/info");
       appState.info = info;
-      toast("Đã đọc lại thông tin từ EEPROM của thẻ", false);
+      toast("Đã làm mới thông tin từ thẻ", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
-
-  ["inpCid", "inpName", "inpDob", "inpCccd"].forEach((id) => $(id).addEventListener("input", updateByteCounters));
 
   $("formSaveInfo").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       await api("POST", "/api/info", {
-        tier: Number($("inpTier").value),
         customerId: $("inpCid").value.trim(),
         fullName: $("inpName").value.trim(),
         dob: $("inpDob").value.trim(),
         idNumber: $("inpCccd").value.trim()
       });
-      toast("Đã ghi thông tin chủ thẻ xuống EEPROM", false);
+      toast("Đã lưu thông tin chủ thẻ", false);
       await loadState();
     } catch (err) { toast(err.message, true); }
   });
@@ -482,18 +429,9 @@
     loadTraces();
   });
 
-  // Tab 2: Thuê & Trả xe điện
   $("btnRentGoAuth").addEventListener("click", () => {
     activeTab = "tabPinInfo";
     render();
-  });
-  $("btnRentQuickSample").addEventListener("click", async () => {
-    try {
-      lastReceipt = null;
-      appState = await api("POST", "/api/card/sample", {});
-      toast("Đã nạp thẻ mẫu (PIN: 123456, Hạng Vé tháng -20%) — sẵn sàng thuê xe", false);
-      render();
-    } catch (err) { toast(err.message, true); }
   });
 
   $("btnReadRental").addEventListener("click", async () => {
@@ -501,7 +439,7 @@
       const rental = await api("GET", "/api/rental");
       appState.rental = rental;
       if (appState.card) appState.card.renting = !!rental.renting;
-      toast("Đã đọc lại trạng thái thuê xe từ EEPROM của chip", false);
+      toast("Đã cập nhật trạng thái thuê xe từ thẻ", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -515,7 +453,7 @@
         vehicleId: btn.dataset.veh,
         batterySerial: btn.dataset.bat
       });
-      toast(`Đã ghi trạng thái nhận xe ${btn.dataset.veh} (Pin ${btn.dataset.bat}) vào EEPROM`, false);
+      toast(`Đã nhận xe ${btn.dataset.veh} (Pin ${btn.dataset.bat}) thành công`, false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -527,8 +465,8 @@
     $("inpCustomMinutes").value = "";
     document.querySelectorAll("#simDurationPills .pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
     $("simPreviewHint").textContent = selectedSimMinutes < 0
-      ? "Chế độ: Thời gian thực"
-      : `Mô phỏng trả sau +${selectedSimMinutes} phút`;
+      ? "Thời gian thực"
+      : `Thời lượng: ${selectedSimMinutes} phút`;
   });
 
   $("inpCustomMinutes").addEventListener("input", (e) => {
@@ -536,12 +474,12 @@
     if (raw !== "") {
       selectedSimMinutes = Math.max(0, Number(raw));
       document.querySelectorAll("#simDurationPills .pill-btn").forEach((b) => b.classList.remove("active"));
-      $("simPreviewHint").textContent = `Mô phỏng trả sau +${selectedSimMinutes} phút`;
+      $("simPreviewHint").textContent = `Thời lượng: ${selectedSimMinutes} phút`;
     } else {
       selectedSimMinutes = -1;
       const first = document.querySelector('#simDurationPills .pill-btn[data-min="-1"]');
       if (first) first.classList.add("active");
-      $("simPreviewHint").textContent = "Chế độ: Thời gian thực";
+      $("simPreviewHint").textContent = "Thời gian thực";
     }
   });
 
@@ -551,7 +489,7 @@
       const res = await api("POST", "/api/rental/return", payload);
       lastReceipt = res.receipt;
       appState = res.state;
-      toast(`Đã trả xe — Chip tính cước: ${formatVnd(lastReceipt.finalFee)} (Giảm ${lastReceipt.discountPercent}%)`, false);
+      toast(`Đã trả xe — Tổng thanh toán: ${formatVnd(lastReceipt.finalFee)} (Ưu đãi ${lastReceipt.discountPercent}%)`, false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -559,6 +497,12 @@
   $("btnCloseReceipt").addEventListener("click", () => {
     lastReceipt = null;
     renderRental();
+  });
+
+  // Tự động đồng bộ trạng thái thẻ khi chuyển từ tab Admin sang tab Khách hàng
+  window.addEventListener("focus", () => {
+    loadState();
+    loadTraces();
   });
 
   loadState();
