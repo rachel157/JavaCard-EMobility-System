@@ -49,7 +49,7 @@
 | Lệnh | `INS` | C-APDU Data | R-APDU Data | Mã trạng thái (`SW`) |
 |---|---|---|---|---|
 | `GET_STATUS` | `0x01` | *(Trống)* | **16 byte:** `[isIssued, hasPin, pinTries, isValidated, hasInfo, cardTier, rentalStatus, pukTries, 8B cardUid]` | `9000` |
-| `ISSUE_CARD` | `0x02` | `[1B pukLen(8)][8B puk][1B tier][4 trường info]` | **`[8B cardUid]`** | `9000`, `6985` (đã phát hành), `6A80`, `6A84` |
+| `ISSUE_CARD` | `0x02` | `[1B pukLen(8)][8B puk][1B tier][4 trường info][tùy chọn 8B hostSeed]` | **`[8B cardUid]`** | `9000`, `6985` (đã phát hành), `6A80`, `6A84` |
 | `LOGOUT` | `0x03` | *(Trống)* | *(Trống)* | `9000` |
 | `CREATE_PIN` | `0x10` | `pinBytes` (4..8 chữ số) | *(Trống)* | `9000`, `6985` (chưa phát hành hoặc đã có PIN), `6A80` |
 | `VERIFY_PIN` | `0x11` | `pinBytes` | *(Trống)* | `9000`, `63Cx`, `6983` (đã khóa), `6985` |
@@ -67,8 +67,8 @@
 ## 3. Kiosk Backend & Giao diện Web
 
 - [`StationStore.java`](../../../kiosk/src/com/emobility/kiosk/StationStore.java) (108 dòng): Lưu danh sách thẻ đã phát hành theo `cardUid` vào `data/station-store.json`.
-- [`CardManager.java`](../../../kiosk/src/com/emobility/kiosk/CardManager.java) (504 dòng): Bổ sung `issueCard`, `setTier`, cập nhật `unblockPin(puk)`, `getCardStatus()` 16B, `saveInfo` (4 trường), `initSampleCard` (sinh PUK ngẫu nhiên & trả bản ghi lưu vào `StationStore`).
-- [`KioskServerMain.java`](../../../kiosk/src/com/emobility/kiosk/KioskServerMain.java): Thêm `GET /api/admin/cards`, `POST /api/admin/issue`, `POST /api/admin/tier`, `POST /api/admin/unblock`; định tuyến `/` → `index.html` và `/admin` → `admin.html`; giữ `/api/state` sạch (không lộ PUK sang phía Khách hàng).
+- [`CardManager.java`](../../../kiosk/src/com/emobility/kiosk/CardManager.java): Quản lý khay nhiều thẻ ảo (`VirtualCardSlot`) trong RAM (cho phép rút/cắm chuyển qua lại nhiều thẻ giả lập), bổ sung 8 byte `hostSeed` khi `ISSUE_CARD` để `jCardSim` luôn sinh `cardUid` khác nhau cho từng thẻ, cùng các lệnh `setTier`, `unblockPin`, `getCardStatus` 16B.
+- [`KioskServerMain.java`](../../../kiosk/src/com/emobility/kiosk/KioskServerMain.java): Thêm `GET /api/admin/cards`, `POST /api/admin/issue`, `POST /api/admin/tier`, `POST /api/admin/unblock`, `POST /api/card/select-sim`; định tuyến `/` → `index.html` và `/admin` → `admin.html`; giữ `/api/state` sạch (không lộ PUK sang phía Khách hàng).
 - **2 giao diện tách biệt hoàn toàn trên cùng Backend:**
   - **Trạm Khách hàng (`/` — [`index.html`](../../../kiosk/web/index.html) · [`app.js`](../../../kiosk/web/app.js)):** Hoàn toàn không chứa công cụ Admin hay PUK; chỉ hiển thị kích hoạt đặt PIN lần đầu, đăng nhập PIN, xem/sửa hồ sơ cơ bản (khóa đổi hạng), Thuê/Trả xe điện và `APDU Inspector`.
   - **Quầy Quản trị viên (`/admin` — [`admin.html`](../../../kiosk/web/admin.html) · [`admin.js`](../../../kiosk/web/admin.js)):** Giao diện riêng cho nhân viên để lắp phôi trắng, phát hành thẻ + sinh PUK ngẫu nhiên, tra cứu `cardUid → PUK`, mở khóa PIN, nâng/hạ hạng thẻ và `APDU Inspector`.
