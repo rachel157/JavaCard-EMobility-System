@@ -1,8 +1,11 @@
 # Thiết kế Hệ thống JavaCard E-Mobility (Thẻ thông minh Thuê Xe điện & Đổi Pin)
 
-- **Ngày:** 2026-11-25
+- **Ngày:** 2026-11-25 *(Cập nhật lộ trình thực hiện: 2026-12-04)*
 - **Thư mục dự án:** `D:\bai_thuc_hanh_smart_card\JavaCard-EMobility-System` (độc lập 100%, không liên kết hay chỉnh sửa `bai_tap_1`)
-- **Trạng thái:** Đã qua kiểm tra thiết kế (Builder Check đạt) — Chờ người dùng phê duyệt
+- **Trạng thái triển khai hiện tại trên nhánh `main`:**
+  1. **Milestone 1 (30/11/2026) — Đã xong:** PIN/PUK (`OwnerPIN`), Lưu/Đọc hồ sơ UTF-8 + Hạng thẻ trên EEPROM, Kiosk nền & APDU Inspector (`BAO_CAO_LAN_1.md`).
+  2. **Chặng Lõi Thuê & Trả xe (04/12/2026) — Đã xong:** Triển khai `UInt32Util.java` + 3 lệnh `INS 0x30`, `0x31`, `0x33` tính cước & chiết khấu trực tiếp trên chip + Tab 2 Kiosk & `RentalTest`. *(Đặc tả chi tiết giai đoạn này xem tại [2026-12-04-rental-core-design.md](2026-12-04-rental-core-design.md)).*
+  3. **Chặng Hoàn thiện (Milestone 2) — Đang tiếp tục theo tài liệu tổng thể dưới đây:** AES Key Wrapping, mã hóa AES-128 hồ sơ + ảnh phân mảnh, `INS 0x32 (SWAP_BATTERY)` + Eco-Points, Ví điện tử 32-bit, Chữ ký số RSA-1024 (`16B challenge` + `128B rsaSig`), Atomic Rollback (`P1=0xFF`) và Ring Buffer 5 giao dịch.
 
 ---
 
@@ -214,7 +217,9 @@ D:\bai_thuc_hanh_smart_card\JavaCard-EMobility-System\
 - **Mô phỏng ngắt giao dịch (Demo Atomic Transaction):**
   - Các lệnh `INS_TOP_UP` và `INS_RETURN_VEHICLE` hỗ trợ cờ `P1 = 0xFF` (chế độ test lỗi đột ngột): chip mở `JCSystem.beginTransaction()`, cập nhật số dư/trạng thái, sau đó cố ý ném lỗi mô phỏng rút thẻ trước khi commit → gọi `JCSystem.abortTransaction()` + khôi phục snapshot dự phòng (để hoạt động chuẩn trên cả jCardSim lẫn thẻ thật), trả về `SW_TX_ABORTED = 0x6F01`. Trên UI Kiosk có công tắc bật chế độ này để demo trực tiếp cho giảng viên thấy số dư, trạng thái thuê và 5 log giữ nguyên 100%.
 
-### 5.4. Bảng Đặc tả Lệnh APDU (`CLA = 0x80`)
+### 5.4. Bảng Đặc tả Lệnh APDU Đích Hoàn thiện (`CLA = 0x80`)
+
+> **Lưu ý tiến độ hiện hành (04/12/2026):** Ở giai đoạn **Lõi Thuê & Trả xe** đang demo trên nhánh `main`, bộ lệnh `GET_STATUS (0x01)`, `GET_RENTAL_STATE (0x30)`, `RENT_VEHICLE (0x31)` và `RETURN_VEHICLE (0x33)` chưa gắn Ví điện tử và Chữ ký RSA (chưa kèm `16B challenge` và `128B rsaSig`, biên lai `RETURN_VEHICLE` trả trực tiếp 22 byte cước & chiết khấu). Xem định dạng gói APDU hiện hành tại [2026-12-04-rental-core-design.md](2026-12-04-rental-core-design.md). Bảng dưới đây là đặc tả đích khi tích hợp đầy đủ cả Ví + RSA ở Milestone 2.
 
 | Nhóm | Tên lệnh | `INS` | `P1 / P2` | Dữ liệu gửi (C-APDU) | Dữ liệu trả về (R-APDU) |
 |---|---|---|---|---|---|

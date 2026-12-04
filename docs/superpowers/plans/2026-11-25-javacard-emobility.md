@@ -8,7 +8,7 @@
 
 **Tech Stack:** JDK 8 (`C:\jdk1.8.0`), Apache Ant 1.10.14, Oracle Java Card SDK 3.0.4 (`D:\JavaCard\oracle_javacard_sdks\jc304_kit`), `jcardsim-3.0.4.jar`, `ant-javacard.jar`, `javax.smartcardio`, `com.sun.net.httpserver.HttpServer`, HTML5/CSS3/Vanilla JS.
 
-**Spec:** [2026-11-25-javacard-emobility-design.md](file:///D:/bai_thuc_hanh_smart_card/JavaCard-EMobility-System/docs/superpowers/specs/2026-11-25-javacard-emobility-design.md)
+**Spec:** [2026-11-25-javacard-emobility-design.md](file:///D:/bai_thuc_hanh_smart_card/JavaCard-EMobility-System/docs/superpowers/specs/2026-11-25-javacard-emobility-design.md) · **Incremental Rental Core Spec (04/12/2026):** [2026-12-04-rental-core-design.md](file:///D:/bai_thuc_hanh_smart_card/JavaCard-EMobility-System/docs/superpowers/specs/2026-12-04-rental-core-design.md)
 
 ## Global Constraints
 

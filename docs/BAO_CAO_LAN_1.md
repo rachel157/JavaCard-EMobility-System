@@ -50,7 +50,8 @@ Toàn bộ đồ án bao gồm **8 nhóm chức năng nghiệp vụ & bảo mậ
 | Giai đoạn | Hạng mục hoàn thành | Trạng thái |
 |---|---|---|
 | **Báo cáo Lần 1 (30/11/2026)** | 1. Hoàn thiện ý tưởng, mô tả chi tiết chức năng & kiến trúc.<br>2. Lên giao diện phần mềm Kiosk tổng thể (4 phân khu).<br>3. Applet quản lý mã PIN: Tạo PIN, Kiểm tra PIN, Đổi PIN, giới hạn khóa sau 3 lần sai + Mở khóa PUK.<br>4. Lưu & Đọc bền vững thông tin cá nhân + Hạng thẻ trên EEPROM. | **Đã hoàn thành & Demo thật** |
-| **Báo cáo Lần 2 / Hoàn thiện** | 1. Mã hóa AES-128 hồ sơ + ảnh chân dung phân mảnh & AES Key Wrapping.<br>2. Nghiệp vụ Thuê/Trả xe tính cước chiết khấu & Đổi pin/Eco-Points trên chip.<br>3. Ví điện tử Atomic Transaction, Chữ ký số RSA-1024 & Ring Buffer 5 giao dịch. | Đã lên khung giao diện sẵn sàng tích hợp |
+| **Lõi Thuê & Trả xe (04/12/2026)** | Bổ sung `UInt32Util.java` + 3 lệnh `INS 0x30`, `0x31`, `0x33` quản lý mượn/trả xe, mã xe, seri pin, thời gian & tính cước/chiết khấu trực tiếp trên chip + Tab 2 Kiosk thật & `RentalTest`. *(Chi tiết: [2026-12-04-rental-core-design.md](superpowers/specs/2026-12-04-rental-core-design.md))* | **Đã hoàn thành & Demo thật** |
+| **Báo cáo Lần 2 / Hoàn thiện** | 1. Mã hóa AES-128 hồ sơ + ảnh chân dung phân mảnh & AES Key Wrapping.<br>2. Đổi pin nhanh (`INS 0x32`) & Eco-Points.<br>3. Ví điện tử Atomic Transaction, Chữ ký số RSA-1024 & Ring Buffer 5 giao dịch. | Đã lên khung giao diện sẵn sàng tích hợp |
 
 ---
 
