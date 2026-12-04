@@ -114,6 +114,26 @@ public class Milestone1ApiTest {
                             "{\"oldPin\":\"112233\",\"newPin\":\"654321\"}").get("ok"), "change PIN");
                     List<Object> traces = (List<Object>) reqJson(port, "GET", "/api/traces", null).get("data");
                     ctx.assertTrue(traces.size() >= 6, "APDU traces recorded");
+
+                    // Issue a 2nd virtual card with identical info & PUK -> must get distinct cardUid & store both cards
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/reset", "{}").get("ok"), "reset blank 2");
+                    Map<String, Object> issue2Res = reqJson(port, "POST", "/api/admin/issue",
+                            "{\"puk\":\"44556677\",\"tier\":0,\"customerId\":\"KH-2026-001\",\"fullName\":\"Phạm Viết Hùng\",\"dob\":\"15/07/2004\",\"idNumber\":\"022204001234\"}");
+                    ctx.assertEquals(Boolean.TRUE, issue2Res.get("ok"), "admin issue 2");
+                    String uid2 = String.valueOf(((Map<String, Object>) ((Map<String, Object>) issue2Res.get("data")).get("issued")).get("cardUid"));
+                    ctx.assertTrue(!uid.equals(uid2), "2nd card has unique cardUid despite identical payload");
+
+                    Map<String, Object> adminCards2 = (Map<String, Object>) reqJson(port, "GET", "/api/admin/cards", null).get("data");
+                    List<Object> storedCards = (List<Object>) adminCards2.get("cards");
+                    ctx.assertEquals(2, storedCards.size(), "StationStore stores both cards");
+
+                    // Switch back to 1st card by cardUid & verify its VIP tier and PIN still work
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/select-sim",
+                            "{\"cardUid\":\"" + uid + "\"}").get("ok"), "switch back to card 1");
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/verify",
+                            "{\"pin\":\"654321\"}").get("ok"), "card 1 PIN preserved");
+                    Map<String, Object> card1Info = (Map<String, Object>) reqJson(port, "GET", "/api/info", null).get("data");
+                    ctx.assertEquals(2L, ((Number) card1Info.get("tier")).longValue(), "card 1 VIP tier preserved");
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 } finally {

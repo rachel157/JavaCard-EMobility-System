@@ -105,17 +105,29 @@
 
   function render() {
     if (!appState) return;
-    const { mode, connected, readers, card, info } = appState;
+    const { mode, connected, readers, simCards, activeSlotId, card, info } = appState;
 
     $("modeSelect").value = mode;
+    const simSel = $("simCardSelect");
     const rSel = $("readerSelect");
-    if (mode === "pcsc") {
+    if (mode === "sim") {
+      rSel.classList.add("hidden");
+      const list = simCards || [];
+      if (list.length > 0) {
+        simSel.classList.remove("hidden");
+        simSel.innerHTML = list.map((s) =>
+          `<option value="${escapeHtml(s.slotId)}">${escapeHtml(s.label)}</option>`
+        ).join("");
+        if (activeSlotId) simSel.value = activeSlotId;
+      } else {
+        simSel.classList.add("hidden");
+      }
+    } else {
+      simSel.classList.add("hidden");
       rSel.classList.remove("hidden");
       rSel.innerHTML = (readers && readers.length)
         ? readers.map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join("")
         : `<option value="">(Không tìm thấy đầu đọc)</option>`;
-    } else {
-      rSel.classList.add("hidden");
     }
 
     $("btnConnect").classList.toggle("hidden", !!connected);
@@ -307,6 +319,16 @@
     try {
       appState = await api("POST", "/api/card/mode", { mode: e.target.value });
       toast("Đã chuyển sang chế độ " + (e.target.value === "sim" ? "Thẻ ảo mô phỏng" : "Đầu đọc thẻ vật lý"), false);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("simCardSelect").addEventListener("change", async (e) => {
+    try {
+      lastReceipt = null;
+      $("verifyPinInput").value = "";
+      appState = await api("POST", "/api/card/select-sim", { slotId: e.target.value });
+      toast("Đã đổi thẻ trong khe đọc", false);
       render();
     } catch (err) { toast(err.message, true); }
   });

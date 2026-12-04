@@ -139,6 +139,12 @@ public class KioskServerMain {
                 card.resetBlankCard();
                 return buildState();
             }
+            if ("POST".equals(method) && "/api/card/select-sim".equals(path)) {
+                String target = str(b, "slotId", "");
+                if (target.isEmpty()) target = str(b, "cardUid", "");
+                card.selectVirtualCard(target);
+                return buildState();
+            }
             if ("POST".equals(method) && "/api/card/sample".equals(path)) {
                 Map<String, Object> sampleRec = card.initSampleCard();
                 store.upsertCard(sampleRec);
@@ -282,6 +288,8 @@ public class KioskServerMain {
             st.put("mode", card.getMode());
             st.put("connected", Boolean.valueOf(card.isConnected()));
             st.put("readers", card.listReaders());
+            st.put("simCards", card.listVirtualCards());
+            st.put("activeSlotId", card.getActiveSlotId());
             st.put("fleet", fleet);
             if (card.isConnected()) {
                 Map<String, Object> cs = card.getCardStatus();
@@ -310,7 +318,12 @@ public class KioskServerMain {
             }
             out.put("currentUid", uid);
             out.put("currentCardRecord", uid.isEmpty() ? null : store.findByUid(uid));
-            out.put("cards", store.listCards());
+            List<Map<String, Object>> list = store.listCards();
+            for (Map<String, Object> rec : list) {
+                String recUid = str(rec, "cardUid", "");
+                rec.put("inTray", Boolean.valueOf(card.isUidInTray(recUid)));
+            }
+            out.put("cards", list);
             return out;
         }
     }

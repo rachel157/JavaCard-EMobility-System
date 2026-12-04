@@ -234,15 +234,12 @@ public class EMobilityApplet extends Applet {
         }
     }
 
-    private void validateInfoBlock(byte[] buf, short off, short len) {
-        if (len < (short) 4) {
+    private short parseInfoBlockLen(byte[] buf, short off, short maxLen) {
+        if (maxLen < (short) 4) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
-        if (len > INFO_BUF_MAX) {
-            ISOException.throwIt(SW_FILE_FULL);
-        }
         short pos = off;
-        short end = (short) (off + len);
+        short end = (short) (off + maxLen);
 
         short idLen = (short) (buf[pos++] & (short) 0x00FF);
         if (idLen > MAX_ID_LEN) ISOException.throwIt(SW_FILE_FULL);
@@ -262,7 +259,13 @@ public class EMobilityApplet extends Applet {
         short cccdLen = (short) (buf[pos++] & (short) 0x00FF);
         if (cccdLen > MAX_CCCD_LEN) ISOException.throwIt(SW_FILE_FULL);
         pos = (short) (pos + cccdLen);
-        if (pos != end) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        if (pos > end) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+
+        short infoBytesLen = (short) (pos - off);
+        if (infoBytesLen > INFO_BUF_MAX) {
+            ISOException.throwIt(SW_FILE_FULL);
+        }
+        return infoBytesLen;
     }
 
     // INS 0x01: Trả về 16 byte trạng thái:
@@ -281,7 +284,7 @@ public class EMobilityApplet extends Applet {
     }
 
     // INS 0x02: Quản trị viên phát hành phôi thẻ trắng (không đặt PIN hộ khách)
-    // C-APDU: [1B pukLen(8)][8B puk][1B tier][1B idLen][id][1B nameLen][name][1B dobLen][dob][1B cccdLen][cccd]
+    // C-APDU: [1B pukLen(8)][8B puk][1B tier][4 trường info][tùy chọn 8B hostSeed]
     // R-APDU: [8B cardUid]
     private void handleIssueCard(APDU apdu, byte[] buf) {
         if (isIssued) {
@@ -306,10 +309,14 @@ public class EMobilityApplet extends Applet {
         }
 
         short infoOff = (short) (tierOff + 1);
-        short infoBytesLen = (short) (lc - (short) (1 + PUK_LEN + 1));
-        validateInfoBlock(buf, infoOff, infoBytesLen);
+        short rem = (short) (lc - (short) (1 + PUK_LEN + 1));
+        short infoBytesLen = parseInfoBlockLen(buf, infoOff, rem);
+        if (rem != infoBytesLen && rem != (short) (infoBytesLen + (short) 8)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
 
         JCSystem.beginTransaction();
+        random.setSeed(buf, off, lc);
         random.generateData(cardUid, (short) 0, CARD_UID_LEN);
         adminPuk.update(buf, pukOff, PUK_LEN);
         Util.arrayCopy(buf, infoOff, infoBuf, (short) 0, infoBytesLen);
@@ -419,7 +426,9 @@ public class EMobilityApplet extends Applet {
         }
         short lc = receiveFull(apdu, buf);
         short off = ISO7816.OFFSET_CDATA;
-        validateInfoBlock(buf, off, lc);
+        if (parseInfoBlockLen(buf, off, lc) != lc) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
 
         JCSystem.beginTransaction();
         Util.arrayCopy(buf, off, infoBuf, (short) 0, lc);

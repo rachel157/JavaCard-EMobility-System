@@ -90,17 +90,29 @@
 
   function render() {
     if (!appState) return;
-    const { mode, connected, readers, card } = appState;
+    const { mode, connected, readers, simCards, activeSlotId, card } = appState;
 
     $("modeSelect").value = mode;
+    const simSel = $("simCardSelect");
     const rSel = $("readerSelect");
-    if (mode === "pcsc") {
+    if (mode === "sim") {
+      rSel.classList.add("hidden");
+      const list = simCards || [];
+      if (list.length > 0) {
+        simSel.classList.remove("hidden");
+        simSel.innerHTML = list.map((s) =>
+          `<option value="${escapeHtml(s.slotId)}">${escapeHtml(s.label)}</option>`
+        ).join("");
+        if (activeSlotId) simSel.value = activeSlotId;
+      } else {
+        simSel.classList.add("hidden");
+      }
+    } else {
+      simSel.classList.add("hidden");
       rSel.classList.remove("hidden");
       rSel.innerHTML = (readers && readers.length)
         ? readers.map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join("")
         : `<option value="">(Không tìm thấy đầu đọc)</option>`;
-    } else {
-      rSel.classList.add("hidden");
     }
 
     $("btnConnect").classList.toggle("hidden", !!connected);
@@ -195,6 +207,12 @@
     } else {
       tbody.innerHTML = list.map((c) => {
         const active = curUid && c.cardUid === curUid;
+        let actionHtml = `<span class="muted">Phiên cũ</span>`;
+        if (active) {
+          actionHtml = `<button type="button" class="btn btn-outline btn-sm btn-use-puk" data-puk="${escapeHtml(c.puk)}">Điền PUK</button>`;
+        } else if (c.inTray) {
+          actionHtml = `<button type="button" class="btn btn-primary btn-sm btn-plug-sim" data-uid="${escapeHtml(c.cardUid)}">Cắm thẻ này</button>`;
+        }
         return `
           <tr class="${active ? "row-active" : ""}">
             <td>
@@ -207,7 +225,7 @@
             <td>${escapeHtml(c.fullName)}</td>
             <td>${escapeHtml(c.tierName)}</td>
             <td><code>${escapeHtml(c.puk)}</code></td>
-            <td><button type="button" class="btn btn-outline btn-sm btn-use-puk" data-puk="${escapeHtml(c.puk)}">Điền PUK</button></td>
+            <td>${actionHtml}</td>
           </tr>
         `;
       }).join("");
@@ -230,6 +248,16 @@
       appState = await api("POST", "/api/card/mode", { mode: e.target.value });
       adminData = await api("GET", "/api/admin/cards");
       toast("Đã chuyển sang chế độ " + (e.target.value === "sim" ? "Thẻ ảo mô phỏng" : "Đầu đọc thẻ vật lý"), false);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("simCardSelect").addEventListener("change", async (e) => {
+    try {
+      lastIssuedBanner = null;
+      appState = await api("POST", "/api/card/select-sim", { slotId: e.target.value });
+      adminData = await api("GET", "/api/admin/cards");
+      toast("Đã cắm thẻ từ khay mô phỏng", false);
       render();
     } catch (err) { toast(err.message, true); }
   });
@@ -305,6 +333,7 @@
   function fillAdminPuk(puk) {
     $("admUnblockPuk").value = puk;
     $("admTierPuk").value = puk;
+    toast("Đã điền mã PUK " + puk + " vào khung mở khóa & đổi hạng", false);
   }
 
   $("btnFillMatchedPuk").addEventListener("click", () => {
@@ -313,9 +342,22 @@
     }
   });
 
-  $("adminCardTableBody").addEventListener("click", (e) => {
-    const btn = e.target.closest(".btn-use-puk");
-    if (btn) fillAdminPuk(btn.dataset.puk);
+  $("adminCardTableBody").addEventListener("click", async (e) => {
+    const pukBtn = e.target.closest(".btn-use-puk");
+    if (pukBtn) {
+      fillAdminPuk(pukBtn.dataset.puk);
+      return;
+    }
+    const plugBtn = e.target.closest(".btn-plug-sim");
+    if (plugBtn) {
+      try {
+        lastIssuedBanner = null;
+        appState = await api("POST", "/api/card/select-sim", { cardUid: plugBtn.dataset.uid });
+        adminData = await api("GET", "/api/admin/cards");
+        toast("Đã cắm thẻ " + plugBtn.dataset.uid + " vào đầu đọc", false);
+        render();
+      } catch (err) { toast(err.message, true); }
+    }
   });
 
   $("formAdmUnblock").addEventListener("submit", async (e) => {
