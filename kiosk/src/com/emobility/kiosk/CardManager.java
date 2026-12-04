@@ -22,7 +22,8 @@ import javax.smartcardio.ResponseAPDU;
 import javax.smartcardio.TerminalFactory;
 
 /**
- * Lớp giao tiếp thẻ thông minh (hỗ trợ nhiều thẻ ảo jCardSim trong RAM & đầu đọc PC/SC thật).
+ * Lớp giao tiếp thẻ thông minh với 2 khe đọc độc lập (Khách hàng & Quản trị viên),
+ * dùng chung khay thẻ ảo jCardSim trong RAM và khóa độc quyền theo từng thẻ.
  */
 public class CardManager {
     public static final class ApduError extends Exception {
@@ -36,6 +37,7 @@ public class CardManager {
         String cardUid = "";
         String ownerName = "";
         String tierName = "";
+        String holderSide = "none"; // "none" | "customer" | "admin"
 
         VirtualCardSlot(String slotId, CardSimulator sim) {
             this.slotId = slotId;
@@ -54,41 +56,85 @@ public class CardManager {
         }
     }
 
+    private static final class ReaderContext {
+        final String side; // "customer" | "admin"
+        String mode = "sim"; // "sim" | "pcsc"
+        VirtualCardSlot selectedSlot;
+        boolean simConnected = false;
+        Card pcscCard;
+        CardChannel pcscChannel;
+        String activeReader;
+
+        ReaderContext(String side) {
+            this.side = side;
+        }
+
+        boolean isConnected() {
+            if ("sim".equals(mode)) {
+                return simConnected && selectedSlot != null && side.equals(selectedSlot.holderSide);
+            }
+            return pcscCard != null && pcscChannel != null;
+        }
+    }
+
     private static final String APPLET_AID_HEX = "454D4F42000101";
     private static final byte[] APPLET_AID_BYTES = { 0x45, 0x4D, 0x4F, 0x42, 0x00, 0x01, 0x01 };
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int MAX_VIRTUAL_SLOTS = 20;
 
-    private String mode = "sim"; // "sim" hoặc "pcsc"
     private final AID simAid = AIDUtil.create(APPLET_AID_HEX);
     private final Map<String, VirtualCardSlot> virtualSlots = new LinkedHashMap<String, VirtualCardSlot>();
+    private final Map<String, ReaderContext> contexts = new LinkedHashMap<String, ReaderContext>();
     private int nextSlotSeq = 1;
-    private VirtualCardSlot activeSlot;
-    private boolean simConnected = false;
-
-    private Card pcscCard;
-    private CardChannel pcscChannel;
-    private String activeReader;
 
     private final Deque<Map<String, Object>> traces = new ArrayDeque<Map<String, Object>>();
 
     public CardManager() {
-        createFreshBlankSlot();
+        ReaderContext cust = new ReaderContext("customer");
+        ReaderContext adm = new ReaderContext("admin");
+        contexts.put("customer", cust);
+        contexts.put("admin", adm);
+
+        VirtualCardSlot first = createFreshBlankSlot();
+        cust.selectedSlot = first;
+        adm.selectedSlot = first;
+    }
+
+    private static String resolveSide(String side) {
+        return "admin".equalsIgnoreCase(side) ? "admin" : "customer";
+    }
+
+    private static String sideLabel(String side) {
+        return "admin".equals(side) ? "Quầy Quản trị viên" : "Trạm Khách hàng";
+    }
+
+    private ReaderContext ctxOf(String side) {
+        return contexts.get(resolveSide(side));
+    }
+
+    private ReaderContext otherCtx(String side) {
+        return "admin".equals(resolveSide(side)) ? contexts.get("customer") : contexts.get("admin");
     }
 
     private VirtualCardSlot createFreshBlankSlot() {
         while (virtualSlots.size() >= MAX_VIRTUAL_SLOTS) {
-            String oldestKey = virtualSlots.keySet().iterator().next();
-            if (activeSlot != null && oldestKey.equals(activeSlot.slotId)) break;
-            virtualSlots.remove(oldestKey);
+            String candidate = null;
+            for (VirtualCardSlot s : virtualSlots.values()) {
+                if ("none".equals(s.holderSide)
+                        && contexts.get("customer").selectedSlot != s
+                        && contexts.get("admin").selectedSlot != s) {
+                    candidate = s.slotId;
+                    break;
+                }
+            }
+            if (candidate == null) break;
+            virtualSlots.remove(candidate);
         }
         String id = "Thẻ #" + (nextSlotSeq++);
         CardSimulator newSim = new CardSimulator();
         newSim.installApplet(simAid, EMobilityApplet.class);
         VirtualCardSlot slot = new VirtualCardSlot(id, newSim);
         virtualSlots.put(id, slot);
-        activeSlot = slot;
-        simConnected = false;
         return slot;
     }
 
@@ -98,18 +144,68 @@ public class CardManager {
     }
 
     public synchronized void setMode(String newMode) {
-        disconnect();
-        this.mode = "pcsc".equalsIgnoreCase(newMode) ? "pcsc" : "sim";
+        setMode(newMode, null);
     }
 
-    public synchronized String getMode() { return mode; }
+    public synchronized void setMode(String newMode, String side) {
+        ReaderContext ctx = ctxOf(side);
+        disconnect(side);
+        ctx.mode = "pcsc".equalsIgnoreCase(newMode) ? "pcsc" : "sim";
+    }
+
+    public synchronized String getMode() {
+        return getMode(null);
+    }
+
+    public synchronized String getMode(String side) {
+        return ctxOf(side).mode;
+    }
 
     public synchronized boolean isConnected() {
-        return "sim".equals(mode) ? (simConnected && activeSlot != null) : (pcscCard != null && pcscChannel != null);
+        return isConnected(null);
+    }
+
+    public synchronized boolean isConnected(String side) {
+        return ctxOf(side).isConnected();
     }
 
     public synchronized String getActiveSlotId() {
-        return activeSlot == null ? "" : activeSlot.slotId;
+        return getActiveSlotId(null);
+    }
+
+    public synchronized String getActiveSlotId(String side) {
+        ReaderContext ctx = ctxOf(side);
+        return ctx.selectedSlot == null ? "" : ctx.selectedSlot.slotId;
+    }
+
+    public synchronized String getSelectedSlotBusyBy(String side) {
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode)) {
+            if (ctx.selectedSlot != null
+                    && !"none".equals(ctx.selectedSlot.holderSide)
+                    && !ctx.side.equals(ctx.selectedSlot.holderSide)) {
+                return ctx.selectedSlot.holderSide;
+            }
+            return "";
+        }
+        ReaderContext other = otherCtx(side);
+        if ("pcsc".equals(other.mode) && other.isConnected()) {
+            List<String> readers = listReaders(side);
+            if (readers.size() <= 1) {
+                return other.side;
+            }
+        }
+        return "";
+    }
+
+    public synchronized String getSlotHolderByUid(String cardUid) {
+        if (cardUid == null || cardUid.isEmpty()) return "none";
+        for (VirtualCardSlot s : virtualSlots.values()) {
+            if (cardUid.equals(s.cardUid)) {
+                return s.holderSide;
+            }
+        }
+        return "none";
     }
 
     public synchronized boolean isUidInTray(String cardUid) {
@@ -121,22 +217,39 @@ public class CardManager {
     }
 
     public synchronized List<Map<String, Object>> listVirtualCards() {
+        return listVirtualCards(null);
+    }
+
+    public synchronized List<Map<String, Object>> listVirtualCards(String side) {
+        ReaderContext ctx = ctxOf(side);
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
         for (VirtualCardSlot s : virtualSlots.values()) {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
+            boolean isSelected = ctx.selectedSlot != null && s.slotId.equals(ctx.selectedSlot.slotId);
+            boolean isConnHere = isSelected && ctx.simConnected && ctx.side.equals(s.holderSide);
+            boolean busyByOther = !"none".equals(s.holderSide) && !ctx.side.equals(s.holderSide);
+            String label = s.displayLabel();
+            if (busyByOther) {
+                label = label + " (Đang cắm ở " + ("admin".equals(s.holderSide) ? "Admin" : "Khách hàng") + ")";
+            }
             m.put("slotId", s.slotId);
             m.put("cardUid", s.cardUid);
-            m.put("label", s.displayLabel());
-            boolean isActive = activeSlot != null && s.slotId.equals(activeSlot.slotId);
-            m.put("active", Boolean.valueOf(isActive));
-            m.put("connected", Boolean.valueOf(isActive && simConnected));
+            m.put("label", label);
+            m.put("active", Boolean.valueOf(isSelected));
+            m.put("connected", Boolean.valueOf(isConnHere));
+            m.put("holderSide", s.holderSide);
+            m.put("busyByOther", Boolean.valueOf(busyByOther));
             out.add(m);
         }
         return out;
     }
 
     public synchronized List<String> listReaders() {
-        if ("sim".equals(mode)) {
+        return listReaders(null);
+    }
+
+    public synchronized List<String> listReaders(String side) {
+        if ("sim".equals(ctxOf(side).mode)) {
             return Collections.singletonList("jCardSim 3.0.4 Virtual Reader");
         }
         List<String> out = new ArrayList<String>();
@@ -150,17 +263,29 @@ public class CardManager {
     }
 
     public synchronized void connect(String readerName) throws Exception {
-        if ("sim".equals(mode)) {
-            if (activeSlot == null) {
-                createFreshBlankSlot();
+        connect(readerName, null);
+    }
+
+    public synchronized void connect(String readerName, String side) throws Exception {
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode)) {
+            if (ctx.selectedSlot == null) {
+                VirtualCardSlot free = findFirstFreeSlot();
+                ctx.selectedSlot = (free != null) ? free : createFreshBlankSlot();
             }
-            if (!activeSlot.sim.selectApplet(simAid)) {
+            if (!"none".equals(ctx.selectedSlot.holderSide) && !ctx.side.equals(ctx.selectedSlot.holderSide)) {
+                throw new IllegalStateException(
+                        "Thẻ " + ctx.selectedSlot.slotId + " đang được cắm tại " + sideLabel(ctx.selectedSlot.holderSide)
+                                + ". Vui lòng chọn thẻ khác hoặc rút thẻ bên đó trước!");
+            }
+            if (!ctx.selectedSlot.sim.selectApplet(simAid)) {
                 throw new IllegalStateException("Không thể chọn EMobilityApplet trên jCardSim");
             }
-            simConnected = true;
+            ctx.simConnected = true;
+            ctx.selectedSlot.holderSide = ctx.side;
             return;
         }
-        disconnect();
+        disconnect(side);
         List<CardTerminal> terminals = TerminalFactory.getDefault().terminals().list();
         if (terminals.isEmpty()) {
             throw new IllegalStateException("Không tìm thấy đầu đọc thẻ PC/SC nào trên máy tính");
@@ -171,66 +296,100 @@ public class CardManager {
                 if (t.getName().equals(readerName)) { target = t; break; }
             }
         }
+        ReaderContext other = otherCtx(side);
+        if ("pcsc".equals(other.mode) && other.isConnected() && target.getName().equals(other.activeReader)) {
+            throw new IllegalStateException(
+                    "Đầu đọc " + target.getName() + " đang được sử dụng tại " + sideLabel(other.side)
+                            + ". Vui lòng rút thẻ bên đó trước!");
+        }
         if (!target.isCardPresent()) {
             throw new IllegalStateException("Chưa đặt thẻ lên đầu đọc: " + target.getName());
         }
-        pcscCard = target.connect("*");
-        pcscChannel = pcscCard.getBasicChannel();
-        activeReader = target.getName();
-        ResponseAPDU sel = pcscChannel.transmit(new CommandAPDU(0x00, 0xA4, 0x04, 0x00, APPLET_AID_BYTES));
+        ctx.pcscCard = target.connect("*");
+        ctx.pcscChannel = ctx.pcscCard.getBasicChannel();
+        ctx.activeReader = target.getName();
+        ResponseAPDU sel = ctx.pcscChannel.transmit(new CommandAPDU(0x00, 0xA4, 0x04, 0x00, APPLET_AID_BYTES));
         if (sel.getSW() != 0x9000) {
-            disconnect();
+            disconnect(side);
             throw new IllegalStateException("Không tìm thấy Applet trên thẻ vật lý (SW=" + String.format("%04X", sel.getSW()) + ")");
         }
     }
 
+    private VirtualCardSlot findFirstFreeSlot() {
+        for (VirtualCardSlot s : virtualSlots.values()) {
+            if ("none".equals(s.holderSide)) return s;
+        }
+        return null;
+    }
+
     public synchronized void disconnect() {
-        if ("sim".equals(mode)) {
-            if (simConnected && activeSlot != null) {
-                activeSlot.sim.reset();
-                simConnected = false;
+        disconnect(null);
+    }
+
+    public synchronized void disconnect(String side) {
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode)) {
+            if (ctx.simConnected && ctx.selectedSlot != null) {
+                if (ctx.side.equals(ctx.selectedSlot.holderSide)) {
+                    ctx.selectedSlot.sim.reset();
+                    ctx.selectedSlot.holderSide = "none";
+                }
+                ctx.simConnected = false;
             }
         } else {
-            if (pcscCard != null) {
-                try { pcscCard.disconnect(true); } catch (Exception ignored) {}
+            if (ctx.pcscCard != null) {
+                try { ctx.pcscCard.disconnect(true); } catch (Exception ignored) {}
             }
-            pcscCard = null;
-            pcscChannel = null;
-            activeReader = null;
+            ctx.pcscCard = null;
+            ctx.pcscChannel = null;
+            ctx.activeReader = null;
         }
     }
 
     /**
-     * Lắp phôi thẻ trắng mới để phát hành thêm thẻ (giữ nguyên các thẻ đã phát hành trước đó trong RAM).
+     * Lắp phôi thẻ trắng mới trên khe đọc của phía gọi (không ảnh hưởng thẻ đang cắm ở phía còn lại).
      */
     public synchronized void resetBlankCard() throws Exception {
-        if ("sim".equals(mode)) {
-            if (simConnected && activeSlot != null) {
-                activeSlot.sim.reset();
-                simConnected = false;
-            }
-            if (activeSlot != null && activeSlot.cardUid.isEmpty()) {
-                // Nếu khe hiện tại vẫn là phôi trắng chưa phát hành, dùng lại khe này để tránh tạo rác nhiều phôi rỗng
+        resetBlankCard(null);
+    }
+
+    public synchronized void resetBlankCard(String side) throws Exception {
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode)) {
+            disconnect(side);
+            if (ctx.selectedSlot != null
+                    && ctx.selectedSlot.cardUid.isEmpty()
+                    && "none".equals(ctx.selectedSlot.holderSide)) {
                 CardSimulator fresh = new CardSimulator();
                 fresh.installApplet(simAid, EMobilityApplet.class);
-                VirtualCardSlot replacement = new VirtualCardSlot(activeSlot.slotId, fresh);
-                virtualSlots.put(activeSlot.slotId, replacement);
-                activeSlot = replacement;
+                VirtualCardSlot oldSlot = ctx.selectedSlot;
+                VirtualCardSlot replacement = new VirtualCardSlot(oldSlot.slotId, fresh);
+                virtualSlots.put(oldSlot.slotId, replacement);
+                ctx.selectedSlot = replacement;
+                ReaderContext other = otherCtx(side);
+                if (other.selectedSlot == oldSlot) {
+                    other.selectedSlot = replacement;
+                }
             } else {
-                createFreshBlankSlot();
+                ctx.selectedSlot = createFreshBlankSlot();
             }
-            connect(null);
+            connect(null, side);
         } else {
-            String prev = activeReader;
-            disconnect();
-            connect(prev);
+            String prev = ctx.activeReader;
+            disconnect(side);
+            connect(prev, side);
         }
     }
 
     /**
-     * Chọn cắm một thẻ ảo khác đang nằm trong khay (theo slotId hoặc cardUid).
+     * Chọn cắm một thẻ ảo trong khay vào khe đọc của phía gọi (theo slotId hoặc cardUid).
      */
     public synchronized void selectVirtualCard(String slotIdOrUid) throws Exception {
+        selectVirtualCard(slotIdOrUid, null);
+    }
+
+    public synchronized void selectVirtualCard(String slotIdOrUid, String side) throws Exception {
+        ReaderContext ctx = ctxOf(side);
         VirtualCardSlot target = null;
         if (slotIdOrUid != null && !slotIdOrUid.isEmpty()) {
             target = virtualSlots.get(slotIdOrUid);
@@ -246,24 +405,33 @@ public class CardManager {
         if (target == null) {
             throw new IllegalArgumentException("Không tìm thấy thẻ ảo này trong phiên hiện tại");
         }
-        setMode("sim");
-        disconnect();
-        activeSlot = target;
-        connect(null);
+        if (!"none".equals(target.holderSide) && !ctx.side.equals(target.holderSide)) {
+            throw new IllegalStateException(
+                    "Thẻ " + target.slotId + " đang được cắm tại " + sideLabel(target.holderSide)
+                            + ". Vui lòng chọn thẻ khác hoặc rút thẻ bên đó trước!");
+        }
+        setMode("sim", side);
+        disconnect(side);
+        ctx.selectedSlot = target;
+        connect(null, side);
     }
 
     public synchronized Map<String, Object> initSampleCard() throws Exception {
-        setMode("sim");
-        resetBlankCard();
+        return initSampleCard(null);
+    }
+
+    public synchronized Map<String, Object> initSampleCard(String side) throws Exception {
+        setMode("sim", side);
+        resetBlankCard(side);
         String puk = generateRandomPuk();
         String cid = "KH-2026-001";
         String name = "Phạm Viết Hùng";
         String dob = "15/07/2004";
         String cccd = "022204001234";
         int tier = 1;
-        String uid = issueCard(puk, tier, cid, name, dob, cccd);
-        createPin("123456");
-        verifyPin("123456");
+        String uid = issueCard(side, puk, tier, cid, name, dob, cccd);
+        createPin(side, "123456");
+        verifyPin(side, "123456");
 
         Map<String, Object> rec = new LinkedHashMap<String, Object>();
         rec.put("cardUid", uid);
@@ -278,22 +446,26 @@ public class CardManager {
         return rec;
     }
 
-    private ResponseAPDU send(String name, CommandAPDU cmd) throws Exception {
-        if (!isConnected()) {
-            throw new IllegalStateException("Chưa cắm thẻ vào đầu đọc");
+    private ResponseAPDU send(String side, String name, CommandAPDU cmd) throws Exception {
+        ReaderContext ctx = ctxOf(side);
+        if (!ctx.isConnected()) {
+            throw new IllegalStateException("Chưa cắm thẻ vào đầu đọc tại " + sideLabel(ctx.side));
         }
         long t0 = System.nanoTime();
-        ResponseAPDU resp = "sim".equals(mode) ? activeSlot.sim.transmitCommand(cmd) : pcscChannel.transmit(cmd);
+        ResponseAPDU resp = "sim".equals(ctx.mode)
+                ? ctx.selectedSlot.sim.transmitCommand(cmd)
+                : ctx.pcscChannel.transmit(cmd);
         long ms = Math.max(1L, (System.nanoTime() - t0) / 1_000_000L);
 
         Map<String, Object> tr = new LinkedHashMap<String, Object>();
+        tr.put("side", ctx.side);
         tr.put("name", name);
         tr.put("cmdHex", toHex(cmd.getBytes()));
         tr.put("respHex", toHex(resp.getData()));
         tr.put("sw", String.format("%04X", resp.getSW()));
         tr.put("ms", Long.valueOf(ms));
         traces.addFirst(tr);
-        while (traces.size() > 40) traces.removeLast();
+        while (traces.size() > 50) traces.removeLast();
         return resp;
     }
 
@@ -315,7 +487,11 @@ public class CardManager {
     }
 
     public synchronized Map<String, Object> getCardStatus() throws Exception {
-        ResponseAPDU r = send("GET_STATUS", new CommandAPDU(0x80, 0x01, 0, 0, 256));
+        return getCardStatus(null);
+    }
+
+    public synchronized Map<String, Object> getCardStatus(String side) throws Exception {
+        ResponseAPDU r = send(side, "GET_STATUS", new CommandAPDU(0x80, 0x01, 0, 0, 256));
         checkSw(r, "GET_STATUS");
         byte[] d = r.getData();
         boolean isIssued = d[0] != 0;
@@ -348,6 +524,11 @@ public class CardManager {
 
     public synchronized String issueCard(String puk, int tier, String customerId, String fullName, String dob, String idNumber)
             throws Exception {
+        return issueCard(null, puk, tier, customerId, fullName, dob, idNumber);
+    }
+
+    public synchronized String issueCard(String side, String puk, int tier, String customerId, String fullName, String dob, String idNumber)
+            throws Exception {
         validatePuk(puk);
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ (0..2)");
@@ -364,59 +545,77 @@ public class CardManager {
         out.write(infoBytes);
         out.write(hostSeed, 0, hostSeed.length);
 
-        ResponseAPDU r = send("ISSUE_CARD", new CommandAPDU(0x80, 0x02, 0, 0, out.toByteArray(), 256));
+        ResponseAPDU r = send(side, "ISSUE_CARD", new CommandAPDU(0x80, 0x02, 0, 0, out.toByteArray(), 256));
         checkSw(r, "ISSUE_CARD");
         byte[] d = r.getData();
         String uid = toCompactHex(d, 0, d.length);
-        if ("sim".equals(mode) && activeSlot != null) {
-            activeSlot.cardUid = uid;
-            activeSlot.ownerName = fullName == null ? "" : fullName.trim();
-            activeSlot.tierName = tierName(tier);
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
+            ctx.selectedSlot.cardUid = uid;
+            ctx.selectedSlot.ownerName = fullName == null ? "" : fullName.trim();
+            ctx.selectedSlot.tierName = tierName(tier);
         }
         return uid;
     }
 
-    public synchronized void createPin(String pin) throws Exception {
+    public synchronized void createPin(String pin) throws Exception { createPin(null, pin); }
+
+    public synchronized void createPin(String side, String pin) throws Exception {
         validatePin(pin);
-        ResponseAPDU r = send("CREATE_PIN", new CommandAPDU(0x80, 0x10, 0, 0, pin.getBytes(StandardCharsets.US_ASCII)));
+        ResponseAPDU r = send(side, "CREATE_PIN", new CommandAPDU(0x80, 0x10, 0, 0, pin.getBytes(StandardCharsets.US_ASCII)));
         checkSw(r, "CREATE_PIN");
     }
 
-    public synchronized void verifyPin(String pin) throws Exception {
+    public synchronized void verifyPin(String pin) throws Exception { verifyPin(null, pin); }
+
+    public synchronized void verifyPin(String side, String pin) throws Exception {
         validatePin(pin);
-        ResponseAPDU r = send("VERIFY_PIN", new CommandAPDU(0x80, 0x11, 0, 0, pin.getBytes(StandardCharsets.US_ASCII)));
+        ResponseAPDU r = send(side, "VERIFY_PIN", new CommandAPDU(0x80, 0x11, 0, 0, pin.getBytes(StandardCharsets.US_ASCII)));
         checkSw(r, "VERIFY_PIN");
     }
 
-    public synchronized void changePin(String oldPin, String newPin) throws Exception {
+    public synchronized void changePin(String oldPin, String newPin) throws Exception { changePin(null, oldPin, newPin); }
+
+    public synchronized void changePin(String side, String oldPin, String newPin) throws Exception {
         validatePin(oldPin);
         validatePin(newPin);
-        ResponseAPDU r = send("CHANGE_PIN", new CommandAPDU(0x80, 0x12, 0, 0, packTwo(oldPin, newPin)));
+        ResponseAPDU r = send(side, "CHANGE_PIN", new CommandAPDU(0x80, 0x12, 0, 0, packTwo(oldPin, newPin)));
         checkSw(r, "CHANGE_PIN");
     }
 
-    public synchronized void unblockPin(String puk) throws Exception {
+    public synchronized void unblockPin(String puk) throws Exception { unblockPin(null, puk); }
+
+    public synchronized void unblockPin(String side, String puk) throws Exception {
         validatePuk(puk);
-        ResponseAPDU r = send("UNBLOCK_PIN", new CommandAPDU(0x80, 0x13, 0, 0, puk.getBytes(StandardCharsets.US_ASCII)));
+        ResponseAPDU r = send(side, "UNBLOCK_PIN", new CommandAPDU(0x80, 0x13, 0, 0, puk.getBytes(StandardCharsets.US_ASCII)));
         checkSw(r, "UNBLOCK_PIN");
     }
 
-    public synchronized void logout() throws Exception {
-        ResponseAPDU r = send("LOGOUT", new CommandAPDU(0x80, 0x03, 0, 0));
+    public synchronized void logout() throws Exception { logout(null); }
+
+    public synchronized void logout(String side) throws Exception {
+        ResponseAPDU r = send(side, "LOGOUT", new CommandAPDU(0x80, 0x03, 0, 0));
         checkSw(r, "LOGOUT");
     }
 
     public synchronized void saveInfo(String customerId, String fullName, String dob, String idNumber) throws Exception {
+        saveInfo(null, customerId, fullName, dob, idNumber);
+    }
+
+    public synchronized void saveInfo(String side, String customerId, String fullName, String dob, String idNumber) throws Exception {
         byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
-        ResponseAPDU r = send("SET_INFO", new CommandAPDU(0x80, 0x20, 0, 0, infoBytes));
+        ResponseAPDU r = send(side, "SET_INFO", new CommandAPDU(0x80, 0x20, 0, 0, infoBytes));
         checkSw(r, "SET_INFO");
-        if ("sim".equals(mode) && activeSlot != null) {
-            activeSlot.ownerName = fullName == null ? "" : fullName.trim();
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
+            ctx.selectedSlot.ownerName = fullName == null ? "" : fullName.trim();
         }
     }
 
-    public synchronized Map<String, Object> readInfo() throws Exception {
-        ResponseAPDU r = send("GET_INFO", new CommandAPDU(0x80, 0x21, 0, 0, 256));
+    public synchronized Map<String, Object> readInfo() throws Exception { return readInfo(null); }
+
+    public synchronized Map<String, Object> readInfo(String side) throws Exception {
+        ResponseAPDU r = send(side, "GET_INFO", new CommandAPDU(0x80, 0x21, 0, 0, 256));
         checkSw(r, "GET_INFO");
         byte[] d = r.getData();
         int p = 0;
@@ -441,7 +640,9 @@ public class CardManager {
         return m;
     }
 
-    public synchronized void setTier(int tier, String puk) throws Exception {
+    public synchronized void setTier(int tier, String puk) throws Exception { setTier(null, tier, puk); }
+
+    public synchronized void setTier(String side, int tier, String puk) throws Exception {
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ (0..2)");
         }
@@ -451,15 +652,18 @@ public class CardManager {
         payload[0] = (byte) tier;
         System.arraycopy(pukB, 0, payload, 1, pukB.length);
 
-        ResponseAPDU r = send("SET_TIER", new CommandAPDU(0x80, 0x22, 0, 0, payload));
+        ResponseAPDU r = send(side, "SET_TIER", new CommandAPDU(0x80, 0x22, 0, 0, payload));
         checkSw(r, "SET_TIER");
-        if ("sim".equals(mode) && activeSlot != null) {
-            activeSlot.tierName = tierName(tier);
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
+            ctx.selectedSlot.tierName = tierName(tier);
         }
     }
 
-    public synchronized Map<String, Object> getRentalState() throws Exception {
-        ResponseAPDU r = send("GET_RENTAL_STATE", new CommandAPDU(0x80, 0x30, 0, 0, 256));
+    public synchronized Map<String, Object> getRentalState() throws Exception { return getRentalState(null); }
+
+    public synchronized Map<String, Object> getRentalState(String side) throws Exception {
+        ResponseAPDU r = send(side, "GET_RENTAL_STATE", new CommandAPDU(0x80, 0x30, 0, 0, 256));
         checkSw(r, "GET_RENTAL_STATE");
         byte[] d = r.getData();
         int p = 0;
@@ -480,6 +684,10 @@ public class CardManager {
     }
 
     public synchronized void rentVehicle(String vehicleId, String batterySerial, long checkoutTs) throws Exception {
+        rentVehicle(null, vehicleId, batterySerial, checkoutTs);
+    }
+
+    public synchronized void rentVehicle(String side, String vehicleId, String batterySerial, long checkoutTs) throws Exception {
         byte[] vehB = (vehicleId == null ? "" : vehicleId.trim()).getBytes(StandardCharsets.UTF_8);
         byte[] batB = (batterySerial == null ? "" : batterySerial.trim()).getBytes(StandardCharsets.UTF_8);
         if (vehB.length == 0 || vehB.length > 20) {
@@ -497,23 +705,27 @@ public class CardManager {
         out.write(vehB.length); out.write(vehB);
         out.write(batB.length); out.write(batB);
 
-        ResponseAPDU r = send("RENT_VEHICLE", new CommandAPDU(0x80, 0x31, 0, 0, out.toByteArray()));
+        ResponseAPDU r = send(side, "RENT_VEHICLE", new CommandAPDU(0x80, 0x31, 0, 0, out.toByteArray()));
         checkSw(r, "RENT_VEHICLE");
     }
 
     public synchronized Map<String, Object> returnVehicle(long returnTs) throws Exception {
+        return returnVehicle(null, returnTs);
+    }
+
+    public synchronized Map<String, Object> returnVehicle(String side, long returnTs) throws Exception {
         if (returnTs < 0 || returnTs > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("Thời gian trả xe không hợp lệ");
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeUint32(out, returnTs);
 
-        ResponseAPDU r = send("RETURN_VEHICLE", new CommandAPDU(0x80, 0x33, 0, 0, out.toByteArray(), 256));
+        ResponseAPDU r = send(side, "RETURN_VEHICLE", new CommandAPDU(0x80, 0x33, 0, 0, out.toByteArray(), 256));
         checkSw(r, "RETURN_VEHICLE");
         byte[] d = r.getData();
         int p = 0;
         long durationSec = readUint32(d, p); p += 4;
-        long blocks = readUint32(d, p); p += 4;
+        long billedMinutes = readUint32(d, p); p += 4;
         int tier = d[p++] & 0xFF;
         int discountPct = d[p++] & 0xFF;
         long grossFee = readUint32(d, p); p += 4;
@@ -522,7 +734,8 @@ public class CardManager {
 
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("durationSec", Long.valueOf(durationSec));
-        m.put("blocks", Long.valueOf(blocks));
+        m.put("billedMinutes", Long.valueOf(billedMinutes));
+        m.put("blocks", Long.valueOf(billedMinutes));
         m.put("tier", Long.valueOf(tier));
         m.put("tierName", tierName(tier));
         m.put("discountPercent", Long.valueOf(discountPct));

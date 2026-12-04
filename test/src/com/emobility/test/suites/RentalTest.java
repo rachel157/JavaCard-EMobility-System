@@ -144,7 +144,7 @@ public class RentalTest {
 
                 long t0 = 1796200000L;
 
-                // Case 1: Standard (tier 0, 0%), duration = 0s -> min 1 block = 5,000 VND
+                // Case 1: Standard (tier 0, 0%), duration = 0s -> min 1 min = 400 VND
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x31, 0, 0, packRent(t0, "EV-HN-001", "BAT-01"))), "rent 1");
                 ResponseAPDU r1 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0), 256));
@@ -152,28 +152,28 @@ public class RentalTest {
                 byte[] b1 = r1.getData();
                 ctx.assertEquals(22, b1.length, "receipt 22B");
                 ctx.assertEquals(0L, readU32(b1, 0), "dur 0s");
-                ctx.assertEquals(1L, readU32(b1, 4), "min 1 block");
+                ctx.assertEquals(1L, readU32(b1, 4), "min 1 min");
                 ctx.assertEquals(0, b1[9] & 0xFF, "0% discount");
-                ctx.assertEquals(5000L, readU32(b1, 10), "gross 5000");
+                ctx.assertEquals(400L, readU32(b1, 10), "gross 400");
                 ctx.assertEquals(0L, readU32(b1, 14), "disc 0");
-                ctx.assertEquals(5000L, readU32(b1, 18), "final 5000");
+                ctx.assertEquals(400L, readU32(b1, 18), "final 400");
 
-                // Case 2: Admin sets Monthly (tier 1, 20%), duration = 901s -> 2 blocks = 10,000 -> 8,000 VND
+                // Case 2: Admin sets Monthly (tier 1, 20%), duration = 61s -> 2 mins = 800 -> 640 VND
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(1, puk))), "SET_TIER 1");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x31, 0, 0, packRent(t0, "EV-HN-002", "BAT-02"))), "rent 2");
-                ResponseAPDU r2 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0 + 901L), 256));
+                ResponseAPDU r2 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0 + 61L), 256));
                 ctx.assertSw(0x9000, r2, "return 2");
                 byte[] b2 = r2.getData();
-                ctx.assertEquals(901L, readU32(b2, 0), "dur 901s");
-                ctx.assertEquals(2L, readU32(b2, 4), "2 blocks");
+                ctx.assertEquals(61L, readU32(b2, 0), "dur 61s");
+                ctx.assertEquals(2L, readU32(b2, 4), "2 mins");
                 ctx.assertEquals(20, b2[9] & 0xFF, "20% discount");
-                ctx.assertEquals(10000L, readU32(b2, 10), "gross 10000");
-                ctx.assertEquals(2000L, readU32(b2, 14), "disc 2000");
-                ctx.assertEquals(8000L, readU32(b2, 18), "final 8000");
+                ctx.assertEquals(800L, readU32(b2, 10), "gross 800");
+                ctx.assertEquals(160L, readU32(b2, 14), "disc 160");
+                ctx.assertEquals(640L, readU32(b2, 18), "final 640");
 
-                // Case 3: Admin sets VIP (tier 2, 40%), duration = 3900s (65m) -> 5 blocks = 25,000 -> 15,000 VND
+                // Case 3: Admin sets VIP (tier 2, 40%), duration = 3900s (65m) -> 65 mins = 26,000 -> 15,600 VND
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(2, puk))), "SET_TIER 2");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
@@ -182,15 +182,15 @@ public class RentalTest {
                 ctx.assertSw(0x9000, r3, "return 3");
                 byte[] b3 = r3.getData();
                 ctx.assertEquals(3900L, readU32(b3, 0), "dur 3900s");
-                ctx.assertEquals(5L, readU32(b3, 4), "5 blocks");
+                ctx.assertEquals(65L, readU32(b3, 4), "65 mins");
                 ctx.assertEquals(40, b3[9] & 0xFF, "40% discount");
-                ctx.assertEquals(25000L, readU32(b3, 10), "gross 25000");
-                ctx.assertEquals(10000L, readU32(b3, 14), "disc 10000");
-                ctx.assertEquals(15000L, readU32(b3, 18), "final 15000");
+                ctx.assertEquals(26000L, readU32(b3, 10), "gross 26000");
+                ctx.assertEquals(10400L, readU32(b3, 14), "disc 10400");
+                ctx.assertEquals(15600L, readU32(b3, 18), "final 15600");
             }
         });
 
-        ctx.run("Kiosk HTTP API covers rent -> read EEPROM -> return with simulatedMinutes", new Runnable() {
+        ctx.run("Kiosk HTTP API enforces fleet lock, Smart Dock battery check, and server clock", new Runnable() {
             @Override
             @SuppressWarnings("unchecked")
             public void run() {
@@ -205,11 +205,13 @@ public class RentalTest {
                     server = KioskServerMain.startServer(0, tmpWeb, tmpStore);
                     int port = server.getAddress().getPort();
 
-                    // Sample card has tier = 1 (Vé tháng, 20% discount)
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/sample", "{}").get("ok"), "sample");
+                    // Card 1 (Monthly, 20% discount) rents EV-HN-001
+                    Map<String, Object> s1 = reqJson(port, "POST", "/api/card/sample", "{}");
+                    ctx.assertEquals(Boolean.TRUE, s1.get("ok"), "sample card 1");
+                    String slot1 = String.valueOf(((Map<String, Object>) s1.get("data")).get("activeSlotId"));
 
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/rental/rent",
-                            "{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}").get("ok"), "rent api");
+                            "{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}").get("ok"), "rent EV-HN-001");
 
                     Map<String, Object> rentalRes = reqJson(port, "GET", "/api/rental", null);
                     ctx.assertEquals(Boolean.TRUE, rentalRes.get("ok"), "get rental");
@@ -217,15 +219,37 @@ public class RentalTest {
                     ctx.assertEquals(Boolean.TRUE, rental.get("renting"), "renting true");
                     ctx.assertEquals("EV-HN-001", rental.get("vehicleId"), "veh match");
 
-                    Map<String, Object> retRes = reqJson(port, "POST", "/api/rental/return", "{\"simulatedMinutes\":65}");
+                    // Card 2 cannot rent EV-HN-001 while Card 1 holds it
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/sample", "{}").get("ok"), "sample card 2");
+                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/rental/rent",
+                            "{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}").get("ok"),
+                            "double-rent of EV-HN-001 rejected");
+
+                    // Switch back to Card 1 & verify PIN
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/select-sim",
+                            "{\"slotId\":\"" + slot1 + "\"}").get("ok"), "switch back to card 1");
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/verify",
+                            "{\"pin\":\"123456\"}").get("ok"), "re-verify card 1");
+
+                    // Smart Dock rejects unlocked dock or mismatched battery
+                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/rental/return",
+                            "{\"dockLocked\":false,\"dockBatterySerial\":\"BAT-2026-0001\"}").get("ok"),
+                            "unlocked dock rejected");
+                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/rental/return",
+                            "{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-0002\"}").get("ok"),
+                            "wrong battery serial rejected");
+
+                    // Valid dock return ignores forged simulatedMinutes=65 and charges real server clock (1 min = 400 -> 320 VND)
+                    Map<String, Object> retRes = reqJson(port, "POST", "/api/rental/return",
+                            "{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-0001\",\"simulatedMinutes\":65}");
                     ctx.assertEquals(Boolean.TRUE, retRes.get("ok"), "return api");
                     Map<String, Object> data = (Map<String, Object>) retRes.get("data");
                     Map<String, Object> rcpt = (Map<String, Object>) data.get("receipt");
-                    ctx.assertEquals(5L, ((Number) rcpt.get("blocks")).longValue(), "5 blocks");
-                    ctx.assertEquals(25000L, ((Number) rcpt.get("grossFee")).longValue(), "gross 25000");
+                    ctx.assertEquals(1L, ((Number) rcpt.get("billedMinutes")).longValue(), "real-time 1 min (simulatedMinutes ignored)");
+                    ctx.assertEquals(400L, ((Number) rcpt.get("grossFee")).longValue(), "gross 400");
                     ctx.assertEquals(20L, ((Number) rcpt.get("discountPercent")).longValue(), "20%");
-                    ctx.assertEquals(5000L, ((Number) rcpt.get("discountAmount")).longValue(), "disc 5000");
-                    ctx.assertEquals(20000L, ((Number) rcpt.get("finalFee")).longValue(), "final 20000");
+                    ctx.assertEquals(80L, ((Number) rcpt.get("discountAmount")).longValue(), "disc 80");
+                    ctx.assertEquals(320L, ((Number) rcpt.get("finalFee")).longValue(), "final 320");
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 } finally {

@@ -189,6 +189,27 @@ public class Milestone1AppletTest {
                         0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "old PIN fails");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x11, 0, 0, "246810".getBytes(StandardCharsets.US_ASCII))), "new PIN succeeds");
+
+                // 3 consecutive wrong old PIN attempts during CHANGE_PIN stay authenticated for tries 1 & 2, then lock on try 3
+                ctx.assertSw(0x63C2, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x12, 0, 0, packTwoSecrets("999999", "111111"))), "wrong old PIN #1 -> 2 left");
+                ResponseAPDU stAfter1 = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
+                ctx.assertEquals(1, stAfter1.getData()[3] & 0xFF, "still authenticated after wrong old PIN #1");
+                ctx.assertEquals(2, stAfter1.getData()[2] & 0xFF, "pinTries == 2");
+
+                ctx.assertSw(0x63C1, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x12, 0, 0, packTwoSecrets("999999", "111111"))), "wrong old PIN #2 -> 1 left");
+                ResponseAPDU stAfter2 = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
+                ctx.assertEquals(1, stAfter2.getData()[3] & 0xFF, "still authenticated after wrong old PIN #2");
+                ctx.assertEquals(1, stAfter2.getData()[2] & 0xFF, "pinTries == 1");
+
+                ctx.assertSw(0x6983, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x12, 0, 0, packTwoSecrets("999999", "111111"))), "wrong old PIN #3 -> locked (6983)");
+                ResponseAPDU stAfter3 = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
+                ctx.assertEquals(0, stAfter3.getData()[3] & 0xFF, "logged out after lock");
+                ctx.assertEquals(0, stAfter3.getData()[2] & 0xFF, "pinTries == 0");
+                ctx.assertSw(0x6983, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x12, 0, 0, packTwoSecrets("246810", "111111"))), "cannot change PIN once locked");
             }
         });
 

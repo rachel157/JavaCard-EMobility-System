@@ -2,12 +2,15 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
+  const syncChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("emobility-kiosk-sync") : null;
   let appState = null;
   let activeTab = "tabPinInfo";
   let activeSubTab = "subPanelInfo";
   let apduVisible = true;
-  let selectedSimMinutes = -1;
   let lastReceipt = null;
+  let lastDockRentalKey = "";
+  let elapsedTimer = null;
+  let verifyErrorBanner = null;
 
   function formatVnd(n) {
     return Number(n || 0).toLocaleString("vi-VN") + " đ";
@@ -52,7 +55,7 @@
   }
 
   async function api(method, path, body) {
-    const opts = { method, headers: {} };
+    const opts = { method, headers: { "X-Kiosk-Side": "customer" } };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json; charset=UTF-8";
       opts.body = JSON.stringify(body);
@@ -62,6 +65,9 @@
     loadTraces();
     if (!json.ok) {
       throw new Error(json.error || "Thao tác không thành công");
+    }
+    if (syncChannel && method === "POST" && path !== "/api/traces/clear") {
+      syncChannel.postMessage({ from: "customer", path, ts: Date.now() });
     }
     return json.data;
   }
@@ -90,7 +96,7 @@
       box.innerHTML = list.map((t) => `
         <div class="trace-row">
           <div class="trace-top">
-            <span class="trace-name">${escapeHtml(t.name)}</span>
+            <span class="trace-name">${t.side ? `[${t.side === "admin" ? "Admin" : "Khách"}] ` : ""}${escapeHtml(t.name)}</span>
             <span class="trace-meta">
               <span class="sw-badge ${t.sw === "9000" ? "sw-ok" : "sw-err"}">${t.sw}</span>
               <span class="trace-ms">${t.ms}ms</span>
@@ -105,11 +111,15 @@
 
   function render() {
     if (!appState) return;
-    const { mode, connected, readers, simCards, activeSlotId, card, info } = appState;
+    const { mode, connected, blockedBy, readers, simCards, activeSlotId, card, info } = appState;
+    const blocked = blockedBy === "admin";
 
     $("modeSelect").value = mode;
+    $("modeSelect").disabled = false;
     const simSel = $("simCardSelect");
     const rSel = $("readerSelect");
+    simSel.disabled = false;
+    rSel.disabled = false;
     if (mode === "sim") {
       rSel.classList.add("hidden");
       const list = simCards || [];
@@ -130,22 +140,26 @@
         : `<option value="">(Không tìm thấy đầu đọc)</option>`;
     }
 
+    $("btnConnect").disabled = blocked;
+    $("btnWelcomeConnect").disabled = blocked;
     $("btnConnect").classList.toggle("hidden", !!connected);
     $("btnDisconnect").classList.toggle("hidden", !connected);
 
     // Status strip cells
-    setStatus(
-      $("stConn"),
-      connected ? "dot-ok" : "dot-muted",
-      connected ? "Đã cắm thẻ" : "Chưa cắm thẻ"
-    );
-
-    if (!connected || !card) {
+    if (blocked) {
+      setStatus($("stConn"), "dot-warn", "Đang cắm ở Admin");
+      setStatus($("stCardState"), "dot-warn", "Khóa tạm thời");
+      setStatus($("stPin"), "dot-muted", "—");
+      setStatus($("stAuth"), "dot-muted", "Không khả dụng");
+      setStatus($("stRental"), "dot-muted", "—");
+    } else if (!connected || !card) {
+      setStatus($("stConn"), "dot-muted", "Chưa cắm thẻ");
       setStatus($("stCardState"), "dot-muted", "—");
       setStatus($("stPin"), "dot-muted", "—");
       setStatus($("stAuth"), "dot-muted", "Chưa kết nối");
       setStatus($("stRental"), "dot-muted", "—");
     } else {
+      setStatus($("stConn"), "dot-ok", "Đã cắm thẻ");
       if (!card.isIssued) {
         setStatus($("stCardState"), "dot-warn", "Chưa kích hoạt");
       } else if (!card.hasPin) {
@@ -173,14 +187,21 @@
       }
     }
 
+    if (blocked) {
+      activeTab = "tabPinInfo";
+    }
+    const navWrap = document.querySelector(".main-nav-wrap");
+    if (navWrap) navWrap.classList.toggle("hidden", blocked);
+
     document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
     document.querySelectorAll(".tab-view").forEach((v) => v.classList.toggle("hidden", v.id !== activeTab));
 
-    $("boxUnconnected").classList.toggle("hidden", !!connected);
-    $("boxUnissued").classList.toggle("hidden", !connected || !card || card.isIssued);
-    $("boxCreatePin").classList.toggle("hidden", !connected || !card || !card.isIssued || card.hasPin);
-    $("boxVerifyPin").classList.toggle("hidden", !connected || !card || !card.isIssued || !card.hasPin || card.authenticated);
-    $("boxAuthenticated").classList.toggle("hidden", !connected || !card || !card.isIssued || !card.hasPin || !card.authenticated);
+    $("boxBlockedByAdmin").classList.toggle("hidden", !blocked);
+    $("boxUnconnected").classList.toggle("hidden", blocked || !!connected);
+    $("boxUnissued").classList.toggle("hidden", blocked || !connected || !card || card.isIssued);
+    $("boxCreatePin").classList.toggle("hidden", blocked || !connected || !card || !card.isIssued || card.hasPin);
+    $("boxVerifyPin").classList.toggle("hidden", blocked || !connected || !card || !card.isIssued || !card.hasPin || card.authenticated);
+    $("boxAuthenticated").classList.toggle("hidden", blocked || !connected || !card || !card.isIssued || !card.hasPin || !card.authenticated);
 
     if (connected && card && card.isIssued && !card.hasPin) {
       $("createPinTierHint").textContent = `${card.tierName} (-${card.discountPercent}% ưu đãi)`;
@@ -189,6 +210,12 @@
     if (connected && card && card.isIssued && card.hasPin && !card.authenticated) {
       $("triesIndicator").textContent = `Còn ${card.pinTries} / 3 lượt`;
       $("lockedAlert").classList.toggle("hidden", !card.pinLocked);
+      const showErr = !card.pinLocked && !!verifyErrorBanner;
+      $("verifyErrorAlert").classList.toggle("hidden", !showErr);
+      if (showErr) {
+        $("verifyErrorTitle").textContent = verifyErrorBanner.title;
+        $("verifyErrorText").textContent = verifyErrorBanner.text;
+      }
       $("verifyPinInput").disabled = !!card.pinLocked;
       $("btnDoVerify").disabled = !!card.pinLocked;
     }
@@ -249,28 +276,71 @@
     $("rentFleetCard").classList.toggle("hidden", renting);
     $("rentReturnCard").classList.toggle("hidden", !renting);
 
+    if (elapsedTimer) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+    if (renting && rental.checkoutTs) {
+      const updateElapsed = () => {
+        const sec = Math.max(0, Math.floor(Date.now() / 1000) - Number(rental.checkoutTs));
+        $("rentElapsedDisp").textContent = "Đã thuê: " + formatDuration(sec);
+      };
+      updateElapsed();
+      elapsedTimer = setInterval(updateElapsed, 1000);
+
+      const rentalKey = `${rental.vehicleId}:${rental.checkoutTs}`;
+      const selBat = $("selDockBattery");
+      const batOptions = [];
+      (fleet || []).forEach((v) => {
+        if (v.batterySerial && !batOptions.includes(v.batterySerial)) {
+          batOptions.push(v.batterySerial);
+        }
+      });
+      if (rental.batterySerial && !batOptions.includes(rental.batterySerial)) {
+        batOptions.unshift(rental.batterySerial);
+      }
+      const prevChoice = selBat.value;
+      selBat.innerHTML = batOptions.map((b) =>
+        `<option value="${escapeHtml(b)}">${escapeHtml(b)}${b === rental.batterySerial ? " (Pin theo xe)" : " (Pin khác)"}</option>`
+      ).join("");
+      if (lastDockRentalKey !== rentalKey) {
+        selBat.value = rental.batterySerial || (batOptions[0] || "");
+        $("chkDockLocked").checked = true;
+        lastDockRentalKey = rentalKey;
+      } else if (prevChoice && batOptions.includes(prevChoice)) {
+        selBat.value = prevChoice;
+      }
+    } else {
+      lastDockRentalKey = "";
+    }
+
     const grid = $("fleetGrid");
     const list = fleet || [];
-    grid.innerHTML = list.map((v) => `
+    grid.innerHTML = list.map((v) => {
+      const avail = v.status !== "rented";
+      return `
       <div class="mock-item">
         <div class="mock-head">
           <span class="mock-title">${escapeHtml(v.vehicleId)}</span>
-          <span class="status-val"><span class="dot dot-ok"></span>Sẵn sàng</span>
+          <span class="status-val"><span class="dot ${avail ? "dot-ok" : "dot-warn"}"></span>${avail ? "Sẵn sàng" : "Đang có người thuê"}</span>
         </div>
         <div class="mock-sub">${escapeHtml(v.model)}</div>
         <div class="muted">Pin đi kèm: <code>${escapeHtml(v.batterySerial)}</code> (${v.batterySoc}%)</div>
-        <button type="button" class="btn btn-primary btn-sm btn-rent-bike"
+        <button type="button" class="btn ${avail ? "btn-primary" : "btn-outline"} btn-sm btn-rent-bike"
           data-veh="${escapeHtml(v.vehicleId)}"
-          data-bat="${escapeHtml(v.batterySerial)}">Nhận xe này</button>
+          data-bat="${escapeHtml(v.batterySerial)}"
+          ${avail ? "" : "disabled"}>${avail ? "Nhận xe này" : "Đang được thuê"}</button>
       </div>
-    `).join("");
+    `;
+    }).join("");
 
     const rcptBox = $("rentReceiptCard");
     if (lastReceipt && !renting) {
       rcptBox.classList.remove("hidden");
+      const mins = lastReceipt.billedMinutes != null ? lastReceipt.billedMinutes : lastReceipt.blocks;
       $("rcptVehBat").textContent = `${lastReceipt.vehicleId || "—"} / ${lastReceipt.batterySerial || "—"}`;
       $("rcptDuration").textContent = formatDuration(lastReceipt.durationSec);
-      $("rcptBlocks").textContent = `${lastReceipt.blocks} lượt`;
+      $("rcptBlocks").textContent = `${mins} phút`;
       $("rcptGross").textContent = formatVnd(lastReceipt.grossFee);
       $("rcptTierInfo").textContent = `${lastReceipt.tierName} -${lastReceipt.discountPercent}%`;
       $("rcptDiscount").textContent = "-" + formatVnd(lastReceipt.discountAmount);
@@ -326,11 +396,15 @@
   $("simCardSelect").addEventListener("change", async (e) => {
     try {
       lastReceipt = null;
+      verifyErrorBanner = null;
       $("verifyPinInput").value = "";
       appState = await api("POST", "/api/card/select-sim", { slotId: e.target.value });
       toast("Đã đổi thẻ trong khe đọc", false);
       render();
-    } catch (err) { toast(err.message, true); }
+    } catch (err) {
+      toast(err.message, true);
+      loadState();
+    }
   });
 
   async function connectCard() {
@@ -346,6 +420,7 @@
   $("btnDisconnect").addEventListener("click", async () => {
     try {
       appState = await api("POST", "/api/card/disconnect", {});
+      verifyErrorBanner = null;
       $("verifyPinInput").value = "";
       toast("Đã rút thẻ (dữ liệu trên thẻ vẫn được giữ nguyên)", false);
       render();
@@ -381,11 +456,17 @@
     try {
       appState = await api("POST", "/api/pin/verify", { pin: pinVal });
       $("verifyPinInput").value = "";
+      verifyErrorBanner = null;
+      $("changePinErrorAlert").classList.add("hidden");
       activeSubTab = "subPanelInfo";
       toast("Đăng nhập thẻ thành công", false);
       render();
     } catch (err) {
       $("verifyPinInput").value = "";
+      verifyErrorBanner = {
+        title: "Mã PIN không chính xác",
+        text: err.message
+      };
       toast(err.message, true);
       await loadState();
     }
@@ -432,16 +513,28 @@
     const oldPin = $("chgOldPin").value.trim();
     const newPin = $("chgNewPin").value.trim();
     const cfm = $("chgConfirmPin").value.trim();
-    if (newPin !== cfm) { toast("Xác nhận mã PIN mới không khớp", true); return; }
+    $("changePinErrorAlert").classList.add("hidden");
+    if (newPin !== cfm) {
+      $("changePinErrorText").textContent = "Xác nhận mã PIN mới không khớp.";
+      $("changePinErrorAlert").classList.remove("hidden");
+      toast("Xác nhận mã PIN mới không khớp", true);
+      return;
+    }
     try {
       appState = await api("POST", "/api/pin/change", { oldPin, newPin });
       $("chgOldPin").value = "";
       $("chgNewPin").value = "";
       $("chgConfirmPin").value = "";
+      verifyErrorBanner = null;
       toast("Đã cập nhật mã PIN mới", false);
       render();
     } catch (err) {
-      toast(err.message, true);
+      $("chgOldPin").value = "";
+      $("chgNewPin").value = "";
+      $("chgConfirmPin").value = "";
+      $("changePinErrorText").textContent = "Đổi mã PIN thất bại: " + err.message;
+      $("changePinErrorAlert").classList.remove("hidden");
+      toast("Đổi mã PIN thất bại: " + err.message, true);
       await loadState();
     }
   });
@@ -475,39 +568,20 @@
         vehicleId: btn.dataset.veh,
         batterySerial: btn.dataset.bat
       });
-      toast(`Đã nhận xe ${btn.dataset.veh} (Pin ${btn.dataset.bat}) thành công`, false);
+      toast(`Trụ khóa đã mở — đã nhận xe ${btn.dataset.veh} (Pin ${btn.dataset.bat})`, false);
       render();
-    } catch (err) { toast(err.message, true); }
-  });
-
-  $("simDurationPills").addEventListener("click", (e) => {
-    const btn = e.target.closest(".pill-btn");
-    if (!btn) return;
-    selectedSimMinutes = Number(btn.dataset.min);
-    $("inpCustomMinutes").value = "";
-    document.querySelectorAll("#simDurationPills .pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    $("simPreviewHint").textContent = selectedSimMinutes < 0
-      ? "Thời gian thực"
-      : `Thời lượng: ${selectedSimMinutes} phút`;
-  });
-
-  $("inpCustomMinutes").addEventListener("input", (e) => {
-    const raw = e.target.value.trim();
-    if (raw !== "") {
-      selectedSimMinutes = Math.max(0, Number(raw));
-      document.querySelectorAll("#simDurationPills .pill-btn").forEach((b) => b.classList.remove("active"));
-      $("simPreviewHint").textContent = `Thời lượng: ${selectedSimMinutes} phút`;
-    } else {
-      selectedSimMinutes = -1;
-      const first = document.querySelector('#simDurationPills .pill-btn[data-min="-1"]');
-      if (first) first.classList.add("active");
-      $("simPreviewHint").textContent = "Thời gian thực";
+    } catch (err) {
+      toast(err.message, true);
+      loadState();
     }
   });
 
   $("btnReturnVehicle").addEventListener("click", async () => {
     try {
-      const payload = selectedSimMinutes >= 0 ? { simulatedMinutes: selectedSimMinutes } : {};
+      const payload = {
+        dockLocked: $("chkDockLocked").checked,
+        dockBatterySerial: $("selDockBattery").value
+      };
       const res = await api("POST", "/api/rental/return", payload);
       lastReceipt = res.receipt;
       appState = res.state;
@@ -522,6 +596,16 @@
   });
 
   // Tự động đồng bộ trạng thái thẻ khi chuyển từ tab Admin sang tab Khách hàng
+  if (syncChannel) {
+    syncChannel.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.from && ev.data.from !== "customer") {
+        lastReceipt = null;
+        loadState();
+        loadTraces();
+      }
+    });
+  }
+
   window.addEventListener("focus", () => {
     loadState();
     loadTraces();

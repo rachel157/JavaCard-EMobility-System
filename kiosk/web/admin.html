@@ -75,9 +75,15 @@
             <div class="meta-item"><span class="meta-k">PUK còn lại</span><span id="admPukTriesDisp">—</span></div>
           </div>
         </div>
-        <div class="member-actions">
-          <a href="/" target="_blank" class="btn btn-outline btn-sm" style="text-decoration:none;">Mở Kiosk Khách hàng</a>
-        </div>
+      </div>
+
+      <!-- Khi thẻ đang chọn bận ở Trạm Khách hàng -->
+      <div id="admBlockedBox" class="card empty-card hidden" style="margin-top:16px;">
+        <div class="kicker">Thẻ đang bận ở Trạm Khách hàng</div>
+        <h3>Thẻ này đang được cắm tại Trạm Khách hàng</h3>
+        <p class="muted">
+          Mỗi thẻ chỉ được cắm ở một nơi tại một thời điểm. Bạn vẫn có thể <strong>chọn thẻ khác</strong> ở thanh trên, bấm <strong>Phôi thẻ trắng mới</strong> để cấp thêm thẻ song song, hoặc chờ khách bấm <strong>Rút thẻ</strong>.
+        </p>
       </div>
 
       <!-- Khi chưa cắm thẻ -->
@@ -232,6 +238,32 @@
             </thead>
             <tbody id="adminCardTableBody">
               <tr><td colspan="6" class="muted" style="text-align:center;">Chưa có thẻ nào được phát hành.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Khu vực 4: Trạng thái đội xe tại trạm -->
+      <div class="card" style="margin-top:16px;">
+        <div class="card-head">
+          <div>
+            <div class="kicker">Giám sát trụ khóa tự động (Smart Dock)</div>
+            <h3>Trạng thái đội xe tại trạm</h3>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã xe</th>
+                <th>Dòng xe</th>
+                <th>Mã pin</th>
+                <th>Trạng thái</th>
+                <th>Thẻ đang giữ</th>
+              </tr>
+            </thead>
+            <tbody id="adminFleetTableBody">
+              <tr><td colspan="5" class="muted" style="text-align:center;">Đang tải danh sách xe...</td></tr>
             </tbody>
           </table>
         </div>

@@ -65,8 +65,8 @@ public class EMobilityApplet extends Applet {
     public static final short MAX_BAT_LEN       = (short) 20;
     public static final byte  RENTAL_IDLE       = (byte) 0;
     public static final byte  RENTAL_ACTIVE     = (byte) 1;
-    public static final short BLOCK_SECONDS     = (short) 900;   // 15 phút = 900 giây
-    public static final short RATE_PER_BLOCK    = (short) 5000;  // 5.000 VND / block 15 phút
+    public static final short BLOCK_SECONDS     = (short) 60;    // 1 phút = 60 giây
+    public static final short RATE_PER_BLOCK    = (short) 400;   // 400 VND / phút
     public static final byte  DISCOUNT_MONTHLY  = (byte) 20;     // Hạng Vé tháng: giảm 20%
     public static final byte  DISCOUNT_VIP      = (byte) 40;     // Hạng VIP: giảm 40%
 
@@ -77,8 +77,18 @@ public class EMobilityApplet extends Applet {
     public static final short SW_FILE_FULL                = (short) 0x6A84;
     public static final short SW_DATA_NOT_FOUND           = (short) 0x6A88;
 
+    private static final class SessionPIN extends OwnerPIN {
+        SessionPIN(byte tryLimit, byte maxPINSize) {
+            super(tryLimit, maxPINSize);
+        }
+
+        void restoreValidated() {
+            setValidatedFlag(true);
+        }
+    }
+
     // Dữ liệu bền vững lưu trong EEPROM của thẻ
-    private final OwnerPIN userPin;
+    private final SessionPIN userPin;
     private final OwnerPIN adminPuk;
     private final RandomData random;
     private final byte[] cardUid;
@@ -110,7 +120,7 @@ public class EMobilityApplet extends Applet {
     }
 
     protected EMobilityApplet() {
-        this.userPin = new OwnerPIN(PIN_TRY_LIMIT, PIN_MAX_LEN);
+        this.userPin = new SessionPIN(PIN_TRY_LIMIT, PIN_MAX_LEN);
         this.adminPuk = new OwnerPIN(PUK_TRY_LIMIT, PUK_LEN);
         this.random = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
         this.cardUid = new byte[CARD_UID_LEN];
@@ -389,7 +399,28 @@ public class EMobilityApplet extends Applet {
         }
 
         validateDigits(buf, newOff, newLen, PIN_MIN_LEN, PIN_MAX_LEN);
-        checkPinOrThrow(buf, oldOff, oldLen);
+        if (!isIssued || !hasPin) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (userPin.getTriesRemaining() == (byte) 0) {
+            userPin.reset();
+            ISOException.throwIt(SW_PIN_LOCKED);
+        }
+        validateDigits(buf, oldOff, oldLen, PIN_MIN_LEN, PIN_MAX_LEN);
+        boolean wasAuthed = userPin.isValidated();
+        if (!userPin.check(buf, oldOff, (byte) oldLen)) {
+            byte rem = userPin.getTriesRemaining();
+            if (rem == (byte) 0) {
+                userPin.reset();
+                ISOException.throwIt(SW_PIN_LOCKED);
+            }
+            if (wasAuthed) {
+                userPin.restoreValidated();
+            } else {
+                userPin.reset();
+            }
+            ISOException.throwIt((short) ((short) 0x63C0 | (short) (rem & (short) 0x000F)));
+        }
 
         JCSystem.beginTransaction();
         userPin.update(buf, newOff, (byte) newLen);
@@ -578,7 +609,7 @@ public class EMobilityApplet extends Applet {
             UInt32Util.divShort(ramScratch, (short) 28, BLOCK_SECONDS, ramScratch, (short) 4);
         }
 
-        // grossFee = blocks * 5000
+        // grossFee = billedMinutes * 400
         UInt32Util.mulShort(ramScratch, (short) 4, RATE_PER_BLOCK, ramScratch, (short) 8, ramScratch, (short) 20);
 
         // Chiết khấu theo hạng thẻ: Thường 0%, Vé tháng 20%, VIP 40%

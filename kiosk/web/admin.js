@@ -2,6 +2,7 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
+  const syncChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("emobility-kiosk-sync") : null;
   let appState = null;
   let adminData = { currentUid: "", currentCardRecord: null, cards: [] };
   let apduVisible = true;
@@ -32,7 +33,10 @@
   }
 
   async function api(method, path, body) {
-    const opts = { method, headers: {} };
+    const opts = {
+      method,
+      headers: { "X-Kiosk-Side": "admin" }
+    };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json; charset=UTF-8";
       opts.body = JSON.stringify(body);
@@ -42,6 +46,9 @@
     loadTraces();
     if (!json.ok) {
       throw new Error(json.error || "Thao tác không thành công");
+    }
+    if (method === "POST" && syncChannel && path !== "/api/traces/clear") {
+      syncChannel.postMessage({ from: "admin", path });
     }
     return json.data;
   }
@@ -61,7 +68,7 @@
       box.innerHTML = list.map((t) => `
         <div class="trace-row">
           <div class="trace-top">
-            <span class="trace-name">${escapeHtml(t.name)}</span>
+            <span class="trace-name">${t.side ? `[${t.side === "admin" ? "Admin" : "Khách"}] ` : ""}${escapeHtml(t.name)}</span>
             <span class="trace-meta">
               <span class="sw-badge ${t.sw === "9000" ? "sw-ok" : "sw-err"}">${t.sw}</span>
               <span class="trace-ms">${t.ms}ms</span>
@@ -90,11 +97,15 @@
 
   function render() {
     if (!appState) return;
-    const { mode, connected, readers, simCards, activeSlotId, card } = appState;
+    const { mode, connected, blockedBy, readers, simCards, activeSlotId, card } = appState;
+    const lockedByCustomer = blockedBy === "customer";
 
     $("modeSelect").value = mode;
+    $("modeSelect").disabled = false;
     const simSel = $("simCardSelect");
     const rSel = $("readerSelect");
+    simSel.disabled = false;
+    rSel.disabled = false;
     if (mode === "sim") {
       rSel.classList.add("hidden");
       const list = simCards || [];
@@ -116,17 +127,38 @@
     }
 
     $("btnConnect").classList.toggle("hidden", !!connected);
+    $("btnConnect").disabled = lockedByCustomer;
     $("btnDisconnect").classList.toggle("hidden", !connected);
+    $("btnAdminBlank").disabled = false;
+    $("btnInitSample").disabled = false;
 
-    setStatus(
-      $("stConn"),
-      connected ? "dot-ok" : "dot-muted",
-      connected ? "Đã cắm thẻ" : "Chưa cắm thẻ"
-    );
+    if (lockedByCustomer) {
+      setStatus($("stConn"), "dot-warn", "Đang cắm ở Khách hàng");
+    } else {
+      setStatus(
+        $("stConn"),
+        connected ? "dot-ok" : "dot-muted",
+        connected ? "Đã cắm thẻ" : "Chưa cắm thẻ"
+      );
+    }
 
-    $("admUnconnectedBox").classList.toggle("hidden", !!connected);
+    $("admBlockedBox").classList.toggle("hidden", !lockedByCustomer);
+    $("admUnconnectedBox").classList.toggle("hidden", lockedByCustomer || !!connected);
 
-    if (!connected || !card) {
+    if (lockedByCustomer) {
+      $("stUid").textContent = "—";
+      setStatus($("stCardState"), "dot-warn", "Đang dùng ở Trạm Khách");
+      $("stPukTries").textContent = "—";
+
+      $("admCardBadge").textContent = "Đang dùng ở Trạm Khách";
+      $("admUidDisp").textContent = "—";
+      $("admStateDisp").textContent = "Đang cắm tại Trạm Khách hàng";
+      $("admTierDisp").textContent = "—";
+      $("admPukTriesDisp").textContent = "—";
+
+      $("adminIssueBox").classList.add("hidden");
+      $("adminManageBox").classList.add("hidden");
+    } else if (!connected || !card) {
       $("stUid").textContent = "—";
       setStatus($("stCardState"), "dot-muted", "—");
       $("stPukTries").textContent = "—";
@@ -190,7 +222,7 @@
     }
 
     const banner = $("adminIssuedBanner");
-    if (lastIssuedBanner && connected && card && card.cardUid === lastIssuedBanner.cardUid) {
+    if (!lockedByCustomer && lastIssuedBanner && connected && card && card.cardUid === lastIssuedBanner.cardUid) {
       banner.classList.remove("hidden");
       $("issuedUidDisp").textContent = lastIssuedBanner.cardUid;
       $("issuedOwnerDisp").textContent = `${lastIssuedBanner.fullName} (${lastIssuedBanner.customerId}) · ${lastIssuedBanner.tierName}`;
@@ -201,15 +233,18 @@
 
     const tbody = $("adminCardTableBody");
     const list = (adminData && adminData.cards) || [];
-    const curUid = (connected && card && card.cardUid) ? card.cardUid : "";
+    const curUid = (!lockedByCustomer && connected && card && card.cardUid) ? card.cardUid : "";
     if (!list.length) {
       tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">Chưa có thẻ nào được phát hành.</td></tr>`;
     } else {
       tbody.innerHTML = list.map((c) => {
         const active = curUid && c.cardUid === curUid;
+        const heldByCust = c.heldBySide === "customer";
         let actionHtml = `<span class="muted">Phiên cũ</span>`;
         if (active) {
           actionHtml = `<button type="button" class="btn btn-outline btn-sm btn-use-puk" data-puk="${escapeHtml(c.puk)}">Điền PUK</button>`;
+        } else if (heldByCust) {
+          actionHtml = `<span class="muted">Đang cắm ở Khách</span>`;
         } else if (c.inTray) {
           actionHtml = `<button type="button" class="btn btn-primary btn-sm btn-plug-sim" data-uid="${escapeHtml(c.cardUid)}">Cắm thẻ này</button>`;
         }
@@ -226,6 +261,28 @@
             <td>${escapeHtml(c.tierName)}</td>
             <td><code>${escapeHtml(c.puk)}</code></td>
             <td>${actionHtml}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    const fleetBody = $("adminFleetTableBody");
+    const fleetList = (adminData && adminData.fleet) || (appState && appState.fleet) || [];
+    if (!fleetList.length) {
+      fleetBody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;">Chưa có dữ liệu xe tại trạm.</td></tr>`;
+    } else {
+      fleetBody.innerHTML = fleetList.map((v) => {
+        const rented = v.status === "rented";
+        const holderDisp = rented
+          ? `${v.rentedByName ? escapeHtml(v.rentedByName) + " · " : ""}<code>${escapeHtml(v.rentedByUid || "—")}</code>`
+          : `<span class="muted">—</span>`;
+        return `
+          <tr>
+            <td><code>${escapeHtml(v.vehicleId)}</code></td>
+            <td>${escapeHtml(v.model)}</td>
+            <td><code>${escapeHtml(v.batterySerial)}</code> (${v.batterySoc}%)</td>
+            <td><span class="status-val"><span class="dot ${rented ? "dot-warn" : "dot-ok"}"></span>${rented ? "Đang thuê" : "Sẵn sàng"}</span></td>
+            <td>${holderDisp}</td>
           </tr>
         `;
       }).join("");
@@ -259,7 +316,10 @@
       adminData = await api("GET", "/api/admin/cards");
       toast("Đã cắm thẻ từ khay mô phỏng", false);
       render();
-    } catch (err) { toast(err.message, true); }
+    } catch (err) {
+      toast(err.message, true);
+      loadAll();
+    }
   });
 
   async function connectCard() {
@@ -282,12 +342,21 @@
     } catch (err) { toast(err.message, true); }
   });
 
+  function clearIssueForm() {
+    $("admCid").value = "";
+    $("admName").value = "";
+    $("admDob").value = "";
+    $("admCccd").value = "";
+    $("admTier").value = "0";
+    $("admIssuePuk").value = genRandomPukStr();
+  }
+
   async function resetBlank() {
     try {
       lastIssuedBanner = null;
       appState = await api("POST", "/api/card/reset", {});
       adminData = await api("GET", "/api/admin/cards");
-      $("admIssuePuk").value = genRandomPukStr();
+      clearIssueForm();
       $("admUnblockPuk").value = "";
       $("admTierPuk").value = "";
       toast("Đã lắp phôi thẻ trắng mới — sẵn sàng khai báo thông tin & phát hành", false);
@@ -325,6 +394,7 @@
       lastIssuedBanner = res.issued;
       appState = res.state;
       adminData = res.admin;
+      clearIssueForm();
       toast(`Đã phát hành thẻ ${res.issued.cardUid} — mời khách hàng tự đặt PIN tại Kiosk`, false);
       render();
     } catch (err) { toast(err.message, true); }
@@ -394,6 +464,15 @@
       await loadAll();
     }
   });
+
+  if (syncChannel) {
+    syncChannel.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.from !== "admin") {
+        loadAll();
+        loadTraces();
+      }
+    });
+  }
 
   window.addEventListener("focus", () => {
     loadAll();

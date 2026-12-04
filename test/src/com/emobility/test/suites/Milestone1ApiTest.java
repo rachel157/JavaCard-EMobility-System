@@ -17,9 +17,16 @@ import java.util.Map;
 
 public class Milestone1ApiTest {
     private static Map<String, Object> reqJson(int port, String method, String path, String body) throws Exception {
+        return reqJson(port, method, path, body, null);
+    }
+
+    private static Map<String, Object> reqJson(int port, String method, String path, String body, String side) throws Exception {
         URL url = new URL("http://127.0.0.1:" + port + path);
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
         c.setRequestMethod(method);
+        if (side != null) {
+            c.setRequestProperty("X-Kiosk-Side", side);
+        }
         if (body != null) {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
@@ -134,6 +141,80 @@ public class Milestone1ApiTest {
                             "{\"pin\":\"654321\"}").get("ok"), "card 1 PIN preserved");
                     Map<String, Object> card1Info = (Map<String, Object>) reqJson(port, "GET", "/api/info", null).get("data");
                     ctx.assertEquals(2L, ((Number) card1Info.get("tier")).longValue(), "card 1 VIP tier preserved");
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                } finally {
+                    if (server != null) server.stop(0);
+                    try {
+                        if (tmpWeb != null) {
+                            Files.deleteIfExists(tmpWeb.resolve("index.html"));
+                            Files.deleteIfExists(tmpWeb);
+                        }
+                        if (tmpStore != null) Files.deleteIfExists(tmpStore);
+                    } catch (Exception ignored) {}
+                }
+            }
+        });
+
+        ctx.run("Dual-slot CardManager allows parallel different cards while locking same card", new Runnable() {
+            @Override
+            public void run() {
+                HttpServer server = null;
+                Path tmpWeb = null;
+                Path tmpStore = null;
+                try {
+                    tmpWeb = Files.createTempDirectory("m1-lock-web-");
+                    tmpStore = Files.createTempFile("m1-lock-store-", ".json");
+                    Files.deleteIfExists(tmpStore);
+                    Files.write(tmpWeb.resolve("index.html"), "<h1>Lock Test</h1>".getBytes(StandardCharsets.UTF_8));
+                    server = KioskServerMain.startServer(0, tmpWeb, tmpStore);
+                    int port = server.getAddress().getPort();
+
+                    // 1. Customer connects Thẻ #1
+                    Map<String, Object> custConn = reqJson(port, "POST", "/api/card/connect", "{}", "customer");
+                    ctx.assertEquals(Boolean.TRUE, custConn.get("ok"), "customer connect Thẻ #1");
+                    Map<String, Object> custData = (Map<String, Object>) custConn.get("data");
+                    ctx.assertEquals(Boolean.TRUE, custData.get("connected"), "customer connected");
+                    ctx.assertEquals("Thẻ #1", custData.get("activeSlotId"), "customer holds Thẻ #1");
+
+                    // 2. Admin's default selected slot is also Thẻ #1 -> blocked until Admin chooses another card
+                    Map<String, Object> admState = (Map<String, Object>) reqJson(port, "GET", "/api/state", null, "admin").get("data");
+                    ctx.assertEquals(Boolean.FALSE, admState.get("connected"), "admin not connected yet");
+                    ctx.assertEquals("customer", admState.get("blockedBy"), "admin selected Thẻ #1 blockedBy customer");
+                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/card/connect", "{}", "admin").get("ok"),
+                            "admin cannot plug same Thẻ #1 while customer holds it");
+
+                    // 3. Admin inserts a fresh blank card (Thẻ #2) -> works in parallel with Customer's Thẻ #1!
+                    Map<String, Object> admBlank = reqJson(port, "POST", "/api/card/reset", "{}", "admin");
+                    ctx.assertEquals(Boolean.TRUE, admBlank.get("ok"), "admin creates & plugs Thẻ #2 in parallel");
+                    Map<String, Object> admBlankData = (Map<String, Object>) admBlank.get("data");
+                    ctx.assertEquals(Boolean.TRUE, admBlankData.get("connected"), "admin connected to Thẻ #2");
+                    ctx.assertEquals("Thẻ #2", admBlankData.get("activeSlotId"), "admin holds Thẻ #2");
+
+                    // Customer is STILL connected to Thẻ #1 simultaneously
+                    Map<String, Object> custCheck = (Map<String, Object>) reqJson(port, "GET", "/api/state", null, "customer").get("data");
+                    ctx.assertEquals(Boolean.TRUE, custCheck.get("connected"), "customer still connected to Thẻ #1");
+                    ctx.assertEquals("Thẻ #1", custCheck.get("activeSlotId"), "customer still on Thẻ #1");
+
+                    // 4. Admin issues Thẻ #2 while Customer still holds Thẻ #1
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/admin/issue",
+                            "{\"puk\":\"87654321\",\"tier\":2,\"customerId\":\"KH-LOCK\",\"fullName\":\"Test Lock\",\"dob\":\"01/01/2000\",\"idNumber\":\"001\"}", "admin").get("ok"),
+                            "admin issues Thẻ #2");
+
+                    // 5. Customer cannot steal Thẻ #2 while Admin holds it
+                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/card/select-sim",
+                            "{\"slotId\":\"Thẻ #2\"}", "customer").get("ok"),
+                            "customer cannot select Thẻ #2 while admin holds it");
+
+                    // 6. Admin disconnects Thẻ #2 -> Customer can now switch to Thẻ #2 (releasing Thẻ #1) -> Admin can plug Thẻ #1
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/disconnect", "{}", "admin").get("ok"), "admin disconnect Thẻ #2");
+                    Map<String, Object> custTake2 = reqJson(port, "POST", "/api/card/select-sim", "{\"slotId\":\"Thẻ #2\"}", "customer");
+                    ctx.assertEquals(Boolean.TRUE, custTake2.get("ok"), "customer plugs Thẻ #2 after admin disconnect");
+                    Map<String, Object> custCard2 = (Map<String, Object>) ((Map<String, Object>) custTake2.get("data")).get("card");
+                    ctx.assertEquals(Boolean.TRUE, custCard2.get("isIssued"), "customer sees issued Thẻ #2");
+
+                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/select-sim", "{\"slotId\":\"Thẻ #1\"}", "admin").get("ok"),
+                            "admin plugs released Thẻ #1 while customer holds Thẻ #2");
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 } finally {

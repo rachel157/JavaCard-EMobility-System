@@ -84,6 +84,15 @@
       <!-- ==================== TAB 1: TÀI KHOẢN & MÃ PIN ==================== -->
       <section id="tabPinInfo" class="tab-view">
 
+        <!-- Trạng thái -1: Thẻ đang chọn bận ở Quầy Quản trị viên -->
+        <div id="boxBlockedByAdmin" class="card empty-card hidden">
+          <div class="kicker">Thẻ đang bận ở Quầy Quản trị viên</div>
+          <h2>Thẻ này đang được xử lý tại Quầy Quản trị viên</h2>
+          <p class="muted">
+            Mỗi thẻ chỉ có thể cắm tại một nơi tại một thời điểm. Bạn có thể <strong>chọn thẻ khác</strong> ở danh sách thẻ phía trên để sử dụng song song, hoặc bấm <strong>Rút thẻ</strong> ở Quầy Quản trị viên trước.
+          </p>
+        </div>
+
         <!-- Trạng thái 0: Chưa cắm thẻ -->
         <div id="boxUnconnected" class="card empty-card">
           <div class="kicker">Chào mừng đến trạm Kiosk</div>
@@ -145,6 +154,11 @@
           <div id="lockedAlert" class="alert-danger hidden">
             <strong>Thẻ đã bị khóa tạm thời</strong>
             <p>Bạn đã nhập sai mã PIN 3 lần liên tiếp. Vui lòng mang thẻ đến quầy nhân viên để được hỗ trợ mở khóa và đặt lại mã PIN mới.</p>
+          </div>
+
+          <div id="verifyErrorAlert" class="alert-danger hidden">
+            <strong id="verifyErrorTitle">Xác thực mã PIN thất bại</strong>
+            <p id="verifyErrorText"></p>
           </div>
 
           <div class="pin-layout">
@@ -252,6 +266,9 @@
               </div>
             </div>
             <p class="muted">Vui lòng nhập đúng mã PIN hiện tại trước khi đổi sang mã PIN mới.</p>
+            <div id="changePinErrorAlert" class="alert-danger hidden" style="margin-bottom:12px;">
+              <strong id="changePinErrorText"></strong>
+            </div>
             <form id="formChangePin" class="stack-form">
               <div class="field">
                 <div class="field-top">
@@ -319,7 +336,7 @@
               </div>
             </div>
             <p class="muted">
-              Đơn giá thuê: <strong>5.000 đ / 15 phút</strong> (tối thiểu 5.000 đ). Hệ thống tự động áp dụng ưu đãi theo hạng thành viên của bạn.
+              Đơn giá thuê: <strong>400 đ / phút</strong> (làm tròn lên từng phút, tối thiểu 400 đ). Giờ nhận và giờ trả do đồng hồ trạm tự động ghi nhận, áp dụng ưu đãi theo hạng thành viên.
             </p>
             <div id="fleetGrid" class="mock-grid"></div>
           </div>
@@ -327,34 +344,30 @@
           <div id="rentReturnCard" class="card hidden" style="margin-top:16px;">
             <div class="card-head">
               <div>
-                <div class="kicker">Trả xe &amp; Thanh toán</div>
+                <div class="kicker">Trụ khóa tự động &amp; Hộc kiểm tra pin</div>
                 <h3>Xác nhận trả xe điện</h3>
               </div>
+              <div id="rentElapsedDisp" class="tries-badge">0 giây</div>
             </div>
             <p class="muted">
-              Hệ thống tự động tính tiền theo thời gian đã thuê và áp dụng ưu đãi hạng thẻ (<strong>Thường 0% · Vé tháng 20% · VIP 40%</strong>).
+              Đưa xe vào trụ khóa và đặt pin vào hộc kiểm tra. Trạm tự động đối chiếu mã pin với thẻ và tính cước theo đúng thời gian thực (<strong>400 đ / phút</strong> · ưu đãi <strong>Thường 0% · Vé tháng 20% · VIP 40%</strong>).
             </p>
 
             <div class="sim-duration-box">
-              <div class="field-top">
-                <label>Chọn thời lượng thuê</label>
-                <span id="simPreviewHint" class="byte-count">Thời gian thực</span>
+              <div class="field">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input id="chkDockLocked" type="checkbox" checked>
+                  <span>Cảm biến trụ khóa: Xe đã khóa cố định vào trụ trạm</span>
+                </label>
               </div>
-              <div class="pill-group" id="simDurationPills">
-                <button type="button" class="pill-btn active" data-min="-1">Thời gian thực</button>
-                <button type="button" class="pill-btn" data-min="15">+15 phút</button>
-                <button type="button" class="pill-btn" data-min="30">+30 phút</button>
-                <button type="button" class="pill-btn" data-min="65">+65 phút</button>
-                <button type="button" class="pill-btn" data-min="135">+2 giờ 15 phút</button>
-              </div>
-              <div class="custom-min-row">
-                <label for="inpCustomMinutes">Hoặc nhập số phút tùy chỉnh:</label>
-                <input id="inpCustomMinutes" type="number" min="0" max="10080" class="input input-mono" style="max-width:140px;" placeholder="VD: 47">
+              <div class="field" style="margin-top:10px;">
+                <label for="selDockBattery">Cảm biến hộc pin đọc được mã pin (đối chiếu với chip)</label>
+                <select id="selDockBattery" class="input input-mono"></select>
               </div>
             </div>
 
             <div class="form-footer" style="margin-top:16px;">
-              <button id="btnReturnVehicle" type="button" class="btn btn-primary">Xác nhận trả xe</button>
+              <button id="btnReturnVehicle" type="button" class="btn btn-primary">Xác nhận trả xe &amp; Tính cước</button>
             </div>
           </div>
 
@@ -368,9 +381,9 @@
             </div>
             <div class="receipt-grid">
               <div class="receipt-row"><span>Mã xe / Mã pin</span><code id="rcptVehBat">—</code></div>
-              <div class="receipt-row"><span>Thời gian thuê</span><strong id="rcptDuration">—</strong></div>
-              <div class="receipt-row"><span>Số lượt tính cước (15 phút/lượt)</span><strong id="rcptBlocks">—</strong></div>
-              <div class="receipt-row"><span>Giá gốc (5.000 đ / 15 phút)</span><span id="rcptGross" class="mono">—</span></div>
+              <div class="receipt-row"><span>Thời gian thuê thực tế</span><strong id="rcptDuration">—</strong></div>
+              <div class="receipt-row"><span>Số phút tính cước (làm tròn lên)</span><strong id="rcptBlocks">—</strong></div>
+              <div class="receipt-row"><span>Giá gốc (400 đ / phút)</span><span id="rcptGross" class="mono">—</span></div>
               <div class="receipt-row"><span>Ưu đãi hạng thẻ (<span id="rcptTierInfo">—</span>)</span><span id="rcptDiscount" class="mono text-ok">—</span></div>
               <div class="receipt-row receipt-total"><span>Tổng tiền thanh toán</span><strong id="rcptFinal" class="mono">—</strong></div>
             </div>
