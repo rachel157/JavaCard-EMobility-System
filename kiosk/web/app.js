@@ -6,6 +6,30 @@
   let activeTab = "tabPinInfo";
   let activeSubTab = "subPanelInfo";
   let apduVisible = true;
+  let selectedSimMinutes = -1;
+  let lastReceipt = null;
+
+  function formatVnd(n) {
+    return Number(n || 0).toLocaleString("vi-VN") + " đ";
+  }
+
+  function formatTs(sec) {
+    if (!sec) return "—";
+    const d = new Date(Number(sec) * 1000);
+    return d.toLocaleString("vi-VN") + ` (${sec})`;
+  }
+
+  function formatDuration(sec) {
+    const s = Number(sec || 0);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const parts = [];
+    if (h > 0) parts.push(`${h} giờ`);
+    if (m > 0) parts.push(`${m} phút`);
+    if (r > 0 || parts.length === 0) parts.push(`${r} giây`);
+    return `${parts.join(" ")} (${s}s)`;
+  }
 
   function utf8Bytes(s) {
     return new TextEncoder().encode(s || "").length;
@@ -113,6 +137,7 @@
       setStatus($("stPin"), "dot-muted", "—");
       setStatus($("stAuth"), "dot-muted", "Chưa kết nối");
       setStatus($("stInfo"), "dot-muted", "—");
+      setStatus($("stRental"), "dot-muted", "—");
     } else {
       if (!card.hasPin) {
         setStatus($("stPin"), "dot-warn", "Chưa tạo");
@@ -127,6 +152,13 @@
 
       setStatus($("stInfo"), card.hasInfo ? "dot-ok" : "dot-muted",
         card.hasInfo ? `Đã lưu (${card.tierName})` : "Chưa có hồ sơ");
+
+      if (card.renting) {
+        const veh = appState.rental && appState.rental.vehicleId ? appState.rental.vehicleId : "Xe điện";
+        setStatus($("stRental"), "dot-warn", `Đang thuê (${veh})`);
+      } else {
+        setStatus($("stRental"), "dot-ok", "Rảnh");
+      }
     }
 
     // Main tab views
@@ -169,6 +201,69 @@
       }
       updateByteCounters();
       renderSubTabs();
+    }
+
+    renderRental();
+  }
+
+  function renderRental() {
+    const { connected, card, rental, fleet } = appState || {};
+    const authed = !!(connected && card && card.authenticated);
+    $("rentLockedBox").classList.toggle("hidden", authed);
+    $("rentMainBox").classList.toggle("hidden", !authed);
+    if (!authed) return;
+
+    const renting = !!(rental && rental.renting);
+    const tierName = card.tierName || "Thường";
+    const discPct = Number(card.discountPercent || 0);
+
+    $("rentTierBadge").textContent = `Hạng: ${tierName} (-${discPct}% chiết khấu)`;
+    $("rentStatusTitle").textContent = renting
+      ? `Đang thuê xe ${rental.vehicleId}`
+      : "Sẵn sàng nhận xe điện";
+
+    setStatus(
+      $("rentChipState"),
+      renting ? "dot-warn" : "dot-ok",
+      renting ? "Đang thuê (0x01)" : "Rảnh (0x00)"
+    );
+    $("rentVehDisp").textContent = renting ? rental.vehicleId : "—";
+    $("rentBatDisp").textContent = renting ? rental.batterySerial : "—";
+    $("rentTimeDisp").textContent = renting ? formatTs(rental.checkoutTs) : "—";
+
+    $("rentFleetCard").classList.toggle("hidden", renting);
+    $("rentReturnCard").classList.toggle("hidden", !renting);
+
+    // Render station fleet
+    const grid = $("fleetGrid");
+    const list = fleet || [];
+    grid.innerHTML = list.map((v) => `
+      <div class="mock-item">
+        <div class="mock-head">
+          <span class="mock-title">${escapeHtml(v.vehicleId)}</span>
+          <span class="status-val"><span class="dot dot-ok"></span>Sẵn sàng</span>
+        </div>
+        <div class="mock-sub">${escapeHtml(v.model)}</div>
+        <div class="muted">Pin gắn kèm: <code>${escapeHtml(v.batterySerial)}</code> (${v.batterySoc}%)</div>
+        <button type="button" class="btn btn-primary btn-sm btn-rent-bike"
+          data-veh="${escapeHtml(v.vehicleId)}"
+          data-bat="${escapeHtml(v.batterySerial)}">Nhận xe này</button>
+      </div>
+    `).join("");
+
+    // Render receipt if present
+    const rcptBox = $("rentReceiptCard");
+    if (lastReceipt && !renting) {
+      rcptBox.classList.remove("hidden");
+      $("rcptVehBat").textContent = `${lastReceipt.vehicleId || "—"} / ${lastReceipt.batterySerial || "—"}`;
+      $("rcptDuration").textContent = formatDuration(lastReceipt.durationSec);
+      $("rcptBlocks").textContent = `${lastReceipt.blocks} block`;
+      $("rcptGross").textContent = formatVnd(lastReceipt.grossFee);
+      $("rcptTierInfo").textContent = `${lastReceipt.tierName} -${lastReceipt.discountPercent}%`;
+      $("rcptDiscount").textContent = "-" + formatVnd(lastReceipt.discountAmount);
+      $("rcptFinal").textContent = formatVnd(lastReceipt.finalFee);
+    } else {
+      rcptBox.classList.add("hidden");
     }
   }
 
@@ -385,6 +480,85 @@
   $("btnClearTraces").addEventListener("click", async () => {
     await api("POST", "/api/traces/clear", {});
     loadTraces();
+  });
+
+  // Tab 2: Thuê & Trả xe điện
+  $("btnRentGoAuth").addEventListener("click", () => {
+    activeTab = "tabPinInfo";
+    render();
+  });
+  $("btnRentQuickSample").addEventListener("click", async () => {
+    try {
+      lastReceipt = null;
+      appState = await api("POST", "/api/card/sample", {});
+      toast("Đã nạp thẻ mẫu (PIN: 123456, Hạng Vé tháng -20%) — sẵn sàng thuê xe", false);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("btnReadRental").addEventListener("click", async () => {
+    try {
+      const rental = await api("GET", "/api/rental");
+      appState.rental = rental;
+      if (appState.card) appState.card.renting = !!rental.renting;
+      toast("Đã đọc lại trạng thái thuê xe từ EEPROM của chip", false);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("fleetGrid").addEventListener("click", async (e) => {
+    const btn = e.target.closest(".btn-rent-bike");
+    if (!btn) return;
+    try {
+      lastReceipt = null;
+      appState = await api("POST", "/api/rental/rent", {
+        vehicleId: btn.dataset.veh,
+        batterySerial: btn.dataset.bat
+      });
+      toast(`Đã ghi trạng thái nhận xe ${btn.dataset.veh} (Pin ${btn.dataset.bat}) vào EEPROM`, false);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("simDurationPills").addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill-btn");
+    if (!btn) return;
+    selectedSimMinutes = Number(btn.dataset.min);
+    $("inpCustomMinutes").value = "";
+    document.querySelectorAll("#simDurationPills .pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    $("simPreviewHint").textContent = selectedSimMinutes < 0
+      ? "Chế độ: Thời gian thực"
+      : `Mô phỏng trả sau +${selectedSimMinutes} phút`;
+  });
+
+  $("inpCustomMinutes").addEventListener("input", (e) => {
+    const raw = e.target.value.trim();
+    if (raw !== "") {
+      selectedSimMinutes = Math.max(0, Number(raw));
+      document.querySelectorAll("#simDurationPills .pill-btn").forEach((b) => b.classList.remove("active"));
+      $("simPreviewHint").textContent = `Mô phỏng trả sau +${selectedSimMinutes} phút`;
+    } else {
+      selectedSimMinutes = -1;
+      const first = document.querySelector('#simDurationPills .pill-btn[data-min="-1"]');
+      if (first) first.classList.add("active");
+      $("simPreviewHint").textContent = "Chế độ: Thời gian thực";
+    }
+  });
+
+  $("btnReturnVehicle").addEventListener("click", async () => {
+    try {
+      const payload = selectedSimMinutes >= 0 ? { simulatedMinutes: selectedSimMinutes } : {};
+      const res = await api("POST", "/api/rental/return", payload);
+      lastReceipt = res.receipt;
+      appState = res.state;
+      toast(`Đã trả xe — Chip tính cước: ${formatVnd(lastReceipt.finalFee)} (Giảm ${lastReceipt.discountPercent}%)`, false);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("btnCloseReceipt").addEventListener("click", () => {
+    lastReceipt = null;
+    renderRental();
   });
 
   loadState();

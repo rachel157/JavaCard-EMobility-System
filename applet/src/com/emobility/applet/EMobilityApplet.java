@@ -24,15 +24,18 @@ import javacard.framework.Util;
 public class EMobilityApplet extends Applet {
     public static final byte CLA = (byte) 0x80;
 
-    // Bảng mã lệnh INS cho Báo cáo Lần 1
-    public static final byte INS_GET_STATUS  = (byte) 0x01;
-    public static final byte INS_LOGOUT      = (byte) 0x03;
-    public static final byte INS_CREATE_PIN  = (byte) 0x10;
-    public static final byte INS_VERIFY_PIN  = (byte) 0x11;
-    public static final byte INS_CHANGE_PIN  = (byte) 0x12;
-    public static final byte INS_UNBLOCK_PIN = (byte) 0x13;
-    public static final byte INS_SET_INFO    = (byte) 0x20;
-    public static final byte INS_GET_INFO    = (byte) 0x21;
+    // Bảng mã lệnh INS
+    public static final byte INS_GET_STATUS       = (byte) 0x01;
+    public static final byte INS_LOGOUT           = (byte) 0x03;
+    public static final byte INS_CREATE_PIN       = (byte) 0x10;
+    public static final byte INS_VERIFY_PIN       = (byte) 0x11;
+    public static final byte INS_CHANGE_PIN       = (byte) 0x12;
+    public static final byte INS_UNBLOCK_PIN      = (byte) 0x13;
+    public static final byte INS_SET_INFO         = (byte) 0x20;
+    public static final byte INS_GET_INFO         = (byte) 0x21;
+    public static final byte INS_GET_RENTAL_STATE = (byte) 0x30;
+    public static final byte INS_RENT_VEHICLE     = (byte) 0x31;
+    public static final byte INS_RETURN_VEHICLE   = (byte) 0x33;
 
     // Cấu hình giới hạn PIN & PUK
     public static final byte PIN_TRY_LIMIT = (byte) 3;
@@ -47,6 +50,16 @@ public class EMobilityApplet extends Applet {
     public static final short MAX_DOB_LEN  = (short) 12;
     public static final short MAX_CCCD_LEN = (short) 20;
     public static final short INFO_BUF_MAX = (short) 128;
+
+    // Giới hạn & đơn giá nghiệp vụ Thuê/Trả xe điện trên chip
+    public static final short MAX_VEH_LEN       = (short) 20;
+    public static final short MAX_BAT_LEN       = (short) 20;
+    public static final byte  RENTAL_IDLE       = (byte) 0;
+    public static final byte  RENTAL_ACTIVE     = (byte) 1;
+    public static final short BLOCK_SECONDS     = (short) 900;   // 15 phút = 900 giây
+    public static final short RATE_PER_BLOCK    = (short) 5000;  // 5.000 VND / block 15 phút
+    public static final byte  DISCOUNT_MONTHLY  = (byte) 20;     // Hạng Vé tháng: giảm 20%
+    public static final byte  DISCOUNT_VIP      = (byte) 40;     // Hạng VIP: giảm 40%
 
     // Mã lỗi chuẩn ISO 7816-4
     public static final short SW_AUTH_REQUIRED            = (short) 0x6982;
@@ -70,6 +83,17 @@ public class EMobilityApplet extends Applet {
     private final byte[] infoBuf;
     private short infoLen;
 
+    // Trạng thái thuê xe điện lưu bền vững trên EEPROM
+    private byte rentalStatus;
+    private final byte[] checkoutTs;
+    private final byte[] vehicleIdBuf;
+    private short vehicleIdLen;
+    private final byte[] batterySerialBuf;
+    private short batterySerialLen;
+
+    // Bộ đệm tạm trong RAM cho phép toán 32-bit tính cước trên chip
+    private final byte[] ramScratch;
+
     public static void install(byte[] bArray, short bOffset, byte bLength) {
         EMobilityApplet applet = new EMobilityApplet();
         if (bLength > (byte) 0 && bArray[bOffset] > (byte) 0) {
@@ -89,6 +113,14 @@ public class EMobilityApplet extends Applet {
         this.cardTier = (byte) 0;
         this.infoBuf = new byte[INFO_BUF_MAX];
         this.infoLen = (short) 0;
+
+        this.rentalStatus = RENTAL_IDLE;
+        this.checkoutTs = new byte[4];
+        this.vehicleIdBuf = new byte[MAX_VEH_LEN];
+        this.vehicleIdLen = (short) 0;
+        this.batterySerialBuf = new byte[MAX_BAT_LEN];
+        this.batterySerialLen = (short) 0;
+        this.ramScratch = JCSystem.makeTransientByteArray((short) 32, JCSystem.CLEAR_ON_DESELECT);
     }
 
     public void deselect() {
@@ -134,6 +166,15 @@ public class EMobilityApplet extends Applet {
             case INS_GET_INFO:
                 handleGetInfo(apdu, buf);
                 break;
+            case INS_GET_RENTAL_STATE:
+                handleGetRentalState(apdu, buf);
+                break;
+            case INS_RENT_VEHICLE:
+                handleRentVehicle(apdu, buf);
+                break;
+            case INS_RETURN_VEHICLE:
+                handleReturnVehicle(apdu, buf);
+                break;
             default:
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
         }
@@ -164,14 +205,15 @@ public class EMobilityApplet extends Applet {
         }
     }
 
-    // INS 0x01: Trả về 5 byte trạng thái [hasPin, pinTries, isValidated, hasInfo, cardTier]
+    // INS 0x01: Trả về 6 byte trạng thái [hasPin, pinTries, isValidated, hasInfo, cardTier, rentalStatus]
     private void handleGetStatus(APDU apdu, byte[] buf) {
         buf[0] = hasPin ? (byte) 1 : (byte) 0;
         buf[1] = hasPin ? userPin.getTriesRemaining() : PIN_TRY_LIMIT;
         buf[2] = (hasPin && userPin.isValidated()) ? (byte) 1 : (byte) 0;
         buf[3] = hasInfo ? (byte) 1 : (byte) 0;
         buf[4] = cardTier;
-        apdu.setOutgoingAndSend((short) 0, (short) 5);
+        buf[5] = rentalStatus;
+        apdu.setOutgoingAndSend((short) 0, (short) 6);
     }
 
     // INS 0x10: Tạo mã PIN lần đầu cho thẻ trắng
@@ -344,5 +386,150 @@ public class EMobilityApplet extends Applet {
         }
         Util.arrayCopyNonAtomic(infoBuf, (short) 0, buf, (short) 0, infoLen);
         apdu.setOutgoingAndSend((short) 0, infoLen);
+    }
+
+    // INS 0x30: Đọc trạng thái thuê xe trên chip
+    // R-APDU: [1B status][4B checkoutTs][1B vehLen][vehId][1B batLen][batSerial]
+    private void handleGetRentalState(APDU apdu, byte[] buf) {
+        if (!hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        short pos = (short) 0;
+        buf[pos++] = rentalStatus;
+        UInt32Util.copy(checkoutTs, (short) 0, buf, pos);
+        pos = (short) (pos + 4);
+        buf[pos++] = (byte) vehicleIdLen;
+        if (vehicleIdLen > (short) 0) {
+            Util.arrayCopyNonAtomic(vehicleIdBuf, (short) 0, buf, pos, vehicleIdLen);
+            pos = (short) (pos + vehicleIdLen);
+        }
+        buf[pos++] = (byte) batterySerialLen;
+        if (batterySerialLen > (short) 0) {
+            Util.arrayCopyNonAtomic(batterySerialBuf, (short) 0, buf, pos, batterySerialLen);
+            pos = (short) (pos + batterySerialLen);
+        }
+        apdu.setOutgoingAndSend((short) 0, pos);
+    }
+
+    // INS 0x31: Nhận xe điện — ghi trực tiếp trạng thái thuê, mã xe, seri pin, thời gian nhận vào EEPROM
+    // C-APDU: [4B checkoutTs][1B vehLen][vehId (1..20B)][1B batLen][batSerial (1..20B)]
+    private void handleRentVehicle(APDU apdu, byte[] buf) {
+        if (!hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        if (rentalStatus != RENTAL_IDLE) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        short lc = receiveFull(apdu, buf);
+        short off = ISO7816.OFFSET_CDATA;
+        short end = (short) (off + lc);
+        if (lc < (short) 8) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short tsOff = off;
+        short pos = (short) (off + 4);
+
+        short vehLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (vehLen == (short) 0 || vehLen > MAX_VEH_LEN) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short vehOff = pos;
+        pos = (short) (pos + vehLen);
+        if (pos >= end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short batLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (batLen == (short) 0 || batLen > MAX_BAT_LEN) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short batOff = pos;
+        pos = (short) (pos + batLen);
+        if (pos != end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        JCSystem.beginTransaction();
+        Util.arrayCopy(buf, tsOff, checkoutTs, (short) 0, (short) 4);
+        Util.arrayCopy(buf, vehOff, vehicleIdBuf, (short) 0, vehLen);
+        vehicleIdLen = vehLen;
+        Util.arrayCopy(buf, batOff, batterySerialBuf, (short) 0, batLen);
+        batterySerialLen = batLen;
+        rentalStatus = RENTAL_ACTIVE;
+        JCSystem.commitTransaction();
+    }
+
+    // INS 0x33: Trả xe điện & tự động tính cước + chiết khấu theo hạng thẻ trực tiếp trên chip
+    // C-APDU: [4B returnTs]
+    // R-APDU (22B): [4B durationSec][4B blocks][1B tier][1B discountPct][4B grossFee][4B discountAmt][4B finalFee]
+    private void handleReturnVehicle(APDU apdu, byte[] buf) {
+        if (!hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        if (rentalStatus != RENTAL_ACTIVE) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        short lc = receiveFull(apdu, buf);
+        if (lc != (short) 4) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short retTsOff = ISO7816.OFFSET_CDATA;
+        if (UInt32Util.compare(buf, retTsOff, checkoutTs, (short) 0) < (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+
+        // Layout ramScratch:
+        // 0..3: durationSec | 4..7: blocks | 8..11: grossFee | 12..15: discountAmt
+        // 16..19: finalFee  | 20..27: mulScratch (8B) | 28..31: temp32 (4B)
+        UInt32Util.sub(buf, retTsOff, checkoutTs, (short) 0, ramScratch, (short) 0);
+
+        if (UInt32Util.isZero(ramScratch, (short) 0)) {
+            UInt32Util.setShort(ramScratch, (short) 4, (short) 1);
+        } else {
+            UInt32Util.addShort(ramScratch, (short) 0, (short) (BLOCK_SECONDS - 1), ramScratch, (short) 28);
+            UInt32Util.divShort(ramScratch, (short) 28, BLOCK_SECONDS, ramScratch, (short) 4);
+        }
+
+        // grossFee = blocks * 5000
+        UInt32Util.mulShort(ramScratch, (short) 4, RATE_PER_BLOCK, ramScratch, (short) 8, ramScratch, (short) 20);
+
+        // Chiết khấu theo hạng thẻ: Thường 0%, Vé tháng 20%, VIP 40%
+        byte discountPct = (byte) 0;
+        if (cardTier == (byte) 1) {
+            discountPct = DISCOUNT_MONTHLY;
+        } else if (cardTier == (byte) 2) {
+            discountPct = DISCOUNT_VIP;
+        }
+
+        if (discountPct == (byte) 0) {
+            UInt32Util.setZero(ramScratch, (short) 12);
+        } else {
+            UInt32Util.mulShort(ramScratch, (short) 8, (short) discountPct, ramScratch, (short) 28, ramScratch, (short) 20);
+            UInt32Util.divShort(ramScratch, (short) 28, (short) 100, ramScratch, (short) 12);
+        }
+
+        // finalFee = grossFee - discountAmt
+        UInt32Util.sub(ramScratch, (short) 8, ramScratch, (short) 12, ramScratch, (short) 16);
+
+        // Xóa trạng thái thuê xe nguyên tử trên EEPROM
+        JCSystem.beginTransaction();
+        rentalStatus = RENTAL_IDLE;
+        UInt32Util.setZero(checkoutTs, (short) 0);
+        vehicleIdLen = (short) 0;
+        batterySerialLen = (short) 0;
+        JCSystem.commitTransaction();
+
+        // Đóng gói biên lai 22 byte trả về Kiosk
+        short pos = (short) 0;
+        UInt32Util.copy(ramScratch, (short) 0, buf, pos);  pos = (short) (pos + 4); // durationSec
+        UInt32Util.copy(ramScratch, (short) 4, buf, pos);  pos = (short) (pos + 4); // blocks
+        buf[pos++] = cardTier;
+        buf[pos++] = discountPct;
+        UInt32Util.copy(ramScratch, (short) 8, buf, pos);  pos = (short) (pos + 4); // grossFee
+        UInt32Util.copy(ramScratch, (short) 12, buf, pos); pos = (short) (pos + 4); // discountAmt
+        UInt32Util.copy(ramScratch, (short) 16, buf, pos); pos = (short) (pos + 4); // finalFee
+        apdu.setOutgoingAndSend((short) 0, pos);
     }
 }

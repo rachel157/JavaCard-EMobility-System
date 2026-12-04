@@ -54,6 +54,10 @@
           <span class="status-label">EEPROM</span>
           <span id="stInfo" class="status-val"><span class="dot dot-muted"></span>Trống</span>
         </div>
+        <div class="status-cell">
+          <span class="status-label">Thuê xe</span>
+          <span id="stRental" class="status-val"><span class="dot dot-muted"></span>—</span>
+        </div>
       </div>
       <div id="toastMsg" class="toast-msg hidden" role="status"></div>
     </div>
@@ -65,8 +69,8 @@
       <button class="nav-tab active" data-tab="tabPinInfo">
         Quản lý PIN &amp; Hồ sơ <span class="tab-tag tab-tag-active">Lần 1</span>
       </button>
-      <button class="nav-tab" data-tab="tabRentMock">
-        Thuê &amp; Trả xe điện <span class="tab-tag">Lần 2</span>
+      <button class="nav-tab" data-tab="tabRentLive">
+        Thuê &amp; Trả xe điện <span class="tab-tag tab-tag-active">Đang chạy</span>
       </button>
       <button class="nav-tab" data-tab="tabSwapMock">
         Đổi pin &amp; Eco-Points <span class="tab-tag">Lần 2</span>
@@ -296,43 +300,112 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 2: GIAO DIỆN THUÊ/TRẢ XE (LẦN 2) ==================== -->
-      <section id="tabRentMock" class="tab-view hidden">
-        <div class="notice-bar">
-          <strong>Phạm vi Lần 2:</strong> Khung giao diện mô phỏng màn hình Mượn / Trả xe điện &amp; Tự tính cước chiết khấu trên chip.
+      <!-- ==================== TAB 2: THUÊ & TRẢ XE ĐIỆN (CHẠY THẬT TRÊN CHIP) ==================== -->
+      <section id="tabRentLive" class="tab-view hidden">
+
+        <!-- Yêu cầu đăng nhập trước khi thuê/trả xe -->
+        <div id="rentLockedBox" class="card empty-card">
+          <div class="kicker">Yêu cầu xác thực · <span class="mono">INS 0x30 / 0x31 / 0x33</span></div>
+          <h2>Cần cắm thẻ và xác thực mã PIN</h2>
+          <p class="muted">
+            Mọi lệnh đọc/ghi trạng thái thuê xe và tính cước trên chip đều yêu cầu phiên đăng nhập mã PIN hợp lệ.
+          </p>
+          <div class="btn-group">
+            <button id="btnRentGoAuth" type="button" class="btn btn-primary">Quay lại màn hình PIN</button>
+            <button id="btnRentQuickSample" type="button" class="btn btn-outline">Nạp nhanh thẻ mẫu (PIN 123456)</button>
+          </div>
         </div>
-        <div class="card">
-          <h3>Danh sách xe điện tại trạm</h3>
-          <p class="muted">Khi nhận xe, chip lưu trực tiếp <code>Trạng thái thuê</code>, <code>Mã xe</code>, <code>Mã seri pin</code> và <code>Thời gian nhận xe</code>. Khi trả xe, chip tự tính cước 5.000 đ/block 15 phút và áp dụng chiết khấu hạng thẻ.</p>
-          <div class="mock-grid">
-            <div class="mock-item">
-              <div class="mock-head">
-                <span class="mock-title">EV-HN-001</span>
-                <span class="status-val"><span class="dot dot-ok"></span>Sẵn sàng</span>
+
+        <!-- Nội dung chính khi đã xác thực PIN -->
+        <div id="rentMainBox" class="hidden">
+
+          <!-- Thẻ trạng thái thuê xe đọc trực tiếp từ EEPROM -->
+          <div class="card member-card">
+            <div class="member-main">
+              <div class="member-top">
+                <h2 id="rentStatusTitle">Sẵn sàng nhận xe điện</h2>
+                <span id="rentTierBadge" class="badge-neutral">Hạng: Thường (0% chiết khấu)</span>
               </div>
-              <div class="mock-sub">VinFast Evo200</div>
-              <div class="muted">Pin gắn kèm: <code>BAT-2026-0001</code> (96%)</div>
-              <button class="btn btn-outline btn-sm" disabled>Nhận xe (Lần 2)</button>
+              <div class="member-meta">
+                <div class="meta-item"><span class="meta-k">Trạng thái chip</span><span id="rentChipState" class="status-val"><span class="dot dot-ok"></span>Rảnh (0x00)</span></div>
+                <div class="meta-item"><span class="meta-k">Mã xe</span><code id="rentVehDisp">—</code></div>
+                <div class="meta-item"><span class="meta-k">Seri pin</span><code id="rentBatDisp">—</code></div>
+                <div class="meta-item"><span class="meta-k">Thời gian nhận xe</span><span id="rentTimeDisp">—</span></div>
+              </div>
             </div>
-            <div class="mock-item">
-              <div class="mock-head">
-                <span class="mock-title">EV-HN-002</span>
-                <span class="status-val"><span class="dot dot-ok"></span>Sẵn sàng</span>
-              </div>
-              <div class="mock-sub">VinFast Feliz S</div>
-              <div class="muted">Pin gắn kèm: <code>BAT-2026-0002</code> (92%)</div>
-              <button class="btn btn-outline btn-sm" disabled>Nhận xe (Lần 2)</button>
-            </div>
-            <div class="mock-item">
-              <div class="mock-head">
-                <span class="mock-title">EV-HN-003</span>
-                <span class="status-val"><span class="dot dot-warn"></span>Đang thuê</span>
-              </div>
-              <div class="mock-sub">Dat Bike Quantum</div>
-              <div class="muted">Pin gắn kèm: <code>BAT-2026-0003</code> (89%)</div>
-              <button class="btn btn-outline btn-sm" disabled>Trả xe &amp; Tính cước (Lần 2)</button>
+            <div class="member-actions">
+              <button id="btnReadRental" type="button" class="btn btn-outline btn-sm">Đọc lại từ EEPROM</button>
             </div>
           </div>
+
+          <!-- Khu vực 1: Chọn xe để mượn (hiển thị khi chip đang Rảnh) -->
+          <div id="rentFleetCard" class="card" style="margin-top:16px;">
+            <div class="card-head">
+              <div>
+                <div class="kicker">Mượn xe điện · <span class="mono">INS 0x31 (RENT_VEHICLE)</span></div>
+                <h3>Chọn xe điện tại trạm để nhận xe</h3>
+              </div>
+            </div>
+            <p class="muted">
+              Khi bấm <strong>Nhận xe</strong>, Kiosk gửi <code>checkoutTs</code>, <code>Mã xe</code>, <code>Mã seri pin</code> xuống chip để ghi nguyên tử vào EEPROM. Đơn giá: <strong>5.000 đ / block 15 phút</strong> (làm tròn lên, tối thiểu 1 block).
+            </p>
+            <div id="fleetGrid" class="mock-grid"></div>
+          </div>
+
+          <!-- Khu vực 2: Trả xe & Tính cước trên chip (hiển thị khi chip đang Đang thuê) -->
+          <div id="rentReturnCard" class="card hidden" style="margin-top:16px;">
+            <div class="card-head">
+              <div>
+                <div class="kicker">Trả xe &amp; Tính cước trên chip · <span class="mono">INS 0x33 (RETURN_VEHICLE)</span></div>
+                <h3>Xác nhận trả xe điện</h3>
+              </div>
+            </div>
+            <p class="muted">
+              Chip tự tính thời lượng từ <code>checkoutTs</code> lưu trên EEPROM đến <code>returnTs</code>, quy đổi block 15 phút (5.000 đ/block) và trừ chiết khấu theo hạng thẻ (<strong>Thường 0% · Vé tháng 20% · VIP 40%</strong>).
+            </p>
+
+            <div class="sim-duration-box">
+              <div class="field-top">
+                <label>Chọn thời lượng thuê để demo tính cước</label>
+                <span id="simPreviewHint" class="byte-count">Chế độ: Thời gian thực</span>
+              </div>
+              <div class="pill-group" id="simDurationPills">
+                <button type="button" class="pill-btn active" data-min="-1">Thời gian thực</button>
+                <button type="button" class="pill-btn" data-min="15">+15 phút (1 block)</button>
+                <button type="button" class="pill-btn" data-min="30">+30 phút (2 block)</button>
+                <button type="button" class="pill-btn" data-min="65">+65 phút (5 block)</button>
+                <button type="button" class="pill-btn" data-min="135">+2h15p (9 block)</button>
+              </div>
+              <div class="custom-min-row">
+                <label for="inpCustomMinutes">Hoặc nhập số phút tùy chỉnh:</label>
+                <input id="inpCustomMinutes" type="number" min="0" max="10080" class="input input-mono" style="max-width:140px;" placeholder="VD: 47">
+              </div>
+            </div>
+
+            <div class="form-footer" style="margin-top:16px;">
+              <button id="btnReturnVehicle" type="button" class="btn btn-primary">Trả xe &amp; Tính cước trên chip</button>
+            </div>
+          </div>
+
+          <!-- Khu vực 3: Biên lai cước phí trả về trực tiếp từ chip -->
+          <div id="rentReceiptCard" class="card receipt-card hidden" style="margin-top:16px;">
+            <div class="card-head">
+              <div>
+                <div class="kicker">Biên lai tính cước từ R-APDU (22 byte) · <span class="mono">INS 0x33</span></div>
+                <h3>Kết quả tính cước trực tiếp trên chip</h3>
+              </div>
+              <button id="btnCloseReceipt" type="button" class="btn btn-ghost btn-sm">Ẩn biên lai</button>
+            </div>
+            <div class="receipt-grid">
+              <div class="receipt-row"><span>Mã xe / Seri pin</span><code id="rcptVehBat">—</code></div>
+              <div class="receipt-row"><span>Thời lượng thuê</span><strong id="rcptDuration">—</strong></div>
+              <div class="receipt-row"><span>Số block tính cước (15 phút/block)</span><strong id="rcptBlocks">—</strong></div>
+              <div class="receipt-row"><span>Cước gốc (5.000 đ × số block)</span><span id="rcptGross" class="mono">—</span></div>
+              <div class="receipt-row"><span>Chiết khấu hạng thẻ (<span id="rcptTierInfo">—</span>)</span><span id="rcptDiscount" class="mono text-ok">—</span></div>
+              <div class="receipt-row receipt-total"><span>Tổng cước thanh toán</span><strong id="rcptFinal" class="mono">—</strong></div>
+            </div>
+          </div>
+
         </div>
       </section>
 

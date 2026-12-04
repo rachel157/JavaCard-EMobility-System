@@ -12,7 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -57,7 +59,30 @@ public class KioskServerMain {
 
     private static final class ApiHandler implements HttpHandler {
         private final CardManager card;
-        ApiHandler(CardManager card) { this.card = card; }
+        private final List<Map<String, Object>> fleet;
+
+        ApiHandler(CardManager card) {
+            this.card = card;
+            this.fleet = createDefaultFleet();
+        }
+
+        private static List<Map<String, Object>> createDefaultFleet() {
+            List<Map<String, Object>> list = new ArrayList<Map<String, Object>>();
+            list.add(vehicle("EV-HN-001", "VinFast Evo200", "BAT-2026-0001", 96));
+            list.add(vehicle("EV-HN-002", "VinFast Feliz S", "BAT-2026-0002", 92));
+            list.add(vehicle("EV-HN-003", "Dat Bike Quantum", "BAT-2026-0003", 89));
+            list.add(vehicle("EV-HN-004", "VinFast Klara S", "BAT-2026-0004", 98));
+            return list;
+        }
+
+        private static Map<String, Object> vehicle(String id, String model, String batterySerial, int soc) {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("vehicleId", id);
+            m.put("model", model);
+            m.put("batterySerial", batterySerial);
+            m.put("batterySoc", Long.valueOf(soc));
+            return m;
+        }
 
         @Override
         public void handle(HttpExchange ex) throws IOException {
@@ -136,6 +161,46 @@ public class KioskServerMain {
                         str(b, "dob", ""), str(b, "idNumber", ""));
                 return card.readInfo();
             }
+            if ("GET".equals(method) && "/api/rental".equals(path)) {
+                return card.getRentalState();
+            }
+            if ("POST".equals(method) && "/api/rental/rent".equals(path)) {
+                String vehId = str(b, "vehicleId", "");
+                String batSerial = str(b, "batterySerial", "");
+                long nowSec = System.currentTimeMillis() / 1000L;
+                long ts = num(b, "checkoutTs", nowSec);
+                card.rentVehicle(vehId, batSerial, ts);
+                return buildState();
+            }
+            if ("POST".equals(method) && "/api/rental/return".equals(path)) {
+                Map<String, Object> before = card.getRentalState();
+                long checkoutTs = ((Number) before.get("checkoutTs")).longValue();
+                String prevVeh = String.valueOf(before.get("vehicleId"));
+                String prevBat = String.valueOf(before.get("batterySerial"));
+
+                long returnTs;
+                if (b.containsKey("returnTs") && b.get("returnTs") != null) {
+                    returnTs = num(b, "returnTs", System.currentTimeMillis() / 1000L);
+                } else {
+                    long simMinutes = num(b, "simulatedMinutes", -1L);
+                    if (simMinutes >= 0L) {
+                        returnTs = checkoutTs + simMinutes * 60L;
+                    } else {
+                        long nowSec = System.currentTimeMillis() / 1000L;
+                        returnTs = Math.max(checkoutTs, nowSec);
+                    }
+                }
+
+                Map<String, Object> receipt = card.returnVehicle(returnTs);
+                receipt.put("vehicleId", prevVeh);
+                receipt.put("batterySerial", prevBat);
+                receipt.put("checkoutTs", Long.valueOf(checkoutTs));
+
+                Map<String, Object> out = new LinkedHashMap<String, Object>();
+                out.put("receipt", receipt);
+                out.put("state", buildState());
+                return out;
+            }
             if ("GET".equals(method) && "/api/traces".equals(path)) return card.getTraces();
             if ("POST".equals(method) && "/api/traces/clear".equals(path)) {
                 card.clearTraces();
@@ -149,17 +214,21 @@ public class KioskServerMain {
             st.put("mode", card.getMode());
             st.put("connected", Boolean.valueOf(card.isConnected()));
             st.put("readers", card.listReaders());
+            st.put("fleet", fleet);
             if (card.isConnected()) {
                 Map<String, Object> cs = card.getCardStatus();
                 st.put("card", cs);
-                if (Boolean.TRUE.equals(cs.get("authenticated")) && Boolean.TRUE.equals(cs.get("hasInfo"))) {
-                    st.put("info", card.readInfo());
+                if (Boolean.TRUE.equals(cs.get("authenticated"))) {
+                    st.put("info", Boolean.TRUE.equals(cs.get("hasInfo")) ? card.readInfo() : null);
+                    st.put("rental", card.getRentalState());
                 } else {
                     st.put("info", null);
+                    st.put("rental", null);
                 }
             } else {
                 st.put("card", null);
                 st.put("info", null);
+                st.put("rental", null);
             }
             return st;
         }

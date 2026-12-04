@@ -190,6 +190,7 @@ public class CardManager {
         boolean validated = d[2] != 0;
         boolean hasInfo = d[3] != 0;
         int tier = d[4] & 0xFF;
+        int rentalStatus = d.length > 5 ? (d[5] & 0xFF) : 0;
 
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("hasPin", Boolean.valueOf(hasPin));
@@ -199,6 +200,9 @@ public class CardManager {
         m.put("hasInfo", Boolean.valueOf(hasInfo));
         m.put("tier", Long.valueOf(tier));
         m.put("tierName", tierName(tier));
+        m.put("discountPercent", Long.valueOf(tierDiscount(tier)));
+        m.put("rentalStatus", Long.valueOf(rentalStatus));
+        m.put("renting", Boolean.valueOf(rentalStatus == 1));
         return m;
     }
 
@@ -283,6 +287,81 @@ public class CardManager {
         return m;
     }
 
+    public synchronized Map<String, Object> getRentalState() throws Exception {
+        ResponseAPDU r = send("GET_RENTAL_STATE", new CommandAPDU(0x80, 0x30, 0, 0, 256));
+        checkSw(r, "GET_RENTAL_STATE");
+        byte[] d = r.getData();
+        int p = 0;
+        int status = d[p++] & 0xFF;
+        long checkoutTs = readUint32(d, p); p += 4;
+        int vehLen = d[p++] & 0xFF;
+        String vehId = new String(d, p, vehLen, StandardCharsets.UTF_8); p += vehLen;
+        int batLen = d[p++] & 0xFF;
+        String batSerial = new String(d, p, batLen, StandardCharsets.UTF_8);
+
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("status", Long.valueOf(status));
+        m.put("renting", Boolean.valueOf(status == 1));
+        m.put("checkoutTs", Long.valueOf(checkoutTs));
+        m.put("vehicleId", vehId);
+        m.put("batterySerial", batSerial);
+        return m;
+    }
+
+    public synchronized void rentVehicle(String vehicleId, String batterySerial, long checkoutTs) throws Exception {
+        byte[] vehB = (vehicleId == null ? "" : vehicleId.trim()).getBytes(StandardCharsets.UTF_8);
+        byte[] batB = (batterySerial == null ? "" : batterySerial.trim()).getBytes(StandardCharsets.UTF_8);
+        if (vehB.length == 0 || vehB.length > 20) {
+            throw new IllegalArgumentException("Mã xe phải từ 1..20 ký tự");
+        }
+        if (batB.length == 0 || batB.length > 20) {
+            throw new IllegalArgumentException("Mã seri pin phải từ 1..20 ký tự");
+        }
+        if (checkoutTs < 0 || checkoutTs > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Thời gian nhận xe không hợp lệ");
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeUint32(out, checkoutTs);
+        out.write(vehB.length); out.write(vehB);
+        out.write(batB.length); out.write(batB);
+
+        ResponseAPDU r = send("RENT_VEHICLE", new CommandAPDU(0x80, 0x31, 0, 0, out.toByteArray()));
+        checkSw(r, "RENT_VEHICLE");
+    }
+
+    public synchronized Map<String, Object> returnVehicle(long returnTs) throws Exception {
+        if (returnTs < 0 || returnTs > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Thời gian trả xe không hợp lệ");
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeUint32(out, returnTs);
+
+        ResponseAPDU r = send("RETURN_VEHICLE", new CommandAPDU(0x80, 0x33, 0, 0, out.toByteArray(), 256));
+        checkSw(r, "RETURN_VEHICLE");
+        byte[] d = r.getData();
+        int p = 0;
+        long durationSec = readUint32(d, p); p += 4;
+        long blocks = readUint32(d, p); p += 4;
+        int tier = d[p++] & 0xFF;
+        int discountPct = d[p++] & 0xFF;
+        long grossFee = readUint32(d, p); p += 4;
+        long discountAmt = readUint32(d, p); p += 4;
+        long finalFee = readUint32(d, p);
+
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("durationSec", Long.valueOf(durationSec));
+        m.put("blocks", Long.valueOf(blocks));
+        m.put("tier", Long.valueOf(tier));
+        m.put("tierName", tierName(tier));
+        m.put("discountPercent", Long.valueOf(discountPct));
+        m.put("grossFee", Long.valueOf(grossFee));
+        m.put("discountAmount", Long.valueOf(discountAmt));
+        m.put("finalFee", Long.valueOf(finalFee));
+        m.put("returnTs", Long.valueOf(returnTs));
+        return m;
+    }
+
     public synchronized List<Map<String, Object>> getTraces() {
         return new ArrayList<Map<String, Object>>(traces);
     }
@@ -310,6 +389,26 @@ public class CardManager {
         if (t == 1) return "Vé tháng";
         if (t == 2) return "VIP";
         return "Thường";
+    }
+
+    private static int tierDiscount(int t) {
+        if (t == 1) return 20;
+        if (t == 2) return 40;
+        return 0;
+    }
+
+    private static void writeUint32(ByteArrayOutputStream out, long v) {
+        out.write((int) ((v >>> 24) & 0xFF));
+        out.write((int) ((v >>> 16) & 0xFF));
+        out.write((int) ((v >>> 8) & 0xFF));
+        out.write((int) (v & 0xFF));
+    }
+
+    private static long readUint32(byte[] d, int off) {
+        return ((long) (d[off] & 0xFF) << 24)
+                | ((long) (d[off + 1] & 0xFF) << 16)
+                | ((long) (d[off + 2] & 0xFF) << 8)
+                | ((long) (d[off + 3] & 0xFF));
     }
 
     private static String toHex(byte[] data) {
