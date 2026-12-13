@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+:root {
+  --xanh-primary: #00B5AD;
+  --xanh-primary-hover: #009B94;
+  --xanh-primary-dark: #007F79;
+  --xanh-tint: #E6F8F7;
+  --xanh-tint-soft: #F0FBFA;
+  --xanh-bg: #F5F7F9;
+  --xanh-surface: #FFFFFF;
+  --xanh-border: #E2E8F0;
+  --xanh-text: #0F172A;
+  --xanh-text-secondary: #475569;
+  --xanh-text-muted: #64748B;
+  --xanh-success: #10B981;
+  --xanh-success-bg: #ECFDF5;
+  --xanh-warning: #F59E0B;
+  --xanh-warning-bg: #FFFBEB;
+  --xanh-error: #EF4444;
+  --xanh-error-bg: #FEF2F2;
+}
+
+@theme inline {
+  --color-xanh-primary: var(--xanh-primary);
+  --color-xanh-primary-hover: var(--xanh-primary-hover);
+  --color-xanh-primary-dark: var(--xanh-primary-dark);
+  --color-xanh-tint: var(--xanh-tint);
+  --color-xanh-tint-soft: var(--xanh-tint-soft);
+  --color-xanh-bg: var(--xanh-bg);
+  --color-xanh-surface: var(--xanh-surface);
+  --color-xanh-border: var(--xanh-border);
+  --color-xanh-text: var(--xanh-text);
+  --color-xanh-text-secondary: var(--xanh-text-secondary);
+  --color-xanh-text-muted: var(--xanh-text-muted);
+  --color-xanh-success: var(--xanh-success);
+  --color-xanh-success-bg: var(--xanh-success-bg);
+  --color-xanh-warning: var(--xanh-warning);
+  --color-xanh-warning-bg: var(--xanh-warning-bg);
+  --color-xanh-error: var(--xanh-error);
+  --color-xanh-error-bg: var(--xanh-error-bg);
+  --font-sans: var(--font-be-vietnam-pro), ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+html,
+body {
+  background-color: var(--xanh-bg);
+  color: var(--xanh-text);
+  font-family: var(--font-be-vietnam-pro), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  border-color: var(--xanh-border);
+}

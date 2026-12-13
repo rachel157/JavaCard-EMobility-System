@@ -1,0 +1,210 @@
+export type KioskSide = "customer" | "admin";
+
+export interface ApiEnvelope<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+  fieldErrors?: Record<string, string>;
+}
+
+export interface SimCardOption {
+  slotId: string;
+  cardUid: string;
+  label: string;
+  active: boolean;
+  connected: boolean;
+  holderSide: "none" | "customer" | "admin" | string;
+  busyByOther: boolean;
+}
+
+export interface CardStatus {
+  isIssued: boolean;
+  hasPin: boolean;
+  pinTries: number;
+  pinLocked: boolean;
+  pukTries: number;
+  pukLocked: boolean;
+  authenticated: boolean;
+  hasInfo: boolean;
+  hasAvatar: boolean;
+  tier: number;
+  tierName: string;
+  discountPercent: number;
+  rentalStatus: number;
+  renting: boolean;
+  cardUid: string;
+}
+
+export interface CustomerInfo {
+  tier: number;
+  tierName: string;
+  discountPercent: number;
+  customerId: string;
+  fullName: string;
+  dob: string;
+  idNumber: string;
+}
+
+export interface RentalState {
+  status: number;
+  renting: boolean;
+  checkoutTs: number;
+  vehicleId: string;
+  batterySerial: string;
+}
+
+export interface VehicleItem {
+  vehicleId: string;
+  model: string;
+  batterySerial: string;
+  batterySoc: number;
+  status: "AVAILABLE" | "RENTED" | "MAINTENANCE" | string;
+  stationId?: number | null;
+  stationName?: string | null;
+  currentCardUid?: string | null;
+  rentedByUid: string | null;
+  rentedByName: string | null;
+  rentedAt: string | null;
+}
+
+export interface KioskState {
+  side: KioskSide;
+  mode: "sim" | "pcsc";
+  connected: boolean;
+  blockedBy: "" | "customer" | "admin" | string;
+  readers: string[];
+  simCards: SimCardOption[];
+  activeSlotId: string;
+  fleet: VehicleItem[];
+  card: CardStatus | null;
+  info: CustomerInfo | null;
+  rental: RentalState | null;
+}
+
+export interface RentalReceipt {
+  vehicleId: string;
+  batterySerial: string;
+  checkoutTs: number;
+  returnTs: number;
+  durationSec: number;
+  billedMinutes: number;
+  tier: number;
+  tierName: string;
+  discountPercent: number;
+  grossFee: number;
+  discountAmount: number;
+  finalFee: number;
+}
+
+export interface StaffUser {
+  id: number;
+  username: string;
+  fullName: string;
+  role: "ADMIN" | "STAFF";
+  stationId: number | null;
+}
+
+export interface IssuedCardRecord {
+  cardUid: string;
+  customerId: string;
+  fullName: string;
+  dob: string;
+  idNumber: string;
+  tier: number;
+  tierName: string;
+  puk: string;
+  hasPin: boolean;
+  pinLocked: boolean;
+  pinTries: number;
+  hasAvatar: boolean;
+  status: string;
+  issuedAt: string | null;
+  inTray: boolean;
+  heldBySide: "none" | "customer" | "admin" | string;
+}
+
+export interface StaffSnapshot {
+  blockedBy: "" | "customer" | "admin" | string;
+  currentUid: string;
+  currentCardRecord: IssuedCardRecord | null;
+  cards: IssuedCardRecord[];
+  fleet: VehicleItem[];
+}
+
+export interface StationItem {
+  id: number;
+  code: string;
+  name: string;
+  address: string;
+  status: string;
+}
+
+export interface StaffAccountItem {
+  id: number;
+  username: string;
+  fullName: string;
+  role: "ADMIN" | "STAFF";
+  stationId: number | null;
+  stationName: string | null;
+  active: boolean;
+  createdAt: string | null;
+}
+
+export interface AdminVehicleItem {
+  vehicleId: string;
+  stationId: number | null;
+  stationName: string | null;
+  model: string;
+  batterySerial: string;
+  batterySoc: number;
+  status: "AVAILABLE" | "RENTED" | "MAINTENANCE" | string;
+  currentCardUid: string | null;
+  rentedAt: string | null;
+}
+
+export interface TripItem {
+  id: number;
+  customerId: number;
+  customerCode: string | null;
+  customerName: string | null;
+  cardUid: string;
+  vehicleId: string;
+  batterySerial: string;
+  startStationId: number | null;
+  startStationName: string | null;
+  endStationId: number | null;
+  endStationName: string | null;
+  checkoutAt: string | null;
+  returnAt: string | null;
+  durationSec: number | null;
+  billedMinutes: number | null;
+  tierAtReturn: number | null;
+  discountPercent: number | null;
+  grossFee: number | null;
+  discountAmount: number | null;
+  finalFee: number | null;
+  status: "ACTIVE" | "COMPLETED" | string;
+}
+
+export interface TripsReportSummary {
+  totalTrips: number;
+  completedTrips: number;
+  activeTrips: number;
+  totalRevenue: number;
+  activeCards: number;
+}
+
+export interface TripsReport {
+  summary: TripsReportSummary;
+  trips: TripItem[];
+}
+
+export interface AuditLogItem {
+  id: number;
+  cardUid: string | null;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  details: string;
+  createdAt: string | null;
+}
