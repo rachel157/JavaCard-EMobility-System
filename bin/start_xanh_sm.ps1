@@ -3,6 +3,17 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
+$AppletClassesDir = Join-Path $RepoRoot "build\applet-classes"
+if (-not (Test-Path $AppletClassesDir)) {
+    Write-Host "[1/3] Bien dich JavaCard Applet (build/applet-classes) voi JDK 8..." -ForegroundColor Cyan
+    & ant compile-applet
+    if ($LASTEXITCODE -ne 0) {
+        throw "Khong the bien dich JavaCard Applet. Vui long kiem tra JDK 8 / Ant."
+    }
+} else {
+    Write-Host "[1/3] Da co build/applet-classes." -ForegroundColor Green
+}
+
 $Jdk17Home = "C:\Program Files\Java\jdk-17"
 if (Test-Path $Jdk17Home) {
     $env:JAVA_HOME = $Jdk17Home
@@ -15,28 +26,12 @@ $JavaExe = if ($env:JAVA_HOME -and (Test-Path "$env:JAVA_HOME\bin\java.exe")) {
     "java"
 }
 
-$AppletClassesDir = Join-Path $RepoRoot "build\applet-classes"
-if (-not (Test-Path $AppletClassesDir)) {
-    Write-Host "[1/3] Bien dich JavaCard Applet (build/applet-classes)..." -ForegroundColor Cyan
-    & ant compile-applet
-    if ($LASTEXITCODE -ne 0) {
-        throw "Khong the bien dich JavaCard Applet. Vui long kiem tra JDK 8 / Ant."
-    }
-} else {
-    Write-Host "[1/3] Da co build/applet-classes." -ForegroundColor Green
-}
-
 Write-Host "[2/3] Bien dich Spring Boot Backend & tao classpath..." -ForegroundColor Cyan
 $BackendDir = Join-Path $RepoRoot "backend"
 & mvn -f (Join-Path $BackendDir "pom.xml") compile dependency:build-classpath "-Dmdep.outputFile=target/cp.txt" -q
 if ($LASTEXITCODE -ne 0) {
     throw "Bien dich Spring Boot Backend that bai. Vui long kiem tra JDK 17 & Maven."
 }
-
-$CpFile = Join-Path $BackendDir "target\cp.txt"
-$MavenCp = (Get-Content -Raw -Path $CpFile).Trim()
-$JCardSimJar = "D:\JavaCard\lib\jcardsim-3.0.4.jar"
-$FullCp = "target\classes;..\build\applet-classes;$MavenCp;$JCardSimJar"
 
 $FrontendDir = Join-Path $RepoRoot "frontend"
 if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
@@ -53,7 +48,9 @@ $BackendCmd = @"
 `$Host.UI.RawUI.WindowTitle = 'Xanh-SM Backend (:8090)'
 Set-Location '$BackendDir'
 `$env:JAVA_HOME = '$($env:JAVA_HOME)'
-& '$JavaExe' -cp '$FullCp' com.xanhsm.XanhSmApplication
+`$cp = (Get-Content -Raw -Path 'target\cp.txt').Trim()
+`$fullCp = "target\classes;..\build\applet-classes;`$cp;D:\JavaCard\lib\jcardsim-3.0.4.jar"
+& '$JavaExe' -cp `$fullCp com.xanhsm.XanhSmApplication
 "@
 
 $FrontendCmd = @"

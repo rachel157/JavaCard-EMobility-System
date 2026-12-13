@@ -154,6 +154,7 @@ export function CardListTable({
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
                         <CardAvatarThumb
+                          key={`${c.cardUid}-${avatarVersion}`}
                           cardUid={c.cardUid}
                           fullName={c.fullName}
                           hasAvatar={c.hasAvatar}

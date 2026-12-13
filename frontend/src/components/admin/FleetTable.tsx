@@ -241,6 +241,7 @@ export function FleetTable({
 
   async function handleReleaseRented(v: VehicleItem | AdminVehicleItem) {
     if (!onUpdateVehicle) return;
+    setEditFormError(null);
     setSavingId(v.vehicleId);
     try {
       await onUpdateVehicle(v.vehicleId, {
@@ -251,6 +252,12 @@ export function FleetTable({
         batterySoc: v.batterySoc,
         status: "AVAILABLE",
       });
+    } catch (err) {
+      setEditFormError(
+        err instanceof ApiError
+          ? err.message
+          : "Không thể thu hồi xe về trạng thái sẵn sàng."
+      );
     } finally {
       setSavingId(null);
     }
