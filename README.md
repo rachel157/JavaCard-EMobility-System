@@ -1,32 +1,72 @@
-# JavaCard E-Mobility System — Quản lý Vòng đời Thẻ & Lõi Thuê/Trả Xe Điện
+# Xanh-SM — Hệ thống Thuê Xe Điện Thẻ Thông Minh JavaCard
 
-Nhánh **`main`**: phiên bản demo hoàn chỉnh luồng **Quản lý thẻ tách quyền Quản trị viên / Khách hàng (mỗi thẻ 1 `Card UID` & `PUK` riêng, khách tự đặt PIN lần đầu và tự đặt lại PIN sau mở khóa)** kết hợp **Tính năng Lõi Thuê & Trả xe điện trực tiếp trên chip**.
+Hệ thống thuê xe điện Xanh-SM ứng dụng thẻ thông minh **JavaCard 3.0.4 Classic** kết hợp **Spring Boot 3 (Java 17)**, **PostgreSQL** và **Next.js 15 (React 19 + Tailwind CSS)**.
 
-## Nội dung đã hoàn thành trên `main`
-- **Tài liệu đặc tả & phân công nhóm:**
-  - Đặc tả kỹ thuật hiện hành: [`docs/superpowers/specs/2026-12-04-rental-core-design.md`](docs/superpowers/specs/2026-12-04-rental-core-design.md)
-  - Đặc tả tổng thể toàn hệ thống: [`docs/superpowers/specs/2026-11-25-javacard-emobility-design.md`](docs/superpowers/specs/2026-11-25-javacard-emobility-design.md)
-  - Báo cáo tiến độ Lần 1: [`docs/BAO_CAO_LAN_1.md`](docs/BAO_CAO_LAN_1.md)
-  - Phân công công việc nhóm 4 người: [`docs/PHAN_CONG_CONG_VIEC.md`](docs/PHAN_CONG_CONG_VIEC.md)
-- **JavaCard Applet (`JC 3.0.4 Classic`):**
-  - [`EMobilityApplet.java`](applet/src/com/emobility/applet/EMobilityApplet.java) & [`UInt32Util.java`](applet/src/com/emobility/applet/UInt32Util.java)
-  - Phát hành thẻ (`INS 0x02`): sinh `cardUid` 8 byte, lưu `PUK` riêng từng thẻ, hạng thẻ và hồ sơ EEPROM.
-  - Bảo mật PIN/PUK (`INS 0x10..0x13`): khách tự đặt PIN lần đầu, khóa sau 3 lần sai (`SW=6983`), Admin dùng PUK riêng mở khóa để khách tự đặt lại PIN mới; khách không thể tự nâng hạng VIP (chỉ Admin có PUK dùng `INS 0x22`).
-  - Mượn/Trả xe điện (`INS 0x30`, `0x31`, `0x33`): lưu mã xe, seri pin, thời gian nhận xe trên EEPROM và tự tính cước (5.000 đ/block 15 phút) + chiết khấu (**Thường 0%**, **Vé tháng 20%**, **VIP 40%**) ngay trên chip.
-- **Phần mềm Kiosk trên máy tính (Offline 100% — tách 2 trang riêng biệt):**
-  - **Trạm Khách hàng (`http://localhost:8090/`):** Đăng ký PIN lần đầu, đăng nhập PIN, xem/sửa hồ sơ cơ bản, Thuê/Trả xe điện & **APDU Inspector**.
-  - **Quầy Quản trị viên (`http://localhost:8090/admin`):** Lắp phôi trắng, phát hành thẻ + sinh PUK riêng, tra cứu `cardUid → PUK` trong `data/station-store.json`, mở khóa PIN, đổi hạng thẻ & **APDU Inspector**.
+## Kiến trúc hệ thống
 
-## Cách chạy nhanh
+- **JavaCard Applet (`applet/`)**: Lưu trữ định danh thẻ (`8 byte`), mã PIN/PUK bảo mật (khóa sau 3 lần sai PIN, mở khóa bằng PUK riêng), thông tin thành viên, ảnh đại diện nén trực tiếp trên chip và lõi thuê/trả xe tự động tính cước theo hạng thành viên (**Thường 0%**, **Vé tháng -20%**, **VIP -40%**).
+- **Backend Spring Boot (`backend/`, cổng `8090`)**:
+  - Kết nối thẻ ảo (`jCardSim`) hoặc đầu đọc thẻ thật (`PC/SC`).
+  - Xác thực nhân sự bằng JWT lưu trong cookie `HttpOnly` với phân quyền `STAFF` / `ADMIN`.
+  - Lưu trữ dữ liệu trạm, đội xe, khách hàng, thẻ, lịch sử chuyến đi và nhật ký thao tác trên **PostgreSQL** (tự động migrate với Flyway).
+- **Frontend Next.js (`frontend/`, cổng `3000`)**:
+  - **Trạm Khách Hàng (`/`)**: Kích hoạt mã PIN lần đầu, đăng nhập PIN, xem/cập nhật hồ sơ và ảnh đại diện, đổi PIN, thuê và trả xe điện nhận biên lai tức thì.
+  - **Cổng Vận Hành & Quản Trị (`/admin/login` & `/admin`)**:
+    - **Nhân viên (`STAFF`)**: Cấp phát thẻ mới (kèm ảnh đại diện), tra cứu PUK, mở khóa PIN, đổi gói thành viên, theo dõi đội xe tại trạm.
+    - **Quản trị viên (`ADMIN`)**: Toàn bộ chức năng nhân viên + quản lý đội xe (thêm/sửa/thu hồi xe), quản lý tài khoản nhân viên, báo cáo chuyến đi/doanh thu và nhật ký hệ thống.
 
-Mở PowerShell tại `D:\bai_thuc_hanh_smart_card\JavaCard-EMobility-System`:
+## Yêu cầu môi trường
+
+- **JDK 8** (cho JavaCard SDK 3.0.4 & Apache Ant biên dịch `.cap`)
+- **JDK 17** & **Apache Maven 3.6+** (cho Spring Boot Backend)
+- **Node.js 20+** & **npm** (cho Next.js Frontend)
+- **PostgreSQL 15+** (cài cục bộ hoặc chạy bằng Docker Compose)
+
+## Thiết lập PostgreSQL
+
+Chọn một trong hai cách:
+
+**Cách 1 — Docker Compose:**
+```powershell
+docker compose up -d
+```
+
+**Cách 2 — PostgreSQL cài đặt cục bộ:**
+Tạo database `xanhsm_emobility` với tài khoản mặc định trong `backend/src/main/resources/application.yml` (`postgres` / `postgres`, cổng `5432`) hoặc cấu hình qua biến môi trường `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`.
+
+## Tài khoản mặc định (Flyway seed)
+
+| Vai trò | Tên đăng nhập | Mật khẩu |
+| --- | --- | --- |
+| Quản trị viên (`ADMIN`) | `admin` | `Admin@123` |
+| Nhân viên (`STAFF`) | `nhanvien` | `Staff@123` |
+
+## Khởi chạy nhanh toàn bộ hệ thống
+
+Mở PowerShell tại thư mục gốc dự án và chạy:
 
 ```powershell
-# 1. Đóng gói & xác minh build\emobility.cap + chạy toàn bộ 8 bài test:
-ant clean all
+.\bin\start_xanh_sm.ps1
+```
 
-# 2. Khởi động phần mềm Kiosk:
-#    - Kiosk Khách hàng : http://localhost:8090/
-#    - Quầy Quản trị   : http://localhost:8090/admin
-.\bin\start_kiosk.ps1
+Sau khi khởi động, truy cập:
+- **Trạm Khách Hàng:** `http://localhost:3000/`
+- **Cổng Vận Hành & Quản Trị:** `http://localhost:3000/admin`
+- **Backend API:** `http://localhost:8090`
+
+## Kiểm thử & Build
+
+```powershell
+# 1. Biên dịch JavaCard Applet (.cap) & chạy 12 bài kiểm thử Applet
+ant all
+
+# 2. Chạy kiểm thử Spring Boot Backend (JDK 17)
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
+mvn -f backend/pom.xml test
+
+# 3. Chạy kiểm thử unit Frontend (validation)
+npm --prefix frontend test
+
+# 4. Build production Frontend
+npm --prefix frontend run build
 ```

@@ -1,0 +1,235 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { CreditCard, KeyRound, Plug, Search } from "lucide-react";
+import type { IssuedCardRecord } from "@/types/kiosk";
+
+export interface CardListTableProps {
+  cards: IssuedCardRecord[];
+  currentUid?: string;
+  avatarVersion?: number;
+  busy?: boolean;
+  onFillPuk: (puk: string) => void;
+  onPlugCard: (cardUid: string) => void;
+}
+
+function getInitials(name?: string): string {
+  const cleaned = (name ?? "").trim();
+  if (!cleaned) return "KH";
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function CardAvatarThumb({
+  cardUid,
+  fullName,
+  hasAvatar,
+  avatarVersion,
+}: {
+  cardUid: string;
+  fullName: string;
+  hasAvatar: boolean;
+  avatarVersion: number;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (hasAvatar && !failed) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={`/api/staff/cards/${encodeURIComponent(cardUid)}/avatar?v=${avatarVersion}`}
+        alt={`Ảnh của ${fullName}`}
+        onError={() => setFailed(true)}
+        className="h-9 w-9 shrink-0 rounded-full border border-[#00B5AD]/30 object-cover"
+      />
+    );
+  }
+
+  return (
+    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#00B5AD]/25 bg-[#E6F8F7] text-xs font-bold text-[#007F79]">
+      {getInitials(fullName)}
+    </span>
+  );
+}
+
+export function CardListTable({
+  cards,
+  currentUid = "",
+  avatarVersion = 1,
+  busy = false,
+  onFillPuk,
+  onPlugCard,
+}: CardListTableProps) {
+  const [query, setQuery] = useState("");
+
+  const filteredCards = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return cards;
+    return cards.filter(
+      (c) =>
+        c.fullName.toLowerCase().includes(q) ||
+        c.customerId.toLowerCase().includes(q) ||
+        c.cardUid.toLowerCase().includes(q)
+    );
+  }, [cards, query]);
+
+  return (
+    <section className="rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-4">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
+            <CreditCard className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold text-[#0F172A]">
+              Danh sách thẻ đã phát hành ({cards.length})
+            </h2>
+            <p className="text-xs text-[#64748B]">
+              Tra cứu nhanh thông tin chủ thẻ, trạng thái PIN và mã mở khóa (PUK).
+            </p>
+          </div>
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Tìm theo tên, mã KH, mã thẻ..."
+            className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-[#F5F7F9] pr-3 pl-9 text-xs text-[#0F172A] transition placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:bg-white focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {filteredCards.length === 0 ? (
+        <div className="px-6 py-12 text-center text-sm text-[#64748B]">
+          {cards.length === 0
+            ? "Chưa có thẻ thành viên nào được phát hành."
+            : "Không tìm thấy thẻ phù hợp với từ khóa tìm kiếm."}
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#E2E8F0] bg-[#F5F7F9]/70 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                <th className="px-4 py-3">Khách hàng</th>
+                <th className="px-4 py-3">Mã thẻ</th>
+                <th className="px-4 py-3">Mã KH</th>
+                <th className="px-4 py-3">Gói</th>
+                <th className="px-4 py-3">Trạng thái PIN</th>
+                <th className="px-4 py-3">Mã PUK</th>
+                <th className="px-4 py-3 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0]">
+              {filteredCards.map((c) => {
+                const isPluggedOnAdmin =
+                  c.heldBySide === "admin" ||
+                  (Boolean(currentUid) && currentUid === c.cardUid);
+                const isHeldByCustomer = c.heldBySide === "customer";
+
+                const pinBadge = c.pinLocked ? (
+                  <span className="inline-flex rounded-full bg-[#FEF2F2] px-2.5 py-0.5 text-[11px] font-semibold text-[#EF4444]">
+                    Đã khóa PIN
+                  </span>
+                ) : !c.hasPin ? (
+                  <span className="inline-flex rounded-full bg-[#FFFBEB] px-2.5 py-0.5 text-[11px] font-semibold text-[#D97706]">
+                    Chưa đặt PIN
+                  </span>
+                ) : (
+                  <span className="inline-flex rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#059669]">
+                    Hoạt động ({c.pinTries}/3)
+                  </span>
+                );
+
+                return (
+                  <tr
+                    key={c.cardUid}
+                    className={`transition hover:bg-[#F5F7F9]/60 ${
+                      isPluggedOnAdmin ? "bg-[#E6F8F7]/40" : ""
+                    }`}
+                  >
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        <CardAvatarThumb
+                          cardUid={c.cardUid}
+                          fullName={c.fullName}
+                          hasAvatar={c.hasAvatar}
+                          avatarVersion={avatarVersion}
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-[#0F172A]">
+                            {c.fullName}
+                          </p>
+                          <p className="text-[11px] text-[#64748B]">
+                            CCCD: {c.idNumber}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-mono font-semibold text-[#0F172A]">
+                      {c.cardUid}
+                    </td>
+                    <td className="px-4 py-3 font-medium text-[#475569]">
+                      {c.customerId}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          c.tier === 2
+                            ? "bg-[#E6F8F7] text-[#007F79]"
+                            : c.tier === 1
+                              ? "bg-[#EFF6FF] text-[#1D4ED8]"
+                              : "bg-[#F1F5F9] text-[#475569]"
+                        }`}
+                      >
+                        {c.tierName}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">{pinBadge}</td>
+                    <td className="px-4 py-3 font-mono font-semibold text-[#007F79]">
+                      {c.puk}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {isPluggedOnAdmin ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onFillPuk(c.puk)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-3 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-60"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          <span>Điền PUK</span>
+                        </button>
+                      ) : isHeldByCustomer ? (
+                        <span className="inline-flex rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-semibold text-[#B45309]">
+                          Đang dùng ở trạm khách
+                        </span>
+                      ) : c.inTray ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onPlugCard(c.cardUid)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#E6F8F7] px-3 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-60"
+                        >
+                          <Plug className="h-3.5 w-3.5" />
+                          <span>Cắm thẻ này</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[#94A3B8]">
+                          Ngoài khay thẻ
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
