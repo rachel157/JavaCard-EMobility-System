@@ -1,0 +1,470 @@
+package com.xanhsm.service;
+
+import com.xanhsm.common.FieldValidationException;
+import com.xanhsm.common.ValidationRules;
+import com.xanhsm.dto.CardConnectRequest;
+import com.xanhsm.dto.CardModeRequest;
+import com.xanhsm.dto.ChangePinRequest;
+import com.xanhsm.dto.PinRequest;
+import com.xanhsm.dto.RentRequest;
+import com.xanhsm.dto.ReturnRequest;
+import com.xanhsm.dto.SelectSimRequest;
+import com.xanhsm.dto.UpdateInfoRequest;
+import com.xanhsm.entity.Card;
+import com.xanhsm.entity.CardAuditLog;
+import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.RentalSession;
+import com.xanhsm.entity.Station;
+import com.xanhsm.entity.Vehicle;
+import com.xanhsm.repository.CardAuditLogRepository;
+import com.xanhsm.repository.CardRepository;
+import com.xanhsm.repository.CustomerRepository;
+import com.xanhsm.repository.RentalSessionRepository;
+import com.xanhsm.repository.StationRepository;
+import com.xanhsm.repository.VehicleRepository;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+@Service
+public class KioskService {
+
+    private final CardGatewayService cardGateway;
+    private final AvatarImageService avatarImageService;
+    private final StationRepository stationRepository;
+    private final CustomerRepository customerRepository;
+    private final CardRepository cardRepository;
+    private final VehicleRepository vehicleRepository;
+    private final RentalSessionRepository rentalSessionRepository;
+    private final CardAuditLogRepository auditLogRepository;
+    private final String defaultStationCode;
+
+    public KioskService(
+            CardGatewayService cardGateway,
+            AvatarImageService avatarImageService,
+            StationRepository stationRepository,
+            CustomerRepository customerRepository,
+            CardRepository cardRepository,
+            VehicleRepository vehicleRepository,
+            RentalSessionRepository rentalSessionRepository,
+            CardAuditLogRepository auditLogRepository,
+            @Value("${xanhsm.station.code:ST-HN-01}") String defaultStationCode
+    ) {
+        this.cardGateway = cardGateway;
+        this.avatarImageService = avatarImageService;
+        this.stationRepository = stationRepository;
+        this.customerRepository = customerRepository;
+        this.cardRepository = cardRepository;
+        this.vehicleRepository = vehicleRepository;
+        this.rentalSessionRepository = rentalSessionRepository;
+        this.auditLogRepository = auditLogRepository;
+        this.defaultStationCode = defaultStationCode;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> buildState(String side) {
+        String resolvedSide = CardGatewayService.resolveSide(side);
+        boolean connected = cardGateway.isConnected(resolvedSide);
+
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("side", resolvedSide);
+        state.put("mode", cardGateway.getMode(resolvedSide));
+        state.put("connected", connected);
+        state.put("blockedBy", cardGateway.getSelectedSlotBusyBy(resolvedSide));
+        state.put("readers", cardGateway.listReaders(resolvedSide));
+        state.put("simCards", cardGateway.listVirtualCards(resolvedSide));
+        state.put("activeSlotId", cardGateway.getActiveSlotId(resolvedSide));
+        state.put("fleet", buildFleetList());
+
+        Map<String, Object> cardStatus = null;
+        Map<String, Object> info = null;
+        Map<String, Object> rental = null;
+
+        if (connected) {
+            cardStatus = cardGateway.getCardStatus(resolvedSide);
+            boolean authenticated = Boolean.TRUE.equals(cardStatus.get("authenticated"));
+            boolean hasInfo = Boolean.TRUE.equals(cardStatus.get("hasInfo"));
+            if (authenticated && hasInfo) {
+                info = cardGateway.readInfo(resolvedSide);
+            }
+            if (authenticated) {
+                rental = cardGateway.getRentalState(resolvedSide);
+            }
+        }
+
+        state.put("card", cardStatus);
+        state.put("info", info);
+        state.put("rental", rental);
+        return state;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> setMode(String side, CardModeRequest req) {
+        String mode = req != null ? req.mode() : "sim";
+        cardGateway.setMode(side, mode);
+        return buildState(side);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> connect(String side, CardConnectRequest req) {
+        String reader = req != null ? req.reader() : null;
+        cardGateway.connect(side, reader);
+        return buildState(side);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> disconnect(String side) {
+        cardGateway.disconnect(side);
+        return buildState(side);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> selectSim(String side, SelectSimRequest req) {
+        String target = req != null ? req.resolvedTarget() : "";
+        cardGateway.selectVirtualCard(side, target);
+        return buildState(side);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> resetBlankCard(String side) {
+        cardGateway.resetBlankCard(side);
+        return buildState(side);
+    }
+
+    @Transactional
+    public Map<String, Object> createPin(String side, PinRequest req) {
+        String pin = req != null ? req.pin() : null;
+        ValidationRules.validatePin(pin);
+        cardGateway.createPin(side, pin);
+        String cardUid = syncCardPinState(side);
+        logCustomerAction(cardUid, "CREATE_PIN", "Thiết lập mã PIN mới");
+        return buildState(side);
+    }
+
+    @Transactional(noRollbackFor = { IllegalArgumentException.class, IllegalStateException.class })
+    public Map<String, Object> verifyPin(String side, PinRequest req) {
+        String pin = req != null ? req.pin() : null;
+        ValidationRules.validatePin(pin);
+        try {
+            cardGateway.verifyPin(side, pin);
+        } finally {
+            if (cardGateway.isConnected(side)) {
+                syncCardPinState(side);
+            }
+        }
+        return buildState(side);
+    }
+
+    @Transactional(noRollbackFor = { IllegalArgumentException.class, IllegalStateException.class })
+    public Map<String, Object> changePin(String side, ChangePinRequest req) {
+        String oldPin = req != null ? req.oldPin() : null;
+        String newPin = req != null ? req.newPin() : null;
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validatePin("oldPin", oldPin, errors);
+        ValidationRules.validatePin("newPin", newPin, errors);
+        if (errors.isEmpty() && oldPin.equals(newPin)) {
+            errors.put("newPin", "Mã PIN mới không được trùng với mã PIN hiện tại.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        String cardUid;
+        try {
+            cardGateway.changePin(side, oldPin, newPin);
+            cardUid = syncCardPinState(side);
+        } catch (RuntimeException ex) {
+            if (cardGateway.isConnected(side)) {
+                syncCardPinState(side);
+            }
+            throw ex;
+        }
+        logCustomerAction(cardUid, "CHANGE_PIN", "Đổi mã PIN thẻ");
+        return buildState(side);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> logout(String side) {
+        cardGateway.logout(side);
+        return buildState(side);
+    }
+
+    public Map<String, Object> getInfo(String side) {
+        return cardGateway.readInfo(side);
+    }
+
+    @Transactional
+    public Map<String, Object> saveInfo(String side, UpdateInfoRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
+        }
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        String customerId = req.customerId() != null ? req.customerId().trim() : "";
+        if (!customerId.isEmpty()) {
+            ValidationRules.validateCustomerCode("customerId", customerId, errors);
+        }
+        ValidationRules.validateFullName("fullName", req.fullName(), errors);
+        ValidationRules.validateDob("dob", req.dob(), errors);
+        ValidationRules.validateIdNumber("idNumber", req.idNumber(), errors);
+        ValidationRules.throwIfErrors(errors);
+
+        String fullName = req.fullName().trim();
+        String dob = req.dob().trim();
+        String idNumber = req.idNumber().trim();
+
+        Map<String, Object> currentInfo = cardGateway.readInfo(side);
+        if (customerId.isEmpty()) {
+            customerId = String.valueOf(currentInfo.get("customerId"));
+        }
+
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+
+        Optional<Card> cardOpt = cardUid.isEmpty() ? Optional.empty() : cardRepository.findByCardUid(cardUid);
+        if (cardOpt.isPresent()) {
+            Customer currentCustomer = cardOpt.get().getCustomer();
+
+            Optional<Customer> byIdNumber = customerRepository.findByIdNumber(idNumber);
+            if (byIdNumber.isPresent() && !byIdNumber.get().getId().equals(currentCustomer.getId())) {
+                throw new FieldValidationException("idNumber", "Số CCCD / GPLX này đã được đăng ký cho khách hàng khác.");
+            }
+
+            Optional<Customer> byCode = customerRepository.findByCustomerCode(customerId);
+            if (byCode.isPresent() && !byCode.get().getId().equals(currentCustomer.getId())) {
+                throw new FieldValidationException("customerId", "Mã khách hàng này đã tồn tại trong hệ thống.");
+            }
+
+            cardGateway.saveInfo(side, customerId, fullName, dob, idNumber);
+
+            currentCustomer.setCustomerCode(customerId);
+            currentCustomer.setFullName(fullName);
+            currentCustomer.setDob(dob);
+            currentCustomer.setIdNumber(idNumber);
+            customerRepository.save(currentCustomer);
+        } else {
+            cardGateway.saveInfo(side, customerId, fullName, dob, idNumber);
+        }
+
+        logCustomerAction(cardUid, "UPDATE_INFO", "Cập nhật thông tin cá nhân: " + fullName);
+        return buildState(side);
+    }
+
+    @Transactional
+    public Map<String, Object> uploadAvatar(String side, MultipartFile file) {
+        byte[] jpegBytes = avatarImageService.compressForChip(file);
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+
+        cardGateway.setAvatar(side, jpegBytes);
+
+        if (!cardUid.isEmpty()) {
+            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+                Customer customer = card.getCustomer();
+                customer.setAvatarBytes(jpegBytes);
+                customerRepository.save(customer);
+
+                card.setHasAvatar(true);
+                cardRepository.save(card);
+            });
+        }
+
+        logCustomerAction(cardUid, "UPDATE_AVATAR", "Cập nhật ảnh đại diện trên thẻ");
+        return buildState(side);
+    }
+
+    public byte[] getChipAvatar(String side) {
+        if (!cardGateway.isConnected(side)) {
+            return null;
+        }
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        if (!Boolean.TRUE.equals(status.get("isIssued"))) {
+            return null;
+        }
+        byte[] bytes = cardGateway.getAvatar(side);
+        return (bytes == null || bytes.length == 0) ? null : bytes;
+    }
+
+    public Map<String, Object> getRental(String side) {
+        return cardGateway.getRentalState(side);
+    }
+
+    @Transactional
+    public Map<String, Object> rentVehicle(String side, RentRequest req) {
+        if (req == null || req.vehicleId() == null || req.vehicleId().isBlank()) {
+            throw new FieldValidationException("vehicleId", "Vui lòng chọn xe điện cần thuê.");
+        }
+        String vehicleId = req.vehicleId().trim();
+        Vehicle vehicle = vehicleRepository.findById(vehicleId)
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy xe điện này tại trạm."));
+
+        if (!"AVAILABLE".equalsIgnoreCase(vehicle.getStatus())) {
+            throw new IllegalStateException("Xe điện này hiện không sẵn sàng để thuê.");
+        }
+
+        if (req.batterySerial() != null && !req.batterySerial().isBlank()
+                && !vehicle.getBatterySerial().equals(req.batterySerial().trim())) {
+            throw new IllegalArgumentException("Mã seri pin không khớp với xe điện đã chọn.");
+        }
+
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        long nowSec = Instant.now().getEpochSecond();
+
+        cardGateway.rentVehicle(side, vehicle.getVehicleId(), vehicle.getBatterySerial(), nowSec);
+
+        Instant checkoutAt = Instant.ofEpochSecond(nowSec);
+        vehicle.setStatus("RENTED");
+        vehicle.setCurrentCardUid(cardUid);
+        vehicle.setRentedAt(checkoutAt);
+        vehicleRepository.save(vehicle);
+
+        if (!cardUid.isEmpty()) {
+            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+                Station startStation = vehicle.getStation() != null ? vehicle.getStation() : getDefaultStation();
+                RentalSession session = new RentalSession();
+                session.setCustomerId(card.getCustomer().getId());
+                session.setCardUid(cardUid);
+                session.setVehicleId(vehicle.getVehicleId());
+                session.setBatterySerial(vehicle.getBatterySerial());
+                session.setStartStationId(startStation.getId());
+                session.setCheckoutAt(checkoutAt);
+                session.setStatus("ACTIVE");
+                rentalSessionRepository.save(session);
+            });
+        }
+
+        logCustomerAction(cardUid, "RENT", "Nhận xe điện " + vehicle.getVehicleId());
+        return buildState(side);
+    }
+
+    @Transactional
+    public Map<String, Object> returnVehicle(String side, ReturnRequest req) {
+        if (req == null || !Boolean.TRUE.equals(req.dockLocked())) {
+            throw new IllegalStateException("Vui lòng khóa xe chắc chắn vào trạm sạc trước khi trả xe.");
+        }
+
+        Map<String, Object> rental = cardGateway.getRentalState(side);
+        if (!Boolean.TRUE.equals(rental.get("renting"))) {
+            throw new IllegalStateException("Thẻ hiện không có giao dịch thuê xe nào đang hoạt động.");
+        }
+
+        String expectedBat = String.valueOf(rental.getOrDefault("batterySerial", ""));
+        String actualBat = req.dockBatterySerial() != null ? req.dockBatterySerial().trim() : "";
+        if (!expectedBat.equals(actualBat)) {
+            throw new IllegalArgumentException("Mã pin trên xe không khớp với pin lúc nhận xe. Vui lòng kiểm tra lại.");
+        }
+
+        String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
+        long checkoutTs = ((Number) rental.getOrDefault("checkoutTs", 0L)).longValue();
+        long returnTs = Math.max(Instant.now().getEpochSecond(), checkoutTs);
+
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+
+        Map<String, Object> receipt = cardGateway.returnVehicle(side, returnTs);
+        receipt.put("vehicleId", vehicleId);
+        receipt.put("batterySerial", expectedBat);
+        receipt.put("checkoutTs", checkoutTs);
+
+        vehicleRepository.findById(vehicleId).ifPresent(vehicle -> {
+            vehicle.setStatus("AVAILABLE");
+            vehicle.setCurrentCardUid(null);
+            vehicle.setRentedAt(null);
+            vehicleRepository.save(vehicle);
+        });
+
+        Station endStation = getDefaultStation();
+        rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")
+                .ifPresent(session -> {
+                    session.setEndStationId(endStation.getId());
+                    session.setReturnAt(Instant.ofEpochSecond(returnTs));
+                    session.setDurationSec(((Number) receipt.get("durationSec")).intValue());
+                    session.setBilledMinutes(((Number) receipt.get("billedMinutes")).intValue());
+                    session.setTierAtReturn(((Number) receipt.get("tier")).shortValue());
+                    session.setDiscountPercent(((Number) receipt.get("discountPercent")).shortValue());
+                    session.setGrossFee(((Number) receipt.get("grossFee")).intValue());
+                    session.setDiscountAmount(((Number) receipt.get("discountAmount")).intValue());
+                    session.setFinalFee(((Number) receipt.get("finalFee")).intValue());
+                    session.setStatus("COMPLETED");
+                    rentalSessionRepository.save(session);
+                });
+
+        logCustomerAction(cardUid, "RETURN",
+                "Trả xe điện " + vehicleId + " - Cước cuối: " + receipt.get("finalFee") + " VND");
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("receipt", receipt);
+        result.put("state", buildState(side));
+        return result;
+    }
+
+    private List<Map<String, Object>> buildFleetList() {
+        Optional<Station> stationOpt = stationRepository.findByCode(defaultStationCode);
+        List<Vehicle> vehicles = stationOpt
+                .map(s -> vehicleRepository.findByStationIdOrderByVehicleIdAsc(s.getId()))
+                .orElseGet(vehicleRepository::findAllByOrderByVehicleIdAsc);
+
+        List<Map<String, Object>> out = new ArrayList<>(vehicles.size());
+        for (Vehicle v : vehicles) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("vehicleId", v.getVehicleId());
+            m.put("model", v.getModel());
+            m.put("batterySerial", v.getBatterySerial());
+            m.put("batterySoc", v.getBatterySoc());
+            m.put("status", v.getStatus());
+            m.put("rentedByUid", v.getCurrentCardUid());
+
+            String rentedByName = null;
+            if (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank()) {
+                rentedByName = cardRepository.findByCardUid(v.getCurrentCardUid())
+                        .map(c -> c.getCustomer().getFullName())
+                        .orElse(null);
+            }
+            m.put("rentedByName", rentedByName);
+            m.put("rentedAt", v.getRentedAt() != null ? v.getRentedAt().toString() : null);
+            out.add(m);
+        }
+        return out;
+    }
+
+    private String syncCardPinState(String side) {
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        if (!cardUid.isEmpty()) {
+            boolean hasPin = Boolean.TRUE.equals(status.get("hasPin"));
+            boolean pinLocked = Boolean.TRUE.equals(status.get("pinLocked"));
+            short pinTries = ((Number) status.getOrDefault("pinTries", 0)).shortValue();
+
+            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+                card.setHasPin(hasPin);
+                card.setPinLocked(pinLocked);
+                card.setPinTries(pinTries);
+                card.setStatus(pinLocked ? "LOCKED" : "ACTIVE");
+                cardRepository.save(card);
+            });
+        }
+        return cardUid;
+    }
+
+    private Station getDefaultStation() {
+        return stationRepository.findByCode(defaultStationCode)
+                .orElseThrow(() -> new IllegalStateException("Không tìm thấy cấu hình trạm mặc định."));
+    }
+
+    private void logCustomerAction(String cardUid, String action, String details) {
+        CardAuditLog log = new CardAuditLog();
+        log.setCardUid(cardUid != null && !cardUid.isEmpty() ? cardUid : null);
+        log.setActorRole("CUSTOMER");
+        log.setAction(action);
+        log.setDetails(details);
+        auditLogRepository.save(log);
+    }
+}
