@@ -20,7 +20,8 @@
     <properties>
         <java.version>17</java.version>
         <jjwt.version>0.12.6</jjwt.version>
-        <jcardsim.jar>D:/JavaCard/lib/jcardsim-3.0.4.jar</jcardsim.jar>
+        <jcardsim.jar>${project.basedir}/libs/jcardsim-3.0.4.jar</jcardsim.jar>
+        <applet.jar>${project.basedir}/libs/emobility-applet.jar</applet.jar>
         <!-- Pin compiler/surefire plugins for compatibility with Maven 3.6.0 on Windows host -->
         <maven-compiler-plugin.version>3.11.0</maven-compiler-plugin.version>
         <maven-surefire-plugin.version>3.1.2</maven-surefire-plugin.version>
@@ -78,13 +79,20 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- jCardSim (local JavaCard simulator jar) -->
+        <!-- jCardSim & EMobilityApplet (self-contained local jars for Linux/Docker & Windows) -->
         <dependency>
             <groupId>com.licel</groupId>
             <artifactId>jcardsim</artifactId>
             <version>3.0.4</version>
             <scope>system</scope>
             <systemPath>${jcardsim.jar}</systemPath>
+        </dependency>
+        <dependency>
+            <groupId>com.emobility</groupId>
+            <artifactId>emobility-applet</artifactId>
+            <version>1.0.0</version>
+            <scope>system</scope>
+            <systemPath>${applet.jar}</systemPath>
         </dependency>
 
         <!-- Test -->
@@ -121,9 +129,6 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <includeSystemScope>true</includeSystemScope>
-                    <folders>
-                        <folder>${project.basedir}/../build/applet-classes</folder>
-                    </folders>
                 </configuration>
             </plugin>
         </plugins>
