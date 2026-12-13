@@ -11,9 +11,8 @@ Hệ thống thuê xe điện Xanh-SM ứng dụng thẻ thông minh **JavaCard 
   - Lưu trữ dữ liệu trạm, đội xe, khách hàng, thẻ, lịch sử chuyến đi và nhật ký thao tác trên **PostgreSQL** (tự động migrate với Flyway).
 - **Frontend Next.js (`frontend/`, cổng `3000`)**:
   - **Trạm Khách Hàng (`/`)**: Kích hoạt mã PIN lần đầu, đăng nhập PIN, xem/cập nhật hồ sơ và ảnh đại diện, đổi PIN, thuê và trả xe điện nhận biên lai tức thì.
-  - **Cổng Vận Hành & Quản Trị (`/admin/login` & `/admin`)**:
-    - **Nhân viên (`STAFF`)**: Cấp phát thẻ mới (kèm ảnh đại diện), tra cứu PUK, mở khóa PIN, đổi gói thành viên, theo dõi đội xe tại trạm.
-    - **Quản trị viên (`ADMIN`)**: Toàn bộ chức năng nhân viên + quản lý đội xe (thêm/sửa/thu hồi xe), quản lý tài khoản nhân viên, báo cáo chuyến đi/doanh thu và nhật ký hệ thống.
+  - **Quầy Nhân Viên (`/staff/login` & `/staff`)**: Cấp phát thẻ mới (kèm ảnh đại diện), tra cứu PUK, mở khóa PIN, đổi gói thành viên, theo dõi đội xe tại trạm.
+  - **Cổng Quản Trị Viên (`/admin/login` & `/admin`)**: Quản lý đội xe (thêm/sửa/bảo trì/thu hồi xe), quản lý tài khoản nhân viên, báo cáo chuyến đi/doanh thu và nhật ký hệ thống (có lối tắt chuyển sang Quầy Nhân Viên khi cần).
 
 ## Yêu cầu môi trường
 
@@ -28,11 +27,11 @@ Chọn một trong hai cách:
 
 **Cách 1 — Docker Compose:**
 ```powershell
-docker compose up -d
+docker compose -f backend/docker-compose.yml up -d
 ```
 
 **Cách 2 — PostgreSQL cài đặt cục bộ:**
-Tạo database `xanhsm_emobility` với tài khoản mặc định trong `backend/src/main/resources/application.yml` (`postgres` / `postgres`, cổng `5432`) hoặc cấu hình qua biến môi trường `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`.
+Tạo database `xanh_sm` với tài khoản mặc định trong `backend/src/main/resources/application.yml` (`postgres` / `postgres`, cổng `5432`) hoặc cấu hình qua biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`.
 
 ## Tài khoản mặc định (Flyway seed)
 
@@ -51,7 +50,8 @@ Mở PowerShell tại thư mục gốc dự án và chạy:
 
 Sau khi khởi động, truy cập:
 - **Trạm Khách Hàng:** `http://localhost:3000/`
-- **Cổng Vận Hành & Quản Trị:** `http://localhost:3000/admin`
+- **Quầy Nhân Viên:** `http://localhost:3000/staff` (`nhanvien` / `Staff@123`)
+- **Cổng Quản Trị Viên:** `http://localhost:3000/admin` (`admin` / `Admin@123`)
 - **Backend API:** `http://localhost:8090`
 
 ## Kiểm thử & Build

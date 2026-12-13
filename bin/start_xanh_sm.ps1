@@ -66,7 +66,8 @@ Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "  Xanh-SM E-Mobility System dang khoi dong!" -ForegroundColor Green
 Write-Host "  - Tram Khach Hang       : http://localhost:3000/" -ForegroundColor White
-Write-Host "  - Cong Van Hanh / Admin : http://localhost:3000/admin" -ForegroundColor White
+Write-Host "  - Quay Nhan Vien        : http://localhost:3000/staff" -ForegroundColor White
+Write-Host "  - Cong Quan Tri Vien    : http://localhost:3000/admin" -ForegroundColor White
 Write-Host "  - Backend API           : http://localhost:8090" -ForegroundColor Gray
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "Tai khoan mac dinh:" -ForegroundColor Yellow
