@@ -18,6 +18,7 @@ import java.util.List;
 public class JwtCookieFilter extends OncePerRequestFilter {
 
     public static final String COOKIE_NAME = "xanhsm_token";
+    public static final String CUSTOMER_COOKIE_NAME = "xanhsm_customer_token";
 
     private final JwtService jwtService;
 
@@ -31,28 +32,46 @@ public class JwtCookieFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String token = extractCookieToken(request);
-        if (token != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-            jwtService.parseToken(token).ifPresent(principal -> {
-                SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_" + principal.role());
-                UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
-                        principal,
-                        null,
-                        List.of(authority)
-                );
-                SecurityContextHolder.getContext().setAuthentication(auth);
-            });
+        if (SecurityContextHolder.getContext().getAuthentication() == null) {
+            String path = request.getRequestURI();
+            if (path != null && (path.startsWith("/api/customer/") || path.equals("/api/customer")
+                    || path.startsWith("/api/customer-auth/"))) {
+                String token = extractCookieToken(request, CUSTOMER_COOKIE_NAME);
+                if (token != null) {
+                    jwtService.parseCustomerToken(token).ifPresent(principal -> {
+                        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                                principal,
+                                null,
+                                List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
+                        );
+                        SecurityContextHolder.getContext().setAuthentication(auth);
+                    });
+                }
+            } else {
+                String token = extractCookieToken(request, COOKIE_NAME);
+                if (token != null) {
+                    jwtService.parseToken(token).ifPresent(principal -> {
+                        SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_" + principal.role());
+                        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                                principal,
+                                null,
+                                List.of(authority)
+                        );
+                        SecurityContextHolder.getContext().setAuthentication(auth);
+                    });
+                }
+            }
         }
         filterChain.doFilter(request, response);
     }
 
-    private String extractCookieToken(HttpServletRequest request) {
+    private String extractCookieToken(HttpServletRequest request, String cookieName) {
         Cookie[] cookies = request.getCookies();
         if (cookies == null) {
             return null;
         }
         for (Cookie cookie : cookies) {
-            if (COOKIE_NAME.equals(cookie.getName())) {
+            if (cookieName.equals(cookie.getName())) {
                 String value = cookie.getValue();
                 return (value != null && !value.isBlank()) ? value : null;
             }

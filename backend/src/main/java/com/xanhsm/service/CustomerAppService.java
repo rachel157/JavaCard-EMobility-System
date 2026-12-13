@@ -1,0 +1,423 @@
+package com.xanhsm.service;
+
+import com.xanhsm.common.FieldValidationException;
+import com.xanhsm.common.ValidationRules;
+import com.xanhsm.dto.CustomerActivateRequest;
+import com.xanhsm.dto.CustomerChangePasswordRequest;
+import com.xanhsm.dto.CustomerLoginRequest;
+import com.xanhsm.dto.CustomerProfileUpdateRequest;
+import com.xanhsm.dto.CustomerRegisterRequest;
+import com.xanhsm.entity.Card;
+import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.RentalSession;
+import com.xanhsm.entity.Station;
+import com.xanhsm.entity.Vehicle;
+import com.xanhsm.repository.CardRepository;
+import com.xanhsm.repository.CustomerRepository;
+import com.xanhsm.repository.RentalSessionRepository;
+import com.xanhsm.repository.StationRepository;
+import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.security.CustomerPrincipal;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
+
+@Service
+public class CustomerAppService {
+
+    private final CustomerRepository customerRepository;
+    private final CardRepository cardRepository;
+    private final StationRepository stationRepository;
+    private final VehicleRepository vehicleRepository;
+    private final RentalSessionRepository rentalSessionRepository;
+    private final PasswordEncoder passwordEncoder;
+
+    public CustomerAppService(
+            CustomerRepository customerRepository,
+            CardRepository cardRepository,
+            StationRepository stationRepository,
+            VehicleRepository vehicleRepository,
+            RentalSessionRepository rentalSessionRepository,
+            PasswordEncoder passwordEncoder
+    ) {
+        this.customerRepository = customerRepository;
+        this.cardRepository = cardRepository;
+        this.stationRepository = stationRepository;
+        this.vehicleRepository = vehicleRepository;
+        this.rentalSessionRepository = rentalSessionRepository;
+        this.passwordEncoder = passwordEncoder;
+    }
+
+    @Transactional
+    public CustomerPrincipal activateFromCard(CustomerActivateRequest req) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validateCustomerCode("customerCode", req.customerCode(), errors);
+        ValidationRules.validateIdNumber("idNumber", req.idNumber(), errors);
+        ValidationRules.validatePhone("phone", req.phone(), errors);
+        ValidationRules.validateOptionalEmail("email", req.email(), errors);
+        ValidationRules.validatePassword("password", req.password(), errors);
+        ValidationRules.throwIfErrors(errors);
+
+        String code = req.customerCode().trim();
+        String idNumber = req.idNumber().trim();
+        String phone = req.phone().trim();
+        String email = normalizeOptional(req.email());
+
+        Customer customer = customerRepository.findByCustomerCode(code)
+                .filter(c -> idNumber.equals(c.getIdNumber()))
+                .orElseThrow(() -> new FieldValidationException(
+                        "customerCode",
+                        "Không tìm thấy hồ sơ thẻ khớp với Mã khách hàng và số CCCD/GPLX này."
+                ));
+
+        if (customer.getPasswordHash() != null && !customer.getPasswordHash().isBlank()) {
+            throw new IllegalStateException("Tài khoản ứng dụng của thẻ này đã được kích hoạt. Vui lòng đăng nhập.");
+        }
+
+        ensurePhoneAndEmailAvailable(customer.getId(), phone, email);
+
+        customer.setPhone(phone);
+        customer.setEmail(email);
+        customer.setPasswordHash(passwordEncoder.encode(req.password()));
+        customer.setUpdatedAt(Instant.now());
+        customerRepository.save(customer);
+
+        return toPrincipal(customer);
+    }
+
+    @Transactional
+    public CustomerPrincipal registerNew(CustomerRegisterRequest req) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validateFullName("fullName", req.fullName(), errors);
+        ValidationRules.validateDob("dob", req.dob(), errors);
+        ValidationRules.validateIdNumber("idNumber", req.idNumber(), errors);
+        ValidationRules.validatePhone("phone", req.phone(), errors);
+        ValidationRules.validateOptionalEmail("email", req.email(), errors);
+        ValidationRules.validatePassword("password", req.password(), errors);
+        ValidationRules.throwIfErrors(errors);
+
+        String idNumber = req.idNumber().trim();
+        String phone = req.phone().trim();
+        String email = normalizeOptional(req.email());
+
+        if (customerRepository.findByIdNumber(idNumber).isPresent()) {
+            throw new FieldValidationException(
+                    "idNumber",
+                    "Số CCCD / GPLX này đã có hồ sơ. Nếu bạn đã được cấp thẻ tại quầy, hãy chọn mục Kích hoạt từ thẻ."
+            );
+        }
+        ensurePhoneAndEmailAvailable(null, phone, email);
+
+        Customer customer = new Customer();
+        customer.setCustomerCode(generateUniqueCustomerCode());
+        customer.setFullName(req.fullName().trim());
+        customer.setDob(req.dob().trim());
+        customer.setIdNumber(idNumber);
+        customer.setPhone(phone);
+        customer.setEmail(email);
+        customer.setPasswordHash(passwordEncoder.encode(req.password()));
+        Instant now = Instant.now();
+        customer.setCreatedAt(now);
+        customer.setUpdatedAt(now);
+        Customer saved = customerRepository.save(customer);
+
+        return toPrincipal(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public CustomerPrincipal login(CustomerLoginRequest req) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        String identifier = req.identifier() == null ? "" : req.identifier().trim();
+        if (identifier.isEmpty()) {
+            errors.put("identifier", "Vui lòng nhập số điện thoại hoặc email.");
+        }
+        ValidationRules.validatePassword("password", req.password(), errors);
+        ValidationRules.throwIfErrors(errors);
+
+        Optional<Customer> found = identifier.contains("@")
+                ? customerRepository.findByEmailIgnoreCase(identifier)
+                : customerRepository.findByPhone(identifier);
+
+        Customer customer = found.orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Thông tin đăng nhập hoặc mật khẩu không chính xác."));
+
+        if (customer.getPasswordHash() == null
+                || !passwordEncoder.matches(req.password(), customer.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Thông tin đăng nhập hoặc mật khẩu không chính xác.");
+        }
+
+        return toPrincipal(customer);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getCustomerOverview(Long customerId) {
+        Customer customer = customerRepository.findById(customerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không tìm thấy tài khoản."));
+
+        List<Card> cards = cardRepository.findByCustomerIdOrderByIssuedAtDesc(customerId);
+        List<RentalSession> sessions = rentalSessionRepository.findByCustomerIdOrderByCheckoutAtDesc(customerId);
+
+        int completedTrips = 0;
+        long totalSpent = 0;
+        long totalSaved = 0;
+        Map<String, Object> activeRental = null;
+
+        Map<Long, String> stationNames = loadStationNames();
+        Map<String, String> vehicleModels = loadVehicleModels();
+
+        for (RentalSession s : sessions) {
+            if ("ACTIVE".equalsIgnoreCase(s.getStatus()) && activeRental == null) {
+                activeRental = mapTrip(s, stationNames, vehicleModels);
+            } else if ("COMPLETED".equalsIgnoreCase(s.getStatus())) {
+                completedTrips++;
+                if (s.getFinalFee() != null) totalSpent += s.getFinalFee();
+                if (s.getDiscountAmount() != null) totalSaved += s.getDiscountAmount();
+            }
+        }
+
+        List<Map<String, Object>> cardDtos = new ArrayList<>();
+        for (Card c : cards) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("cardUid", c.getCardUid());
+            m.put("tier", c.getTier());
+            m.put("tierName", CardGatewayService.tierName(c.getTier()));
+            m.put("discountPercent", CardGatewayService.tierDiscount(c.getTier()));
+            m.put("hasPin", c.isHasPin());
+            m.put("pinLocked", c.isPinLocked());
+            m.put("pinTries", c.getPinTries());
+            m.put("status", c.getStatus());
+            m.put("issuedAt", c.getIssuedAt() != null ? c.getIssuedAt().toString() : null);
+            cardDtos.add(m);
+        }
+
+        Map<String, Object> profile = new LinkedHashMap<>();
+        profile.put("id", customer.getId());
+        profile.put("customerCode", customer.getCustomerCode());
+        profile.put("fullName", customer.getFullName());
+        profile.put("dob", customer.getDob());
+        profile.put("idNumber", customer.getIdNumber());
+        profile.put("phone", customer.getPhone());
+        profile.put("email", customer.getEmail());
+        profile.put("hasAvatar", customer.getAvatarBytes() != null && customer.getAvatarBytes().length > 0);
+
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("totalTrips", sessions.size());
+        stats.put("completedTrips", completedTrips);
+        stats.put("totalSpent", totalSpent);
+        stats.put("totalSaved", totalSaved);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("profile", profile);
+        out.put("cards", cardDtos);
+        out.put("activeRental", activeRental);
+        out.put("stats", stats);
+        return out;
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] getCustomerAvatar(Long customerId) {
+        return customerRepository.findById(customerId)
+                .map(Customer::getAvatarBytes)
+                .filter(b -> b != null && b.length > 0)
+                .orElse(null);
+    }
+
+    @Transactional
+    public Map<String, Object> updateProfile(Long customerId, CustomerProfileUpdateRequest req) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validateFullName("fullName", req.fullName(), errors);
+        ValidationRules.validateDob("dob", req.dob(), errors);
+        ValidationRules.validatePhone("phone", req.phone(), errors);
+        ValidationRules.validateOptionalEmail("email", req.email(), errors);
+        ValidationRules.throwIfErrors(errors);
+
+        Customer customer = customerRepository.findById(customerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không tìm thấy tài khoản."));
+
+        String phone = req.phone().trim();
+        String email = normalizeOptional(req.email());
+        ensurePhoneAndEmailAvailable(customerId, phone, email);
+
+        customer.setFullName(req.fullName().trim());
+        customer.setDob(req.dob().trim());
+        customer.setPhone(phone);
+        customer.setEmail(email);
+        customer.setUpdatedAt(Instant.now());
+        customerRepository.save(customer);
+
+        return getCustomerOverview(customerId);
+    }
+
+    @Transactional
+    public void changePassword(Long customerId, CustomerChangePasswordRequest req) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validatePassword("oldPassword", req.oldPassword(), errors);
+        ValidationRules.validatePassword("newPassword", req.newPassword(), errors);
+        ValidationRules.throwIfErrors(errors);
+
+        if (req.oldPassword().equals(req.newPassword())) {
+            throw new FieldValidationException("newPassword", "Mật khẩu mới không được trùng với mật khẩu hiện tại.");
+        }
+
+        Customer customer = customerRepository.findById(customerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không tìm thấy tài khoản."));
+
+        if (customer.getPasswordHash() == null
+                || !passwordEncoder.matches(req.oldPassword(), customer.getPasswordHash())) {
+            throw new FieldValidationException("oldPassword", "Mật khẩu hiện tại không chính xác.");
+        }
+
+        customer.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        customer.setUpdatedAt(Instant.now());
+        customerRepository.save(customer);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listStationsWithVehicles() {
+        List<Station> stations = stationRepository.findAll();
+        List<Vehicle> allVehicles = vehicleRepository.findAllByOrderByVehicleIdAsc();
+
+        Map<Long, List<Vehicle>> byStation = new LinkedHashMap<>();
+        for (Vehicle v : allVehicles) {
+            if (v.getStation() != null) {
+                byStation.computeIfAbsent(v.getStation().getId(), k -> new ArrayList<>()).add(v);
+            }
+        }
+
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Station st : stations) {
+            if (!"ACTIVE".equalsIgnoreCase(st.getStatus())) {
+                continue;
+            }
+            List<Vehicle> stationVehicles = byStation.getOrDefault(st.getId(), List.of());
+            int availableCount = 0;
+            List<Map<String, Object>> vDtos = new ArrayList<>();
+            for (Vehicle v : stationVehicles) {
+                if ("AVAILABLE".equalsIgnoreCase(v.getStatus())) {
+                    availableCount++;
+                }
+                Map<String, Object> vm = new LinkedHashMap<>();
+                vm.put("vehicleId", v.getVehicleId());
+                vm.put("model", v.getModel());
+                vm.put("batterySerial", v.getBatterySerial());
+                vm.put("batterySoc", v.getBatterySoc());
+                vm.put("status", v.getStatus());
+                vDtos.add(vm);
+            }
+
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("id", st.getId());
+            sm.put("code", st.getCode());
+            sm.put("name", st.getName());
+            sm.put("address", st.getAddress());
+            sm.put("latitude", st.getLatitude());
+            sm.put("longitude", st.getLongitude());
+            sm.put("availableCount", availableCount);
+            sm.put("totalCount", stationVehicles.size());
+            sm.put("vehicles", vDtos);
+            out.add(sm);
+        }
+        return out;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listCustomerTrips(Long customerId) {
+        List<RentalSession> sessions = rentalSessionRepository.findByCustomerIdOrderByCheckoutAtDesc(customerId);
+        Map<Long, String> stationNames = loadStationNames();
+        Map<String, String> vehicleModels = loadVehicleModels();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (RentalSession s : sessions) {
+            out.add(mapTrip(s, stationNames, vehicleModels));
+        }
+        return out;
+    }
+
+    private Map<Long, String> loadStationNames() {
+        Map<Long, String> map = new LinkedHashMap<>();
+        for (Station st : stationRepository.findAll()) {
+            map.put(st.getId(), st.getName());
+        }
+        return map;
+    }
+
+    private Map<String, String> loadVehicleModels() {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (Vehicle v : vehicleRepository.findAll()) {
+            map.put(v.getVehicleId(), v.getModel());
+        }
+        return map;
+    }
+
+    private Map<String, Object> mapTrip(
+            RentalSession s,
+            Map<Long, String> stationNames,
+            Map<String, String> vehicleModels
+    ) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", s.getId());
+        m.put("cardUid", s.getCardUid() != null ? s.getCardUid() : "");
+        m.put("vehicleId", s.getVehicleId() != null ? s.getVehicleId() : "");
+        m.put("vehicleModel", s.getVehicleId() != null ? vehicleModels.getOrDefault(s.getVehicleId(), "") : "");
+        m.put("batterySerial", s.getBatterySerial());
+        m.put("startStationName", s.getStartStationId() != null ? stationNames.getOrDefault(s.getStartStationId(), "") : "");
+        m.put("endStationName", s.getEndStationId() != null ? stationNames.get(s.getEndStationId()) : null);
+        m.put("checkoutAt", s.getCheckoutAt() != null ? s.getCheckoutAt().toString() : null);
+        m.put("returnAt", s.getReturnAt() != null ? s.getReturnAt().toString() : null);
+        m.put("durationSec", s.getDurationSec());
+        m.put("billedMinutes", s.getBilledMinutes());
+        m.put("discountPercent", s.getDiscountPercent());
+        m.put("grossFee", s.getGrossFee());
+        m.put("discountAmount", s.getDiscountAmount());
+        m.put("finalFee", s.getFinalFee());
+        m.put("status", s.getStatus());
+        return m;
+    }
+
+    private void ensurePhoneAndEmailAvailable(Long selfCustomerId, String phone, String email) {
+        Map<String, String> conflicts = new LinkedHashMap<>();
+        customerRepository.findByPhone(phone).ifPresent(existing -> {
+            if (selfCustomerId == null || !existing.getId().equals(selfCustomerId)) {
+                conflicts.put("phone", "Số điện thoại này đã được sử dụng cho tài khoản khác.");
+            }
+        });
+        if (email != null) {
+            customerRepository.findByEmailIgnoreCase(email).ifPresent(existing -> {
+                if (selfCustomerId == null || !existing.getId().equals(selfCustomerId)) {
+                    conflicts.put("email", "Địa chỉ email này đã được sử dụng cho tài khoản khác.");
+                }
+            });
+        }
+        ValidationRules.throwIfErrors(conflicts);
+    }
+
+    private String generateUniqueCustomerCode() {
+        for (int i = 0; i < 10; i++) {
+            int n = ThreadLocalRandom.current().nextInt(1000, 9999);
+            String candidate = "KH-APP-" + n;
+            if (customerRepository.findByCustomerCode(candidate).isEmpty()) {
+                return candidate;
+            }
+        }
+        return "KH-" + (System.currentTimeMillis() % 1000000);
+    }
+
+    private static String normalizeOptional(String s) {
+        if (s == null) return null;
+        String trimmed = s.trim();
+        return trimmed.isEmpty() ? null : trimmed.toLowerCase();
+    }
+
+    private static CustomerPrincipal toPrincipal(Customer c) {
+        return new CustomerPrincipal(c.getId(), c.getCustomerCode(), c.getFullName(), c.getPhone());
+    }
+}

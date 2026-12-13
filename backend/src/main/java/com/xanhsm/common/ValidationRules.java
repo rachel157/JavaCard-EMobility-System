@@ -17,6 +17,8 @@ public final class ValidationRules {
     private static final Pattern PIN_PATTERN = Pattern.compile("^\\d{4,8}$");
     private static final Pattern PUK_PATTERN = Pattern.compile("^\\d{8}$");
     private static final Pattern USERNAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_.]{4,30}$");
+    private static final Pattern PHONE_PATTERN = Pattern.compile("^0\\d{9,10}$");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
 
     private static final DateTimeFormatter DOB_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/uuuu")
             .withResolverStyle(ResolverStyle.STRICT);
@@ -44,6 +46,10 @@ public final class ValidationRules {
             "Tên đăng nhập từ 4–30 ký tự, không dấu, không khoảng trắng.";
     private static final String ERR_PASSWORD =
             "Mật khẩu phải có ít nhất 6 ký tự.";
+    private static final String ERR_PHONE =
+            "Số điện thoại không hợp lệ (gồm 10–11 chữ số, bắt đầu bằng 0).";
+    private static final String ERR_EMAIL =
+            "Địa chỉ email không hợp lệ.";
 
     private ValidationRules() {
     }
@@ -232,6 +238,38 @@ public final class ValidationRules {
 
     public static void validatePassword(String field, String v, Map<String, String> errors) {
         String err = checkPassword(v);
+        if (err != null) {
+            errors.put(field, err);
+        }
+    }
+
+    public static String checkPhone(String v) {
+        if (v == null || !PHONE_PATTERN.matcher(v.trim()).matches()) {
+            return ERR_PHONE;
+        }
+        return null;
+    }
+
+    public static void validatePhone(String field, String v, Map<String, String> errors) {
+        String err = checkPhone(v);
+        if (err != null) {
+            errors.put(field, err);
+        }
+    }
+
+    public static String checkOptionalEmail(String v) {
+        if (v == null || v.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = v.trim();
+        if (trimmed.length() > 120 || !EMAIL_PATTERN.matcher(trimmed).matches()) {
+            return ERR_EMAIL;
+        }
+        return null;
+    }
+
+    public static void validateOptionalEmail(String field, String v, Map<String, String> errors) {
+        String err = checkOptionalEmail(v);
         if (err != null) {
             errors.put(field, err);
         }

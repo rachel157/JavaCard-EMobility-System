@@ -12,5 +12,7 @@ public interface CardRepository extends JpaRepository<Card, String> {
 
     List<Card> findAllByOrderByIssuedAtDesc();
 
+    List<Card> findByCustomerIdOrderByIssuedAtDesc(Long customerId);
+
     long countByStatus(String status);
 }

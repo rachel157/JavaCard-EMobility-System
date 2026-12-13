@@ -77,4 +77,54 @@ public class JwtService {
             return Optional.empty();
         }
     }
+
+    public String generateCustomerToken(CustomerPrincipal principal) {
+        Instant now = Instant.now();
+        JwtBuilder builder = Jwts.builder()
+                .subject(principal.customerCode())
+                .claim("id", principal.id())
+                .claim("customerCode", principal.customerCode())
+                .claim("fullName", principal.fullName())
+                .claim("role", "CUSTOMER")
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plus(EXPIRATION)))
+                .signWith(signingKey, Jwts.SIG.HS256);
+
+        if (principal.phone() != null) {
+            builder.claim("phone", principal.phone());
+        }
+        return builder.compact();
+    }
+
+    public Optional<CustomerPrincipal> parseCustomerToken(String token) {
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Claims claims = Jwts.parser()
+                    .verifyWith(signingKey)
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+
+            Number idNum = claims.get("id", Number.class);
+            String customerCode = claims.get("customerCode", String.class);
+            String fullName = claims.get("fullName", String.class);
+            String role = claims.get("role", String.class);
+            String phone = claims.get("phone", String.class);
+
+            if (idNum == null || customerCode == null || !"CUSTOMER".equals(role)) {
+                return Optional.empty();
+            }
+
+            return Optional.of(new CustomerPrincipal(
+                    idNum.longValue(),
+                    customerCode,
+                    fullName,
+                    phone
+            ));
+        } catch (JwtException | IllegalArgumentException ex) {
+            return Optional.empty();
+        }
+    }
 }

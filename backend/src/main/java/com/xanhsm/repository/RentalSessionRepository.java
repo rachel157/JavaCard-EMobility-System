@@ -11,4 +11,6 @@ public interface RentalSessionRepository extends JpaRepository<RentalSession, Lo
     Optional<RentalSession> findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(String vehicleId, String status);
 
     List<RentalSession> findAllByOrderByCheckoutAtDesc();
+
+    List<RentalSession> findByCustomerIdOrderByCheckoutAtDesc(Long customerId);
 }
