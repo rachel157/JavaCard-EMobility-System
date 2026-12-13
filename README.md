@@ -11,6 +11,7 @@ Hệ thống thuê xe điện Xanh-SM ứng dụng thẻ thông minh **JavaCard 
   - Lưu trữ dữ liệu trạm, đội xe, khách hàng, thẻ, lịch sử chuyến đi và nhật ký thao tác trên **PostgreSQL** (tự động migrate với Flyway).
 - **Frontend Next.js (`frontend/`, cổng `3000`)**:
   - **Trạm Khách Hàng (`/`)**: Kích hoạt mã PIN lần đầu, đăng nhập PIN, xem/cập nhật hồ sơ và ảnh đại diện, đổi PIN, thuê và trả xe điện nhận biên lai tức thì.
+  - **App Khách Hàng (`/app/login` & `/app`)**: Ứng dụng di động dành cho khách hàng (đăng nhập, kích hoạt từ thẻ đã cấp, đăng ký mới, xem thẻ thành viên điện tử, tra cứu trạm xe điện, lịch sử chuyến đi và cập nhật tài khoản).
   - **Quầy Nhân Viên (`/staff/login` & `/staff`)**: Cấp phát thẻ mới (kèm ảnh đại diện), tra cứu PUK, mở khóa PIN, đổi gói thành viên, theo dõi đội xe tại trạm.
   - **Cổng Quản Trị Viên (`/admin/login` & `/admin`)**: Quản lý đội xe (thêm/sửa/bảo trì/thu hồi xe), quản lý tài khoản nhân viên, báo cáo chuyến đi/doanh thu và nhật ký hệ thống (có lối tắt chuyển sang Quầy Nhân Viên khi cần).
 
@@ -50,6 +51,7 @@ Mở PowerShell tại thư mục gốc dự án và chạy:
 
 Sau khi khởi động, truy cập:
 - **Trạm Khách Hàng:** `http://localhost:3000/`
+- **App Khách Hàng:** `http://localhost:3000/app`
 - **Quầy Nhân Viên:** `http://localhost:3000/staff` (`nhanvien` / `Staff@123`)
 - **Cổng Quản Trị Viên:** `http://localhost:3000/admin` (`admin` / `Admin@123`)
 - **Backend API:** `http://localhost:8090`

@@ -208,3 +208,79 @@ export interface AuditLogItem {
   details: string;
   createdAt: string | null;
 }
+
+export interface CustomerAppProfile {
+  id: number;
+  customerCode: string;
+  fullName: string;
+  dob: string;
+  idNumber: string;
+  phone: string | null;
+  email: string | null;
+  hasAvatar: boolean;
+}
+
+export interface CustomerAppCard {
+  cardUid: string;
+  tier: number;
+  tierName: string;
+  discountPercent: number;
+  hasPin: boolean;
+  pinLocked: boolean;
+  pinTries: number;
+  status: string;
+  issuedAt: string | null;
+}
+
+export interface CustomerAppTrip {
+  id: number;
+  cardUid: string;
+  vehicleId: string;
+  vehicleModel: string;
+  batterySerial: string | null;
+  startStationName: string;
+  endStationName: string | null;
+  checkoutAt: string | null;
+  returnAt: string | null;
+  durationSec: number | null;
+  billedMinutes: number | null;
+  discountPercent: number | null;
+  grossFee: number | null;
+  discountAmount: number | null;
+  finalFee: number | null;
+  status: "ACTIVE" | "COMPLETED" | string;
+}
+
+export interface CustomerAppStats {
+  totalTrips: number;
+  completedTrips: number;
+  totalSpent: number;
+  totalSaved: number;
+}
+
+export interface CustomerAppOverview {
+  profile: CustomerAppProfile;
+  cards: CustomerAppCard[];
+  activeRental: CustomerAppTrip | null;
+  stats: CustomerAppStats;
+}
+
+export interface CustomerStationVehicle {
+  vehicleId: string;
+  model: string;
+  batterySerial: string;
+  batterySoc: number;
+  status: "AVAILABLE" | "RENTED" | "MAINTENANCE" | string;
+}
+
+export interface CustomerStationWithVehicles {
+  id: number;
+  code: string;
+  name: string;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  availableCount: number;
+  totalCount: number;
+  vehicles: CustomerStationVehicle[];
+}

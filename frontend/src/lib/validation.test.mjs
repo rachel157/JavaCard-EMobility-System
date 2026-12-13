@@ -7,7 +7,9 @@ import {
   validateFullName,
   validateIdNumber,
   validateNewPinDifferent,
+  validateOptionalEmail,
   validatePassword,
+  validatePhone,
   validatePin,
   validatePinConfirm,
   validatePuk,
@@ -113,4 +115,31 @@ test("validateUsername and validatePassword", () => {
   assert.equal(validatePassword("Staff@2026"), null);
   assert.ok(validatePassword("12345"));
   assert.ok(validatePassword(""));
+});
+
+test("validatePhone accepts 10-11 digits starting with 0", () => {
+  assert.equal(validatePhone("0912345678"), null);
+  assert.equal(validatePhone("01234567890"), null);
+  assert.equal(validatePhone("  0987654321  "), null);
+
+  assert.equal(
+    validatePhone("9123456789"),
+    "Số điện thoại không hợp lệ (gồm 10–11 chữ số, bắt đầu bằng 0)."
+  );
+  assert.ok(validatePhone("091234567"));
+  assert.ok(validatePhone("012345678901"));
+  assert.ok(validatePhone("091234567a"));
+  assert.ok(validatePhone(""));
+});
+
+test("validateOptionalEmail allows empty values and validates non-empty emails", () => {
+  assert.equal(validateOptionalEmail(""), null);
+  assert.equal(validateOptionalEmail("   "), null);
+  assert.equal(validateOptionalEmail("khachhang@xanhsm.vn"), null);
+  assert.equal(validateOptionalEmail("user.name+01@example.co.uk"), null);
+
+  assert.equal(validateOptionalEmail("invalid-email"), "Địa chỉ email không hợp lệ.");
+  assert.ok(validateOptionalEmail("user@domain"));
+  assert.ok(validateOptionalEmail("@domain.com"));
+  assert.ok(validateOptionalEmail("user @domain.com"));
 });

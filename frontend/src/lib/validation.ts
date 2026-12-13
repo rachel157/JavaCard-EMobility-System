@@ -11,6 +11,8 @@ const ID_NUMBER_REGEX = /^(\d{9}|\d{12})$/;
 const PIN_REGEX = /^\d{4,8}$/;
 const PUK_REGEX = /^\d{8}$/;
 const USERNAME_REGEX = /^[a-zA-Z0-9_.]{4,30}$/;
+const PHONE_REGEX = /^0\d{9,10}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 const ALLOWED_AVATAR_TYPES = new Set([
   "image/jpeg",
@@ -149,6 +151,25 @@ export function validatePassword(v: string): string | null {
   const value = v ?? "";
   if (value.length < 6) {
     return "Mật khẩu phải có ít nhất 6 ký tự.";
+  }
+  return null;
+}
+
+export function validatePhone(v: string): string | null {
+  const trimmed = (v ?? "").trim();
+  if (!PHONE_REGEX.test(trimmed)) {
+    return "Số điện thoại không hợp lệ (gồm 10–11 chữ số, bắt đầu bằng 0).";
+  }
+  return null;
+}
+
+export function validateOptionalEmail(v: string): string | null {
+  const trimmed = (v ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.length > 120 || !EMAIL_REGEX.test(trimmed)) {
+    return "Địa chỉ email không hợp lệ.";
   }
   return null;
 }
