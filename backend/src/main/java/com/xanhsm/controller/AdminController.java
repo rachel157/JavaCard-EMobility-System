@@ -1,0 +1,90 @@
+package com.xanhsm.controller;
+
+import com.xanhsm.common.ApiResponse;
+import com.xanhsm.dto.CreateStaffRequest;
+import com.xanhsm.dto.UpdateStaffStatusRequest;
+import com.xanhsm.dto.UpsertVehicleRequest;
+import com.xanhsm.security.StaffPrincipal;
+import com.xanhsm.service.AdminService;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/admin")
+public class AdminController {
+
+    private final AdminService adminService;
+
+    public AdminController(AdminService adminService) {
+        this.adminService = adminService;
+    }
+
+    @GetMapping("/stations")
+    public ApiResponse<List<Map<String, Object>>> listStations() {
+        return ApiResponse.ok(adminService.listStations());
+    }
+
+    @GetMapping("/staff")
+    public ApiResponse<List<Map<String, Object>>> listStaff() {
+        return ApiResponse.ok(adminService.listStaff());
+    }
+
+    @PostMapping("/staff")
+    public ApiResponse<Map<String, Object>> createStaff(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) CreateStaffRequest request
+    ) {
+        return ApiResponse.ok(adminService.createStaff(principal, request));
+    }
+
+    @PatchMapping("/staff/{id}/status")
+    public ApiResponse<Map<String, Object>> updateStaffStatus(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable Long id,
+            @RequestBody(required = false) UpdateStaffStatusRequest request
+    ) {
+        return ApiResponse.ok(adminService.updateStaffStatus(principal, id, request));
+    }
+
+    @GetMapping("/vehicles")
+    public ApiResponse<List<Map<String, Object>>> listVehicles() {
+        return ApiResponse.ok(adminService.listVehicles());
+    }
+
+    @PostMapping("/vehicles")
+    public ApiResponse<Map<String, Object>> createVehicle(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) UpsertVehicleRequest request
+    ) {
+        return ApiResponse.ok(adminService.createVehicle(principal, request));
+    }
+
+    @PutMapping("/vehicles/{vehicleId}")
+    public ApiResponse<Map<String, Object>> updateVehicle(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String vehicleId,
+            @RequestBody(required = false) UpsertVehicleRequest request
+    ) {
+        return ApiResponse.ok(adminService.updateVehicle(principal, vehicleId, request));
+    }
+
+    @GetMapping("/trips")
+    public ApiResponse<Map<String, Object>> getTrips() {
+        return ApiResponse.ok(adminService.getTripsReport());
+    }
+
+    @GetMapping("/audit-logs")
+    public ApiResponse<List<Map<String, Object>>> getAuditLogs() {
+        return ApiResponse.ok(adminService.getAuditLogs());
+    }
+}

@@ -1,0 +1,486 @@
+package com.xanhsm.service;
+
+import com.xanhsm.common.FieldValidationException;
+import com.xanhsm.common.ValidationRules;
+import com.xanhsm.dto.CreateStaffRequest;
+import com.xanhsm.dto.UpdateStaffStatusRequest;
+import com.xanhsm.dto.UpsertVehicleRequest;
+import com.xanhsm.entity.CardAuditLog;
+import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.RentalSession;
+import com.xanhsm.entity.StaffAccount;
+import com.xanhsm.entity.Station;
+import com.xanhsm.entity.Vehicle;
+import com.xanhsm.repository.CardAuditLogRepository;
+import com.xanhsm.repository.CardRepository;
+import com.xanhsm.repository.CustomerRepository;
+import com.xanhsm.repository.RentalSessionRepository;
+import com.xanhsm.repository.StaffAccountRepository;
+import com.xanhsm.repository.StationRepository;
+import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.security.StaffPrincipal;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+@Service
+public class AdminService {
+
+    private static final Set<String> VALID_ROLES = Set.of("STAFF", "ADMIN");
+    private static final Set<String> VALID_VEHICLE_STATUSES = Set.of("AVAILABLE", "MAINTENANCE", "RENTED");
+
+    private final StationRepository stationRepository;
+    private final StaffAccountRepository staffAccountRepository;
+    private final CustomerRepository customerRepository;
+    private final CardRepository cardRepository;
+    private final VehicleRepository vehicleRepository;
+    private final RentalSessionRepository rentalSessionRepository;
+    private final CardAuditLogRepository auditLogRepository;
+    private final PasswordEncoder passwordEncoder;
+
+    public AdminService(
+            StationRepository stationRepository,
+            StaffAccountRepository staffAccountRepository,
+            CustomerRepository customerRepository,
+            CardRepository cardRepository,
+            VehicleRepository vehicleRepository,
+            RentalSessionRepository rentalSessionRepository,
+            CardAuditLogRepository auditLogRepository,
+            PasswordEncoder passwordEncoder
+    ) {
+        this.stationRepository = stationRepository;
+        this.staffAccountRepository = staffAccountRepository;
+        this.customerRepository = customerRepository;
+        this.cardRepository = cardRepository;
+        this.vehicleRepository = vehicleRepository;
+        this.rentalSessionRepository = rentalSessionRepository;
+        this.auditLogRepository = auditLogRepository;
+        this.passwordEncoder = passwordEncoder;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listStations() {
+        List<Station> stations = stationRepository.findAll(Sort.by(Sort.Direction.ASC, "id"));
+        List<Map<String, Object>> out = new ArrayList<>(stations.size());
+        for (Station s : stations) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", s.getId());
+            m.put("code", s.getCode());
+            m.put("name", s.getName());
+            m.put("address", s.getAddress());
+            m.put("status", s.getStatus());
+            out.add(m);
+        }
+        return out;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listStaff() {
+        List<StaffAccount> accounts = staffAccountRepository.findAllByOrderByIdAsc();
+        List<Map<String, Object>> out = new ArrayList<>(accounts.size());
+        for (StaffAccount account : accounts) {
+            out.add(mapStaff(account));
+        }
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> createStaff(StaffPrincipal admin, CreateStaffRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin tài khoản.");
+        }
+
+        String username = req.username() != null ? req.username().trim() : null;
+        String password = req.password();
+        String fullName = req.fullName() != null ? req.fullName().trim() : null;
+        String role = req.role() != null ? req.role().trim().toUpperCase() : "";
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validateUsername("username", username, errors);
+        ValidationRules.validatePassword("password", password, errors);
+        ValidationRules.validateFullName("fullName", fullName, errors);
+        if (!VALID_ROLES.contains(role)) {
+            errors.put("role", "Vai trò không hợp lệ (chọn STAFF hoặc ADMIN).");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        if (staffAccountRepository.findByUsername(username).isPresent()) {
+            throw new FieldValidationException("username", "Tên đăng nhập này đã tồn tại trong hệ thống.");
+        }
+
+        Station station = null;
+        if (req.stationId() != null) {
+            station = stationRepository.findById(req.stationId())
+                    .orElseThrow(() -> new FieldValidationException("stationId", "Không tìm thấy trạm được chọn."));
+        }
+
+        StaffAccount account = new StaffAccount();
+        account.setUsername(username);
+        account.setPasswordHash(passwordEncoder.encode(password));
+        account.setFullName(fullName);
+        account.setRole(role);
+        account.setStation(station);
+        account.setActive(true);
+        account = staffAccountRepository.save(account);
+
+        writeAuditLog(
+                null,
+                admin,
+                "CREATE_STAFF",
+                "Tạo tài khoản nhân sự " + username + " (" + role + ")"
+        );
+
+        return mapStaff(account);
+    }
+
+    @Transactional
+    public Map<String, Object> updateStaffStatus(
+            StaffPrincipal admin,
+            Long staffId,
+            UpdateStaffStatusRequest req
+    ) {
+        if (req == null || req.active() == null) {
+            throw new FieldValidationException("active", "Vui lòng chọn trạng thái tài khoản.");
+        }
+        if (admin != null && admin.id().equals(staffId) && !req.active()) {
+            throw new IllegalArgumentException("Không thể tự khóa tài khoản đang đăng nhập.");
+        }
+
+        StaffAccount account = staffAccountRepository.findById(staffId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản nhân viên."));
+
+        account.setActive(req.active());
+        account = staffAccountRepository.save(account);
+
+        writeAuditLog(
+                null,
+                admin,
+                "UPDATE_STAFF_STATUS",
+                (req.active() ? "Kích hoạt" : "Khóa") + " tài khoản " + account.getUsername()
+        );
+
+        return mapStaff(account);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listVehicles() {
+        List<Vehicle> vehicles = vehicleRepository.findAllByOrderByVehicleIdAsc();
+        List<Map<String, Object>> out = new ArrayList<>(vehicles.size());
+        for (Vehicle v : vehicles) {
+            out.add(mapVehicle(v));
+        }
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> createVehicle(StaffPrincipal admin, UpsertVehicleRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin xe điện.");
+        }
+
+        String vehicleId = req.vehicleId() != null ? req.vehicleId().trim() : "";
+        String model = req.model() != null ? req.model().trim() : "";
+        String batterySerial = req.batterySerial() != null ? req.batterySerial().trim() : "";
+        int batterySoc = req.batterySoc() != null ? req.batterySoc() : 100;
+        String status = (req.status() == null || req.status().isBlank())
+                ? "AVAILABLE"
+                : req.status().trim().toUpperCase();
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        if (vehicleId.isEmpty() || vehicleId.length() > 20) {
+            errors.put("vehicleId", "Mã xe không hợp lệ (từ 1 đến 20 ký tự).");
+        }
+        if (model.isEmpty() || model.length() > 100) {
+            errors.put("model", "Vui lòng nhập tên dòng xe.");
+        }
+        if (batterySerial.isEmpty() || batterySerial.length() > 20) {
+            errors.put("batterySerial", "Mã seri pin không hợp lệ (từ 1 đến 20 ký tự).");
+        }
+        if (batterySoc < 0 || batterySoc > 100) {
+            errors.put("batterySoc", "Mức pin phải từ 0 đến 100%.");
+        }
+        if (!VALID_VEHICLE_STATUSES.contains(status)) {
+            errors.put("status", "Trạng thái xe không hợp lệ.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        if (vehicleRepository.existsById(vehicleId)) {
+            throw new FieldValidationException("vehicleId", "Mã xe này đã tồn tại trong hệ thống.");
+        }
+        if (vehicleRepository.findByBatterySerial(batterySerial).isPresent()) {
+            throw new FieldValidationException("batterySerial", "Mã seri pin này đã được gắn cho xe khác.");
+        }
+
+        Station station;
+        if (req.stationId() != null) {
+            station = stationRepository.findById(req.stationId())
+                    .orElseThrow(() -> new FieldValidationException("stationId", "Không tìm thấy trạm được chọn."));
+        } else {
+            station = stationRepository.findAll(Sort.by(Sort.Direction.ASC, "id")).stream()
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException("Hệ thống chưa có trạm nào."));
+        }
+
+        Vehicle vehicle = new Vehicle();
+        vehicle.setVehicleId(vehicleId);
+        vehicle.setStation(station);
+        vehicle.setModel(model);
+        vehicle.setBatterySerial(batterySerial);
+        vehicle.setBatterySoc((short) batterySoc);
+        vehicle.setStatus(status);
+        vehicle = vehicleRepository.save(vehicle);
+
+        writeAuditLog(
+                null,
+                admin,
+                "CREATE_VEHICLE",
+                "Thêm xe điện mới " + vehicleId + " (" + model + ")"
+        );
+
+        return mapVehicle(vehicle);
+    }
+
+    @Transactional
+    public Map<String, Object> updateVehicle(
+            StaffPrincipal admin,
+            String vehicleId,
+            UpsertVehicleRequest req
+    ) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
+        }
+
+        Vehicle vehicle = vehicleRepository.findById(vehicleId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy xe điện."));
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        String model = req.model() != null ? req.model().trim() : vehicle.getModel();
+        String batterySerial = req.batterySerial() != null ? req.batterySerial().trim() : vehicle.getBatterySerial();
+        int batterySoc = req.batterySoc() != null ? req.batterySoc() : vehicle.getBatterySoc();
+        String newStatus = (req.status() != null && !req.status().isBlank())
+                ? req.status().trim().toUpperCase()
+                : vehicle.getStatus();
+
+        if (model.isEmpty() || model.length() > 100) {
+            errors.put("model", "Vui lòng nhập tên dòng xe.");
+        }
+        if (batterySerial.isEmpty() || batterySerial.length() > 20) {
+            errors.put("batterySerial", "Mã seri pin không hợp lệ (từ 1 đến 20 ký tự).");
+        }
+        if (batterySoc < 0 || batterySoc > 100) {
+            errors.put("batterySoc", "Mức pin phải từ 0 đến 100%.");
+        }
+        if (!VALID_VEHICLE_STATUSES.contains(newStatus)) {
+            errors.put("status", "Trạng thái xe không hợp lệ.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        Optional<Vehicle> existingBat = vehicleRepository.findByBatterySerial(batterySerial);
+        if (existingBat.isPresent() && !existingBat.get().getVehicleId().equals(vehicleId)) {
+            throw new FieldValidationException("batterySerial", "Mã seri pin này đã được gắn cho xe khác.");
+        }
+
+        Station station = vehicle.getStation();
+        if (req.stationId() != null) {
+            station = stationRepository.findById(req.stationId())
+                    .orElseThrow(() -> new FieldValidationException("stationId", "Không tìm thấy trạm được chọn."));
+        }
+
+        String oldStatus = vehicle.getStatus();
+        boolean forceClose = "RENTED".equalsIgnoreCase(oldStatus)
+                && ("AVAILABLE".equals(newStatus) || "MAINTENANCE".equals(newStatus));
+
+        vehicle.setModel(model);
+        vehicle.setBatterySerial(batterySerial);
+        vehicle.setBatterySoc((short) batterySoc);
+        vehicle.setStation(station);
+        vehicle.setStatus(newStatus);
+
+        if (forceClose) {
+            String prevCardUid = vehicle.getCurrentCardUid();
+            vehicle.setCurrentCardUid(null);
+            vehicle.setRentedAt(null);
+
+            Station endStation = vehicle.getStation();
+            rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")
+                    .ifPresent(session -> {
+                        session.setStatus("FORCE_CLOSED");
+                        session.setReturnAt(Instant.now());
+                        if (endStation != null) {
+                            session.setEndStationId(endStation.getId());
+                        }
+                        rentalSessionRepository.save(session);
+                    });
+
+            vehicle = vehicleRepository.save(vehicle);
+            writeAuditLog(
+                    prevCardUid,
+                    admin,
+                    "FORCE_CLOSE_VEHICLE",
+                    "Quản trị viên cưỡng chế đóng phiên thuê xe " + vehicleId + " sang trạng thái " + newStatus
+            );
+        } else {
+            vehicle = vehicleRepository.save(vehicle);
+            writeAuditLog(
+                    null,
+                    admin,
+                    "UPDATE_VEHICLE",
+                    "Cập nhật thông tin xe " + vehicleId + " (" + newStatus + ")"
+            );
+        }
+
+        return mapVehicle(vehicle);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getTripsReport() {
+        List<RentalSession> sessions = rentalSessionRepository.findAllByOrderByCheckoutAtDesc();
+
+        Map<Long, Customer> customerMap = new LinkedHashMap<>();
+        for (Customer c : customerRepository.findAll()) {
+            customerMap.put(c.getId(), c);
+        }
+
+        Map<Long, Station> stationMap = new LinkedHashMap<>();
+        for (Station s : stationRepository.findAll()) {
+            stationMap.put(s.getId(), s);
+        }
+
+        long completedTrips = 0;
+        long activeTrips = 0;
+        long totalRevenue = 0;
+
+        List<Map<String, Object>> tripDtos = new ArrayList<>(sessions.size());
+        for (RentalSession s : sessions) {
+            if ("COMPLETED".equalsIgnoreCase(s.getStatus())) {
+                completedTrips++;
+            } else if ("ACTIVE".equalsIgnoreCase(s.getStatus())) {
+                activeTrips++;
+            }
+            if (s.getFinalFee() != null) {
+                totalRevenue += s.getFinalFee();
+            }
+
+            Customer customer = customerMap.get(s.getCustomerId());
+            Station startStation = s.getStartStationId() != null ? stationMap.get(s.getStartStationId()) : null;
+            Station endStation = s.getEndStationId() != null ? stationMap.get(s.getEndStationId()) : null;
+
+            Map<String, Object> tm = new LinkedHashMap<>();
+            tm.put("id", s.getId());
+            tm.put("customerId", s.getCustomerId());
+            tm.put("customerCode", customer != null ? customer.getCustomerCode() : null);
+            tm.put("customerName", customer != null ? customer.getFullName() : null);
+            tm.put("cardUid", s.getCardUid());
+            tm.put("vehicleId", s.getVehicleId());
+            tm.put("batterySerial", s.getBatterySerial());
+            tm.put("startStationId", s.getStartStationId());
+            tm.put("startStationName", startStation != null ? startStation.getName() : null);
+            tm.put("endStationId", s.getEndStationId());
+            tm.put("endStationName", endStation != null ? endStation.getName() : null);
+            tm.put("checkoutAt", s.getCheckoutAt() != null ? s.getCheckoutAt().toString() : null);
+            tm.put("returnAt", s.getReturnAt() != null ? s.getReturnAt().toString() : null);
+            tm.put("durationSec", s.getDurationSec());
+            tm.put("billedMinutes", s.getBilledMinutes());
+            tm.put("tierAtReturn", s.getTierAtReturn());
+            tm.put("discountPercent", s.getDiscountPercent());
+            tm.put("grossFee", s.getGrossFee());
+            tm.put("discountAmount", s.getDiscountAmount());
+            tm.put("finalFee", s.getFinalFee());
+            tm.put("status", s.getStatus());
+            tripDtos.add(tm);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalTrips", sessions.size());
+        summary.put("completedTrips", completedTrips);
+        summary.put("activeTrips", activeTrips);
+        summary.put("totalRevenue", totalRevenue);
+        summary.put("activeCards", cardRepository.countByStatus("ACTIVE"));
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("summary", summary);
+        result.put("trips", tripDtos);
+        return result;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> getAuditLogs() {
+        List<CardAuditLog> logs = auditLogRepository.findTop100ByOrderByCreatedAtDesc();
+
+        Map<Long, String> staffNameMap = new LinkedHashMap<>();
+        for (StaffAccount staff : staffAccountRepository.findAll()) {
+            staffNameMap.put(staff.getId(), staff.getFullName());
+        }
+
+        List<Map<String, Object>> out = new ArrayList<>(logs.size());
+        for (CardAuditLog log : logs) {
+            String actorName;
+            if (log.getActorStaffId() != null) {
+                actorName = staffNameMap.getOrDefault(log.getActorStaffId(), "Nhân viên #" + log.getActorStaffId());
+            } else if ("CUSTOMER".equalsIgnoreCase(log.getActorRole())) {
+                actorName = "Khách hàng";
+            } else {
+                actorName = "Hệ thống";
+            }
+
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", log.getId());
+            m.put("cardUid", log.getCardUid());
+            m.put("actorName", actorName);
+            m.put("actorRole", log.getActorRole());
+            m.put("action", log.getAction());
+            m.put("details", log.getDetails());
+            m.put("createdAt", log.getCreatedAt() != null ? log.getCreatedAt().toString() : null);
+            out.add(m);
+        }
+        return out;
+    }
+
+    private Map<String, Object> mapStaff(StaffAccount account) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", account.getId());
+        m.put("username", account.getUsername());
+        m.put("fullName", account.getFullName());
+        m.put("role", account.getRole());
+        m.put("stationId", account.getStation() != null ? account.getStation().getId() : null);
+        m.put("stationName", account.getStation() != null ? account.getStation().getName() : null);
+        m.put("active", account.isActive());
+        m.put("createdAt", account.getCreatedAt() != null ? account.getCreatedAt().toString() : null);
+        return m;
+    }
+
+    private Map<String, Object> mapVehicle(Vehicle v) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("vehicleId", v.getVehicleId());
+        m.put("stationId", v.getStation() != null ? v.getStation().getId() : null);
+        m.put("stationName", v.getStation() != null ? v.getStation().getName() : null);
+        m.put("model", v.getModel());
+        m.put("batterySerial", v.getBatterySerial());
+        m.put("batterySoc", v.getBatterySoc());
+        m.put("status", v.getStatus());
+        m.put("currentCardUid", v.getCurrentCardUid());
+        m.put("rentedAt", v.getRentedAt() != null ? v.getRentedAt().toString() : null);
+        return m;
+    }
+
+    private void writeAuditLog(String cardUid, StaffPrincipal admin, String action, String details) {
+        CardAuditLog log = new CardAuditLog();
+        log.setCardUid(cardUid != null && !cardUid.isEmpty() ? cardUid : null);
+        log.setActorStaffId(admin != null ? admin.id() : null);
+        log.setActorRole(admin != null ? admin.role() : "ADMIN");
+        log.setAction(action);
+        log.setDetails(details);
+        auditLogRepository.save(log);
+    }
+}
