@@ -666,6 +666,63 @@ public class CardManager {
         }
     }
 
+    public synchronized void setAvatar(byte[] jpegBytes) throws Exception {
+        setAvatar(null, jpegBytes);
+    }
+
+    public synchronized void setAvatar(String side, byte[] jpegBytes) throws Exception {
+        if (jpegBytes == null || jpegBytes.length == 0) {
+            ResponseAPDU r = send(side, "SET_AVATAR", new CommandAPDU(0x80, 0x23, 0x03, 0x00));
+            checkSw(r, "SET_AVATAR");
+            return;
+        }
+        final int chunkSize = 200;
+        int offset = 0;
+        while (offset < jpegBytes.length) {
+            int len = Math.min(chunkSize, jpegBytes.length - offset);
+            int p1 = 0;
+            if (offset == 0) p1 |= 0x01;
+            if (offset + len >= jpegBytes.length) p1 |= 0x02;
+            byte[] chunk = new byte[len];
+            System.arraycopy(jpegBytes, offset, chunk, 0, len);
+            ResponseAPDU r = send(side, "SET_AVATAR", new CommandAPDU(0x80, 0x23, p1, 0x00, chunk));
+            checkSw(r, "SET_AVATAR");
+            offset += len;
+        }
+    }
+
+    public synchronized byte[] getAvatar() throws Exception {
+        return getAvatar(null);
+    }
+
+    public synchronized byte[] getAvatar(String side) throws Exception {
+        ResponseAPDU lenResp = send(side, "GET_AVATAR_LEN", new CommandAPDU(0x80, 0x24, 0xFF, 0xFF, 256));
+        checkSw(lenResp, "GET_AVATAR");
+        byte[] lenData = lenResp.getData();
+        if (lenData.length < 2) {
+            return new byte[0];
+        }
+        int totalLen = ((lenData[0] & 0xFF) << 8) | (lenData[1] & 0xFF);
+        if (totalLen == 0) {
+            return new byte[0];
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(totalLen);
+        int offset = 0;
+        while (offset < totalLen) {
+            int p1 = (offset >> 8) & 0xFF;
+            int p2 = offset & 0xFF;
+            ResponseAPDU chunkResp = send(side, "GET_AVATAR", new CommandAPDU(0x80, 0x24, p1, p2, 256));
+            checkSw(chunkResp, "GET_AVATAR");
+            byte[] chunk = chunkResp.getData();
+            if (chunk.length == 0) {
+                break;
+            }
+            out.write(chunk, 0, chunk.length);
+            offset += chunk.length;
+        }
+        return out.toByteArray();
+    }
+
     public synchronized Map<String, Object> getRentalState() throws Exception { return getRentalState(null); }
 
     public synchronized Map<String, Object> getRentalState(String side) throws Exception {

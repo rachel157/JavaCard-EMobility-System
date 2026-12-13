@@ -1,5 +1,6 @@
 package com.emobility.test;
 
+import com.emobility.test.suites.AvatarAppletTest;
 import com.emobility.test.suites.Milestone1ApiTest;
 import com.emobility.test.suites.Milestone1AppletTest;
 import com.emobility.test.suites.RentalTest;
@@ -22,6 +23,7 @@ public class TestRunner {
         Milestone1AppletTest.runAll(ctx);
         Milestone1ApiTest.runAll(ctx);
         RentalTest.runAll(ctx);
+        AvatarAppletTest.runAll(ctx);
 
         ctx.log("------------------------------------------------------------------");
         ctx.log("TOTAL: " + (ctx.getPassed() + ctx.getFailed())

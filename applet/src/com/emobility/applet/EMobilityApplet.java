@@ -41,6 +41,8 @@ public class EMobilityApplet extends Applet {
     public static final byte INS_SET_INFO         = (byte) 0x20;
     public static final byte INS_GET_INFO         = (byte) 0x21;
     public static final byte INS_SET_TIER         = (byte) 0x22;
+    public static final byte INS_SET_AVATAR       = (byte) 0x23;
+    public static final byte INS_GET_AVATAR       = (byte) 0x24;
     public static final byte INS_GET_RENTAL_STATE = (byte) 0x30;
     public static final byte INS_RENT_VEHICLE     = (byte) 0x31;
     public static final byte INS_RETURN_VEHICLE   = (byte) 0x33;
@@ -57,8 +59,10 @@ public class EMobilityApplet extends Applet {
     public static final short MAX_ID_LEN   = (short) 20;
     public static final short MAX_NAME_LEN = (short) 64;
     public static final short MAX_DOB_LEN  = (short) 12;
-    public static final short MAX_CCCD_LEN = (short) 20;
-    public static final short INFO_BUF_MAX = (short) 128;
+    public static final short MAX_CCCD_LEN     = (short) 20;
+    public static final short INFO_BUF_MAX     = (short) 128;
+    public static final short MAX_AVATAR_LEN   = (short) 8192;
+    public static final short AVATAR_CHUNK_MAX = (short) 200;
 
     // Giới hạn & đơn giá nghiệp vụ Thuê/Trả xe điện trên chip
     public static final short MAX_VEH_LEN       = (short) 20;
@@ -98,6 +102,10 @@ public class EMobilityApplet extends Applet {
     private byte cardTier;
     private final byte[] infoBuf;
     private short infoLen;
+    private final byte[] avatarBuf;
+    private final byte[] avatarTempBuf;
+    private short avatarLen;
+    private final short[] avatarWriteOffset;
 
     // Trạng thái thuê xe điện lưu bền vững trên EEPROM
     private byte rentalStatus;
@@ -131,6 +139,10 @@ public class EMobilityApplet extends Applet {
         this.cardTier = (byte) 0;
         this.infoBuf = new byte[INFO_BUF_MAX];
         this.infoLen = (short) 0;
+        this.avatarBuf = new byte[MAX_AVATAR_LEN];
+        this.avatarTempBuf = new byte[MAX_AVATAR_LEN];
+        this.avatarLen = (short) 0;
+        this.avatarWriteOffset = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
 
         this.rentalStatus = RENTAL_IDLE;
         this.checkoutTs = new byte[4];
@@ -189,6 +201,12 @@ public class EMobilityApplet extends Applet {
                 break;
             case INS_SET_TIER:
                 handleSetTier(apdu, buf);
+                break;
+            case INS_SET_AVATAR:
+                handleSetAvatar(apdu, buf);
+                break;
+            case INS_GET_AVATAR:
+                handleGetAvatar(apdu, buf);
                 break;
             case INS_GET_RENTAL_STATE:
                 handleGetRentalState(apdu, buf);
@@ -506,6 +524,79 @@ public class EMobilityApplet extends Applet {
         JCSystem.commitTransaction();
 
         adminPuk.reset();
+    }
+
+    // INS 0x23: Ghi ảnh đại diện phân mảnh vào vùng nhớ tạm, commit nguyên tử khi có cờ finish (bit 0x02)
+    // P1: bit 0x01 = start (reset offset = 0), bit 0x02 = finish (commit nguyên tử). P1 = 0x03 & Lc = 0: xóa ảnh.
+    // P2: 0x00
+    private void handleSetAvatar(APDU apdu, byte[] buf) {
+        if (!isIssued) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (hasPin && !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        byte p1 = buf[ISO7816.OFFSET_P1];
+        byte p2 = buf[ISO7816.OFFSET_P2];
+        if ((p1 & (byte) 0xFC) != (byte) 0 || p2 != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
+
+        short lc = receiveFull(apdu, buf);
+        if (lc > AVATAR_CHUNK_MAX) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        boolean isStart = (p1 & (byte) 0x01) != (byte) 0;
+        boolean isFinish = (p1 & (byte) 0x02) != (byte) 0;
+        short writeOff = isStart ? (short) 0 : avatarWriteOffset[0];
+
+        if (lc > (short) (MAX_AVATAR_LEN - writeOff)) {
+            ISOException.throwIt(SW_FILE_FULL);
+        }
+
+        if (lc > (short) 0) {
+            Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, avatarTempBuf, writeOff, lc);
+        }
+        short newOff = (short) (writeOff + lc);
+        avatarWriteOffset[0] = newOff;
+
+        if (isFinish) {
+            JCSystem.beginTransaction();
+            if (newOff > (short) 0) {
+                Util.arrayCopy(avatarTempBuf, (short) 0, avatarBuf, (short) 0, newOff);
+            }
+            avatarLen = newOff;
+            JCSystem.commitTransaction();
+            avatarWriteOffset[0] = (short) 0;
+        }
+    }
+
+    // INS 0x24: Đọc kích thước (P1=FF, P2=FF -> 2B big-endian) hoặc đọc từng mảnh 200B tại offset = (P1<<8)|P2
+    private void handleGetAvatar(APDU apdu, byte[] buf) {
+        if (!isIssued) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        byte p1 = buf[ISO7816.OFFSET_P1];
+        byte p2 = buf[ISO7816.OFFSET_P2];
+        if (p1 == (byte) 0xFF && p2 == (byte) 0xFF) {
+            Util.setShort(buf, (short) 0, avatarLen);
+            apdu.setOutgoingAndSend((short) 0, (short) 2);
+            return;
+        }
+        if ((p1 & (byte) 0x80) != (byte) 0) {
+            apdu.setOutgoingAndSend((short) 0, (short) 0);
+            return;
+        }
+        short offset = Util.makeShort(p1, p2);
+        if (offset >= avatarLen) {
+            apdu.setOutgoingAndSend((short) 0, (short) 0);
+            return;
+        }
+        short remaining = (short) (avatarLen - offset);
+        short toSend = remaining > AVATAR_CHUNK_MAX ? AVATAR_CHUNK_MAX : remaining;
+        Util.arrayCopyNonAtomic(avatarBuf, offset, buf, (short) 0, toSend);
+        apdu.setOutgoingAndSend((short) 0, toSend);
     }
 
     // INS 0x30: Đọc trạng thái thuê xe trên chip
