@@ -89,9 +89,20 @@ public class Milestone1ApiTest {
                     ctx.assertEquals("63C1", reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"000000\"}").get("sw"), "strike 2");
                     ctx.assertEquals("6983", reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"000000\"}").get("sw"), "strike 3 locked");
 
+                    // Admin list immediately reflects pinLocked=true & pinTries=0 without plugging the card at Admin
+                    Map<String, Object> admLockedSnap = (Map<String, Object>) reqJson(port, "GET", "/api/admin/cards", null, "admin").get("data");
+                    List<Object> lockedList = (List<Object>) admLockedSnap.get("cards");
+                    Map<String, Object> lockedRec = (Map<String, Object>) lockedList.get(0);
+                    ctx.assertEquals(Boolean.TRUE, lockedRec.get("pinLocked"), "admin table shows pinLocked=true");
+                    ctx.assertEquals(0L, ((Number) lockedRec.get("pinTries")).longValue(), "admin table shows pinTries=0");
+
                     // Admin unblocks with per-card PUK -> customer sets new PIN & logs in
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/admin/unblock",
                             "{\"puk\":\"44556677\"}").get("ok"), "admin unblock");
+                    Map<String, Object> admUnblockedSnap = (Map<String, Object>) reqJson(port, "GET", "/api/admin/cards", null, "admin").get("data");
+                    Map<String, Object> unblockedRec = (Map<String, Object>) ((List<Object>) admUnblockedSnap.get("cards")).get(0);
+                    ctx.assertEquals(Boolean.FALSE, unblockedRec.get("pinLocked"), "admin table clears pinLocked after unblock");
+                    ctx.assertEquals(Boolean.FALSE, unblockedRec.get("hasPin"), "admin table shows waiting for PIN after unblock");
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/create", "{\"pin\":\"112233\"}").get("ok"), "customer re-creates PIN");
                     ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/verify", "{\"pin\":\"112233\"}").get("ok"), "login new PIN");
 

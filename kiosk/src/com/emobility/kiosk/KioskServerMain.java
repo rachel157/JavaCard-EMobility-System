@@ -140,22 +140,33 @@ public class KioskServerMain {
             }
             if ("POST".equals(method) && "/api/pin/create".equals(path)) {
                 card.createPin(side, str(b, "pin", ""));
+                syncCardPinStatusToStore(side);
                 return buildState(side);
             }
             if ("POST".equals(method) && "/api/pin/verify".equals(path)) {
-                card.verifyPin(side, str(b, "pin", ""));
+                try {
+                    card.verifyPin(side, str(b, "pin", ""));
+                } finally {
+                    syncCardPinStatusToStore(side);
+                }
                 return buildState(side);
             }
             if ("POST".equals(method) && "/api/pin/change".equals(path)) {
-                card.changePin(side, str(b, "oldPin", ""), str(b, "newPin", ""));
+                try {
+                    card.changePin(side, str(b, "oldPin", ""), str(b, "newPin", ""));
+                } finally {
+                    syncCardPinStatusToStore(side);
+                }
                 return buildState(side);
             }
             if ("POST".equals(method) && "/api/pin/unblock".equals(path)) {
                 card.unblockPin(side, str(b, "puk", ""));
+                syncCardPinStatusToStore(side);
                 return buildState(side);
             }
             if ("POST".equals(method) && "/api/admin/unblock".equals(path)) {
                 card.unblockPin(side, str(b, "puk", ""));
+                syncCardPinStatusToStore(side);
                 Map<String, Object> out = new LinkedHashMap<String, Object>();
                 out.put("state", buildState(side));
                 out.put("admin", buildAdminSnapshot(side));
@@ -201,6 +212,9 @@ public class KioskServerMain {
                 rec.put("fullName", name);
                 rec.put("dob", dob);
                 rec.put("idNumber", cccd);
+                rec.put("hasPin", Boolean.FALSE);
+                rec.put("pinLocked", Boolean.FALSE);
+                rec.put("pinTries", Long.valueOf(3L));
                 rec.put("issuedAt", Long.valueOf(System.currentTimeMillis() / 1000L));
                 store.upsertCard(rec);
 
@@ -294,6 +308,20 @@ public class KioskServerMain {
                 return Boolean.TRUE;
             }
             throw new IllegalArgumentException("Unknown API: " + method + " " + path);
+        }
+
+        private void syncCardPinStatusToStore(String side) {
+            try {
+                if (!card.isConnected(side)) return;
+                Map<String, Object> cs = card.getCardStatus(side);
+                String uid = str(cs, "cardUid", "");
+                if (uid.isEmpty()) return;
+                boolean hasPin = Boolean.TRUE.equals(cs.get("hasPin"));
+                boolean pinLocked = Boolean.TRUE.equals(cs.get("pinLocked"));
+                int pinTries = (int) num(cs, "pinTries", 3L);
+                store.updatePinStatus(uid, hasPin, pinLocked, pinTries);
+            } catch (Exception ignored) {
+            }
         }
 
         private Map<String, Object> buildState(String side) throws Exception {

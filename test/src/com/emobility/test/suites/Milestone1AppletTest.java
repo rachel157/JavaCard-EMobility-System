@@ -181,6 +181,8 @@ public class Milestone1AppletTest {
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "login");
 
+                ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x12, 0, 0, packTwoSecrets("123456", "123456"))), "new PIN same as old PIN rejected");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x12, 0, 0, packTwoSecrets("123456", "246810"))), "CHANGE_PIN");
 

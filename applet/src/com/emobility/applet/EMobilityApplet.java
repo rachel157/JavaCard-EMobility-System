@@ -407,6 +407,9 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(SW_PIN_LOCKED);
         }
         validateDigits(buf, oldOff, oldLen, PIN_MIN_LEN, PIN_MAX_LEN);
+        if (oldLen == newLen && Util.arrayCompare(buf, oldOff, buf, newOff, oldLen) == (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
         boolean wasAuthed = userPin.isValidated();
         if (!userPin.check(buf, oldOff, (byte) oldLen)) {
             byte rem = userPin.getTriesRemaining();

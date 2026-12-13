@@ -64,6 +64,9 @@
     const json = await r.json();
     loadTraces();
     if (!json.ok) {
+      if (syncChannel && (path === "/api/pin/verify" || path === "/api/pin/change")) {
+        syncChannel.postMessage({ from: "customer", path, ts: Date.now() });
+      }
       throw new Error(json.error || "Thao tác không thành công");
     }
     if (syncChannel && method === "POST" && path !== "/api/traces/clear") {
@@ -518,6 +521,12 @@
       $("changePinErrorText").textContent = "Xác nhận mã PIN mới không khớp.";
       $("changePinErrorAlert").classList.remove("hidden");
       toast("Xác nhận mã PIN mới không khớp", true);
+      return;
+    }
+    if (newPin === oldPin) {
+      $("changePinErrorText").textContent = "Mã PIN mới không được trùng với mã PIN hiện tại.";
+      $("changePinErrorAlert").classList.remove("hidden");
+      toast("Mã PIN mới không được trùng với mã PIN hiện tại", true);
       return;
     }
     try {

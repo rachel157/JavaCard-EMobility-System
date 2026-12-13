@@ -235,11 +235,20 @@
     const list = (adminData && adminData.cards) || [];
     const curUid = (!lockedByCustomer && connected && card && card.cardUid) ? card.cardUid : "";
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">Chưa có thẻ nào được phát hành.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có thẻ nào được phát hành.</td></tr>`;
     } else {
       tbody.innerHTML = list.map((c) => {
         const active = curUid && c.cardUid === curUid;
         const heldByCust = c.heldBySide === "customer";
+        const pinTries = c.pinTries != null ? Number(c.pinTries) : 3;
+        let pinStatusHtml;
+        if (c.pinLocked) {
+          pinStatusHtml = `<span class="status-val"><span class="dot dot-danger"></span>Bị khóa PIN (0/3)</span>`;
+        } else if (c.hasPin === false) {
+          pinStatusHtml = `<span class="status-val"><span class="dot dot-warn"></span>Chờ đặt PIN</span>`;
+        } else {
+          pinStatusHtml = `<span class="status-val"><span class="dot dot-ok"></span>Hoạt động (${pinTries}/3)</span>`;
+        }
         let actionHtml = `<span class="muted">Phiên cũ</span>`;
         if (active) {
           actionHtml = `<button type="button" class="btn btn-outline btn-sm btn-use-puk" data-puk="${escapeHtml(c.puk)}">Điền PUK</button>`;
@@ -259,6 +268,7 @@
             <td><code>${escapeHtml(c.customerId)}</code></td>
             <td>${escapeHtml(c.fullName)}</td>
             <td>${escapeHtml(c.tierName)}</td>
+            <td>${pinStatusHtml}</td>
             <td><code>${escapeHtml(c.puk)}</code></td>
             <td>${actionHtml}</td>
           </tr>

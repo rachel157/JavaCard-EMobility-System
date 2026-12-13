@@ -442,6 +442,9 @@ public class CardManager {
         rec.put("fullName", name);
         rec.put("dob", dob);
         rec.put("idNumber", cccd);
+        rec.put("hasPin", Boolean.TRUE);
+        rec.put("pinLocked", Boolean.FALSE);
+        rec.put("pinTries", Long.valueOf(3L));
         rec.put("issuedAt", Long.valueOf(System.currentTimeMillis() / 1000L));
         return rec;
     }
@@ -579,6 +582,9 @@ public class CardManager {
     public synchronized void changePin(String side, String oldPin, String newPin) throws Exception {
         validatePin(oldPin);
         validatePin(newPin);
+        if (oldPin.equals(newPin)) {
+            throw new IllegalArgumentException("Mã PIN mới không được trùng với mã PIN hiện tại");
+        }
         ResponseAPDU r = send(side, "CHANGE_PIN", new CommandAPDU(0x80, 0x12, 0, 0, packTwo(oldPin, newPin)));
         checkSw(r, "CHANGE_PIN");
     }

@@ -137,6 +137,17 @@ public class StationStore {
         save();
     }
 
+    public synchronized void updatePinStatus(String cardUid, boolean hasPin, boolean pinLocked, int pinTries)
+            throws IOException {
+        if (cardUid == null || cardUid.isEmpty()) return;
+        Map<String, Object> rec = cardsByUid.get(cardUid);
+        if (rec == null) return;
+        rec.put("hasPin", Boolean.valueOf(hasPin));
+        rec.put("pinLocked", Boolean.valueOf(pinLocked));
+        rec.put("pinTries", Long.valueOf(pinTries));
+        save();
+    }
+
     public synchronized Map<String, Object> findByUid(String cardUid) {
         if (cardUid == null || cardUid.isEmpty()) return null;
         Map<String, Object> rec = cardsByUid.get(cardUid);

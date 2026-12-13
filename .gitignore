@@ -1,6 +1,9 @@
 build/
 data/
 .superpowers/
+backend/target/
+frontend/node_modules/
+frontend/.next/
 *.class
 *.log
 .DS_Store
