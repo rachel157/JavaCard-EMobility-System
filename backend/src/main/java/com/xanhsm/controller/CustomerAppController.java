@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -64,8 +65,11 @@ public class CustomerAppController {
     }
 
     @GetMapping("/stations")
-    public ApiResponse<List<Map<String, Object>>> stations() {
-        return ApiResponse.ok(customerAppService.listStationsWithVehicles());
+    public ApiResponse<List<Map<String, Object>>> stations(
+            @RequestParam(required = false) Double lat,
+            @RequestParam(required = false) Double lng
+    ) {
+        return ApiResponse.ok(customerAppService.listStationsWithVehicles(lat, lng));
     }
 
     @GetMapping("/trips")

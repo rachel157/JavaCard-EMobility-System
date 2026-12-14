@@ -3,6 +3,7 @@ package com.xanhsm.controller;
 import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.CreateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
+import com.xanhsm.dto.UpsertStationRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
 import com.xanhsm.security.StaffPrincipal;
 import com.xanhsm.service.AdminService;
@@ -32,6 +33,23 @@ public class AdminController {
     @GetMapping("/stations")
     public ApiResponse<List<Map<String, Object>>> listStations() {
         return ApiResponse.ok(adminService.listStations());
+    }
+
+    @PostMapping("/stations")
+    public ApiResponse<Map<String, Object>> createStation(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) UpsertStationRequest request
+    ) {
+        return ApiResponse.ok(adminService.createStation(principal, request));
+    }
+
+    @PutMapping("/stations/{id}")
+    public ApiResponse<Map<String, Object>> updateStation(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable Long id,
+            @RequestBody(required = false) UpsertStationRequest request
+    ) {
+        return ApiResponse.ok(adminService.updateStation(principal, id, request));
     }
 
     @GetMapping("/staff")

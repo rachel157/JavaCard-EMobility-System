@@ -284,6 +284,15 @@ public class CustomerAppService {
 
     @Transactional(readOnly = true)
     public List<Map<String, Object>> listStationsWithVehicles() {
+        return listStationsWithVehicles(null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listStationsWithVehicles(Double userLat, Double userLng) {
+        boolean hasUserCoords = userLat != null && userLng != null
+                && userLat >= -90.0 && userLat <= 90.0
+                && userLng >= -180.0 && userLng <= 180.0;
+
         List<Station> stations = stationRepository.findAll();
         List<Vehicle> allVehicles = vehicleRepository.findAllByOrderByVehicleIdAsc();
 
@@ -315,6 +324,11 @@ public class CustomerAppService {
                 vDtos.add(vm);
             }
 
+            Double distanceKm = null;
+            if (hasUserCoords && st.getLatitude() != null && st.getLongitude() != null) {
+                distanceKm = Math.round(haversineKm(userLat, userLng, st.getLatitude(), st.getLongitude()) * 10.0) / 10.0;
+            }
+
             Map<String, Object> sm = new LinkedHashMap<>();
             sm.put("id", st.getId());
             sm.put("code", st.getCode());
@@ -322,12 +336,35 @@ public class CustomerAppService {
             sm.put("address", st.getAddress());
             sm.put("latitude", st.getLatitude());
             sm.put("longitude", st.getLongitude());
+            sm.put("distanceKm", distanceKm);
             sm.put("availableCount", availableCount);
             sm.put("totalCount", stationVehicles.size());
             sm.put("vehicles", vDtos);
             out.add(sm);
         }
+
+        if (hasUserCoords) {
+            out.sort((a, b) -> {
+                Double da = (Double) a.get("distanceKm");
+                Double db = (Double) b.get("distanceKm");
+                if (da == null && db == null) return 0;
+                if (da == null) return 1;
+                if (db == null) return -1;
+                return Double.compare(da, db);
+            });
+        }
         return out;
+    }
+
+    private static double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+        final double R = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
     }
 
     @Transactional(readOnly = true)

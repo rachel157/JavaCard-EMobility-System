@@ -136,6 +136,8 @@ export interface StationItem {
   code: string;
   name: string;
   address: string;
+  latitude?: number | null;
+  longitude?: number | null;
   status: string;
 }
 
@@ -280,6 +282,7 @@ export interface CustomerStationWithVehicles {
   address: string;
   latitude: number | null;
   longitude: number | null;
+  distanceKm?: number | null;
   availableCount: number;
   totalCount: number;
   vehicles: CustomerStationVehicle[];

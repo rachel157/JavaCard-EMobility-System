@@ -46,6 +46,15 @@ export default function CustomerMobileAppPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [avatarVersion, setAvatarVersion] = useState(1);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+
+  const buildStationsUrl = useCallback(
+    (coords: { lat: number; lng: number } | null) =>
+      coords
+        ? `/api/customer/stations?lat=${encodeURIComponent(coords.lat)}&lng=${encodeURIComponent(coords.lng)}`
+        : "/api/customer/stations",
+    []
+  );
 
   const loadAll = useCallback(
     async (isInitial: boolean) => {
@@ -68,7 +77,7 @@ export default function CustomerMobileAppPage() {
           apiRequest<CustomerStationWithVehicles[]>(
             "customer",
             "GET",
-            "/api/customer/stations"
+            buildStationsUrl(userCoords)
           ),
           apiRequest<CustomerAppTrip[]>(
             "customer",
@@ -93,31 +102,36 @@ export default function CustomerMobileAppPage() {
         setRefreshing(false);
       }
     },
-    [router]
+    [router, buildStationsUrl, userCoords]
   );
 
   useEffect(() => {
     void loadAll(true);
   }, [loadAll]);
 
-  const refreshStations = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const data = await apiRequest<CustomerStationWithVehicles[]>(
-        "customer",
-        "GET",
-        "/api/customer/stations"
-      );
-      setStations(data ?? []);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        router.replace("/app/login");
-        return;
+  const refreshStations = useCallback(
+    async (coordsOverride?: { lat: number; lng: number } | null) => {
+      const coordsToUse =
+        coordsOverride !== undefined ? coordsOverride : userCoords;
+      setRefreshing(true);
+      try {
+        const data = await apiRequest<CustomerStationWithVehicles[]>(
+          "customer",
+          "GET",
+          buildStationsUrl(coordsToUse)
+        );
+        setStations(data ?? []);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/app/login");
+          return;
+        }
+      } finally {
+        setRefreshing(false);
       }
-    } finally {
-      setRefreshing(false);
-    }
-  }, [router]);
+    },
+    [router, buildStationsUrl, userCoords]
+  );
 
   const refreshTrips = useCallback(async () => {
     setRefreshing(true);
@@ -253,6 +267,11 @@ export default function CustomerMobileAppPage() {
           <StationsTab
             stations={stations}
             loading={refreshing}
+            userCoords={userCoords}
+            onLocate={(coords) => {
+              setUserCoords(coords);
+              void refreshStations(coords);
+            }}
             onRefresh={() => void refreshStations()}
           />
         )}

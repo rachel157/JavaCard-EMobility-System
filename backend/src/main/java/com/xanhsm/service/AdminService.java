@@ -4,6 +4,7 @@ import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.CreateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
+import com.xanhsm.dto.UpsertStationRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
 import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Customer;
@@ -39,6 +40,7 @@ public class AdminService {
 
     private static final Set<String> VALID_ROLES = Set.of("STAFF", "ADMIN");
     private static final Set<String> VALID_VEHICLE_STATUSES = Set.of("AVAILABLE", "MAINTENANCE", "RENTED");
+    private static final Set<String> VALID_STATION_STATUSES = Set.of("ACTIVE", "INACTIVE");
 
     private final StationRepository stationRepository;
     private final StaffAccountRepository staffAccountRepository;
@@ -74,15 +76,113 @@ public class AdminService {
         List<Station> stations = stationRepository.findAll(Sort.by(Sort.Direction.ASC, "id"));
         List<Map<String, Object>> out = new ArrayList<>(stations.size());
         for (Station s : stations) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", s.getId());
-            m.put("code", s.getCode());
-            m.put("name", s.getName());
-            m.put("address", s.getAddress());
-            m.put("status", s.getStatus());
-            out.add(m);
+            out.add(mapStation(s));
         }
         return out;
+    }
+
+    @Transactional
+    public Map<String, Object> createStation(StaffPrincipal admin, UpsertStationRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin trạm.");
+        }
+        Map<String, String> errors = new LinkedHashMap<>();
+        String code = trim(req.code()).toUpperCase();
+        String name = trim(req.name());
+        String address = trim(req.address());
+        String status = req.status() == null || req.status().isBlank()
+                ? "ACTIVE" : req.status().trim().toUpperCase();
+
+        if (!code.matches("^[A-Z0-9_-]{3,32}$")) {
+            errors.put("code", "Mã trạm từ 3–32 ký tự (chữ in hoa, số, dấu - hoặc _).");
+        }
+        if (name.length() < 3 || name.length() > 120) {
+            errors.put("name", "Tên trạm phải từ 3 đến 120 ký tự.");
+        }
+        if (address.length() < 5 || address.length() > 255) {
+            errors.put("address", "Địa chỉ trạm phải từ 5 đến 255 ký tự.");
+        }
+        if (req.latitude() != null && (req.latitude() < -90.0 || req.latitude() > 90.0)) {
+            errors.put("latitude", "Vĩ độ phải nằm trong khoảng -90 đến 90.");
+        }
+        if (req.longitude() != null && (req.longitude() < -180.0 || req.longitude() > 180.0)) {
+            errors.put("longitude", "Kinh độ phải nằm trong khoảng -180 đến 180.");
+        }
+        if (!VALID_STATION_STATUSES.contains(status)) {
+            errors.put("status", "Trạng thái trạm chỉ nhận ACTIVE hoặc INACTIVE.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        if (stationRepository.findByCode(code).isPresent()) {
+            throw new FieldValidationException("code", "Mã trạm này đã tồn tại trong hệ thống.");
+        }
+
+        Station station = new Station();
+        station.setCode(code);
+        station.setName(name);
+        station.setAddress(address);
+        station.setLatitude(req.latitude());
+        station.setLongitude(req.longitude());
+        station.setStatus(status);
+        station.setCreatedAt(Instant.now());
+        Station saved = stationRepository.save(station);
+
+        writeAuditLog(null, admin, "CREATE_STATION", "Thêm trạm mới " + code + " (" + name + ")");
+        return mapStation(saved);
+    }
+
+    @Transactional
+    public Map<String, Object> updateStation(StaffPrincipal admin, Long stationId, UpsertStationRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập thông tin cập nhật trạm.");
+        }
+        Station station = stationRepository.findById(stationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy trạm."));
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        String name = trim(req.name());
+        String address = trim(req.address());
+        String status = req.status() == null || req.status().isBlank()
+                ? station.getStatus() : req.status().trim().toUpperCase();
+
+        if (name.length() < 3 || name.length() > 120) {
+            errors.put("name", "Tên trạm phải từ 3 đến 120 ký tự.");
+        }
+        if (address.length() < 5 || address.length() > 255) {
+            errors.put("address", "Địa chỉ trạm phải từ 5 đến 255 ký tự.");
+        }
+        if (req.latitude() != null && (req.latitude() < -90.0 || req.latitude() > 90.0)) {
+            errors.put("latitude", "Vĩ độ phải nằm trong khoảng -90 đến 90.");
+        }
+        if (req.longitude() != null && (req.longitude() < -180.0 || req.longitude() > 180.0)) {
+            errors.put("longitude", "Kinh độ phải nằm trong khoảng -180 đến 180.");
+        }
+        if (!VALID_STATION_STATUSES.contains(status)) {
+            errors.put("status", "Trạng thái trạm chỉ nhận ACTIVE hoặc INACTIVE.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        station.setName(name);
+        station.setAddress(address);
+        station.setLatitude(req.latitude());
+        station.setLongitude(req.longitude());
+        station.setStatus(status);
+        Station saved = stationRepository.save(station);
+
+        writeAuditLog(null, admin, "UPDATE_STATION", "Cập nhật trạm " + saved.getCode() + " (" + status + ")");
+        return mapStation(saved);
+    }
+
+    private Map<String, Object> mapStation(Station s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", s.getId());
+        m.put("code", s.getCode());
+        m.put("name", s.getName());
+        m.put("address", s.getAddress());
+        m.put("latitude", s.getLatitude());
+        m.put("longitude", s.getLongitude());
+        m.put("status", s.getStatus());
+        return m;
     }
 
     @Transactional(readOnly = true)
@@ -482,5 +582,9 @@ public class AdminService {
         log.setAction(action);
         log.setDetails(details);
         auditLogRepository.save(log);
+    }
+
+    private static String trim(String s) {
+        return s == null ? "" : s.trim();
     }
 }

@@ -8,6 +8,7 @@ import {
   CreditCard,
   History,
   Loader2,
+  MapPin,
   RefreshCw,
   Users,
 } from "lucide-react";
@@ -21,6 +22,10 @@ import {
   StaffManagementPanel,
   type CreateStaffPayload,
 } from "@/components/admin/StaffManagementPanel";
+import {
+  StationManagementPanel,
+  type StationUpsertPayload,
+} from "@/components/admin/StationManagementPanel";
 import { TripsAndAuditPanel } from "@/components/admin/TripsAndAuditPanel";
 import { ApiError, apiRequest, subscribeSync } from "@/lib/api";
 import type {
@@ -32,7 +37,7 @@ import type {
   TripsReport,
 } from "@/types/kiosk";
 
-type AdminTab = "fleet" | "staff" | "trips";
+type AdminTab = "fleet" | "stations" | "staff" | "trips";
 
 export default function AdminPortalPage() {
   const router = useRouter();
@@ -189,6 +194,31 @@ export default function AdminPortalPage() {
     showToast("success", `Đã cập nhật trạng thái xe ${vehicleId}.`);
   }
 
+  async function handleCreateStation(payload: StationUpsertPayload) {
+    await apiRequest<StationItem>(
+      "admin",
+      "POST",
+      "/api/admin/stations",
+      payload
+    );
+    await refreshAdminResources(true);
+    showToast("success", `Đã thêm trạm ${payload.name} thành công.`);
+  }
+
+  async function handleUpdateStation(
+    id: number,
+    payload: StationUpsertPayload
+  ) {
+    await apiRequest<StationItem>(
+      "admin",
+      "PUT",
+      `/api/admin/stations/${id}`,
+      payload
+    );
+    await refreshAdminResources(true);
+    showToast("success", "Đã cập nhật thông tin trạm thành công.");
+  }
+
   async function handleCreateStaff(payload: CreateStaffPayload) {
     await apiRequest<StaffAccountItem>(
       "admin",
@@ -277,6 +307,19 @@ export default function AdminPortalPage() {
 
             <button
               type="button"
+              onClick={() => setActiveTab("stations")}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "stations"
+                  ? "bg-[#00B5AD] text-white shadow-xs"
+                  : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#F0FBFA] hover:text-[#007F79]"
+              }`}
+            >
+              <MapPin className="h-4 w-4" />
+              <span>Quản lý trạm</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab("staff")}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
                 activeTab === "staff"
@@ -321,6 +364,15 @@ export default function AdminPortalPage() {
             busy={busy}
             onCreateVehicle={handleCreateVehicle}
             onUpdateVehicle={handleUpdateVehicle}
+          />
+        )}
+
+        {activeTab === "stations" && (
+          <StationManagementPanel
+            stations={stations}
+            busy={busy}
+            onCreateStation={handleCreateStation}
+            onUpdateStation={handleUpdateStation}
           />
         )}
 
