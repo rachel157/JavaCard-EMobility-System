@@ -181,7 +181,8 @@ public class StaffCardService {
             throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
         }
 
-        String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, code, fullName, dob, idNumber);
+        String nextCardUid = generateNextSequentialCardUid();
+        String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, code, fullName, dob, idNumber, nextCardUid);
 
         Customer savedCustomer = customerRepository.save(customer);
 
@@ -290,6 +291,20 @@ public class StaffCardService {
         m.put("inTray", cardGateway.isUidInTray(card.getCardUid()));
         m.put("heldBySide", cardGateway.getSlotHolderByUid(card.getCardUid()));
         return m;
+    }
+
+    private String generateNextSequentialCardUid() {
+        int maxSeq = 0;
+        for (Card existing : cardRepository.findAll()) {
+            String uid = existing.getCardUid();
+            if (uid != null && uid.matches("^XSM\\d{5}$")) {
+                int num = Integer.parseInt(uid.substring(3));
+                if (num > maxSeq) {
+                    maxSeq = num;
+                }
+            }
+        }
+        return String.format("XSM%05d", maxSeq + 1);
     }
 
     private void writeAuditLog(String cardUid, StaffPrincipal principal, String action, String details) {

@@ -343,9 +343,21 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
+        byte p1 = buf[ISO7816.OFFSET_P1];
+        if (p1 != (byte) 0x00 && p1 != (byte) 0x01) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
+        if (p1 == (byte) 0x01 && rem != (short) (infoBytesLen + CARD_UID_LEN)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
         JCSystem.beginTransaction();
-        random.setSeed(buf, off, lc);
-        random.generateData(cardUid, (short) 0, CARD_UID_LEN);
+        if (p1 == (byte) 0x01) {
+            Util.arrayCopy(buf, (short) (infoOff + infoBytesLen), cardUid, (short) 0, CARD_UID_LEN);
+        } else {
+            random.setSeed(buf, off, lc);
+            random.generateData(cardUid, (short) 0, CARD_UID_LEN);
+        }
         adminPuk.update(buf, pukOff, PUK_LEN);
         Util.arrayCopy(buf, infoOff, infoBuf, (short) 0, infoBytesLen);
         infoLen = infoBytesLen;

@@ -457,7 +457,7 @@ public class CardGatewayService {
         int tier = d[5] & 0xFF;
         int rentalStatus = d[6] & 0xFF;
         int pukTries = d[7] & 0xFF;
-        String cardUid = isIssued ? toCompactHex(d, 8, 8) : "";
+        String cardUid = isIssued ? decodeCardUid(d, 8, 8) : "";
         boolean hasAvatar = isIssued && getAvatarLength(side) > 0;
 
         Map<String, Object> m = new LinkedHashMap<>();
@@ -488,26 +488,50 @@ public class CardGatewayService {
             String dob,
             String idNumber
     ) {
+        return issueCard(side, puk, tier, customerId, fullName, dob, idNumber, null);
+    }
+
+    public synchronized String issueCard(
+            String side,
+            String puk,
+            int tier,
+            String customerId,
+            String fullName,
+            String dob,
+            String idNumber,
+            String explicitCardUid
+    ) {
         validatePuk(puk);
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
         byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
         byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
-        byte[] hostSeed = new byte[8];
-        SECURE_RANDOM.nextBytes(hostSeed);
+
+        int p1 = 0;
+        byte[] uidOrSeed = new byte[8];
+        if (explicitCardUid != null && !explicitCardUid.isBlank()) {
+            byte[] uidBytes = explicitCardUid.trim().getBytes(StandardCharsets.US_ASCII);
+            if (uidBytes.length != 8) {
+                throw new IllegalArgumentException("Mã thẻ ghi lên chip phải gồm đúng 8 ký tự.");
+            }
+            p1 = 1;
+            System.arraycopy(uidBytes, 0, uidOrSeed, 0, 8);
+        } else {
+            SECURE_RANDOM.nextBytes(uidOrSeed);
+        }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(pukBytes.length);
         out.write(pukBytes, 0, pukBytes.length);
         out.write(tier);
         out.write(infoBytes, 0, infoBytes.length);
-        out.write(hostSeed, 0, hostSeed.length);
+        out.write(uidOrSeed, 0, uidOrSeed.length);
 
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, 0, 0, out.toByteArray(), 256));
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, p1, 0, out.toByteArray(), 256));
         checkSw(r);
         byte[] d = r.getData();
-        String uid = toCompactHex(d, 0, d.length);
+        String uid = decodeCardUid(d, 0, d.length);
         ReaderContext ctx = ctxOf(side);
         if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
             ctx.selectedSlot.cardUid = uid;
@@ -515,6 +539,28 @@ public class CardGatewayService {
             ctx.selectedSlot.tierName = tierName(tier);
         }
         return uid;
+    }
+
+    private static String decodeCardUid(byte[] data, int off, int len) {
+        if (data == null || len <= 0 || off + len > data.length) {
+            return "";
+        }
+        boolean allAsciiCode = true;
+        for (int i = 0; i < len; i++) {
+            int b = data[off + i] & 0xFF;
+            boolean ok = (b >= 'A' && b <= 'Z')
+                    || (b >= '0' && b <= '9')
+                    || b == '-'
+                    || b == '_';
+            if (!ok) {
+                allAsciiCode = false;
+                break;
+            }
+        }
+        if (allAsciiCode) {
+            return new String(data, off, len, StandardCharsets.US_ASCII);
+        }
+        return toCompactHex(data, off, len);
     }
 
     public synchronized void createPin(String side, String pin) {
