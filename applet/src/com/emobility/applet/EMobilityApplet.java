@@ -217,6 +217,7 @@ public class EMobilityApplet extends Applet {
         avatarDecryptedFlag[0] = (byte) 0;
         Util.arrayFillNonAtomic(cryptoScratch, (short) 0, (short) cryptoScratch.length, (byte) 0);
         Util.arrayFillNonAtomic(infoTempBuf, (short) 0, (short) infoTempBuf.length, (byte) 0);
+        Util.arrayFillNonAtomic(avatarTempBuf, (short) 0, (short) avatarTempBuf.length, (byte) 0);
     }
 
     public void deselect() {
@@ -745,14 +746,17 @@ public class EMobilityApplet extends Applet {
         deriveKekFromPin(buf, oldOff, oldLen, pinSalt, (short) 0);
         unwrapMasterKey(cryptoScratch, (short) 32);
 
-        // Sinh salt mới & bọc lại bằng newPin
-        random.generateData(pinSalt, (short) 0, PIN_SALT_LEN);
-        deriveKekFromPin(buf, newOff, newLen, pinSalt, (short) 0);
+        // Sinh salt mới vào RAM tạm & bọc lại Master Key bằng newPin (chỉ ghi EEPROM trong transaction)
+        random.generateData(ramScratch, (short) 0, PIN_SALT_LEN);
+        deriveKekFromPin(buf, newOff, newLen, ramScratch, (short) 0);
 
         JCSystem.beginTransaction();
+        Util.arrayCopy(ramScratch, (short) 0, pinSalt, (short) 0, PIN_SALT_LEN);
         wrapMasterKey(cryptoScratch, (short) 32, wrappedMasterKey, (short) 0);
         userPin.update(buf, newOff, (byte) newLen);
         JCSystem.commitTransaction();
+
+        Util.arrayFillNonAtomic(ramScratch, (short) 0, PIN_SALT_LEN, (byte) 0);
 
         activeMasterKey.setKey(cryptoScratch, (short) 32);
         Util.arrayFillNonAtomic(cryptoScratch, (short) 32, AES_KEY_LEN, (byte) 0);

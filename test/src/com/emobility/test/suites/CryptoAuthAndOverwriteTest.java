@@ -135,5 +135,70 @@ public class CryptoAuthAndOverwriteTest {
                 }
             }
         });
+
+        ctx.run("Change PIN preserves encrypted info & avatar across logout and re-login", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    CardSimulator sim = Milestone1AppletTest.newSim();
+                    String uid16 = "ST01-261218-0009";
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x02, 0x01, 0x00,
+                            packExplicitIssue(null, "11223344", 1, "KH-PIN1", "Nguyễn Văn PIN", "15/06/1998", "001098009999", uid16),
+                            256)), "issue card");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
+
+                    byte[] avatar = new byte[300];
+                    for (int i = 0; i < avatar.length; i++) {
+                        avatar[i] = (byte) ((i * 31 + 7) & 0xFF);
+                    }
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x23, 0x01, 0x00, Arrays.copyOfRange(avatar, 0, 200))), "SET_AVATAR chunk 1");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x23, 0x02, 0x00, Arrays.copyOfRange(avatar, 200, 300))), "SET_AVATAR chunk 2");
+
+                    // Read avatar to populate avatarTempBuf, then logout
+                    ResponseAPDU av1 = sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0x00, 0x00, 256));
+                    ctx.assertSw(0x9000, av1, "GET_AVATAR chunk 1");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x03, 0, 0)), "INS_LOGOUT");
+
+                    // Unauthenticated GET_AVATAR must fail after logout
+                    ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0x00, 0x00, 256)),
+                            "GET_AVATAR rejected after logout");
+
+                    // Re-verify, change PIN, logout, verify with new PIN
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN before change");
+                    ByteArrayOutputStream cp = new ByteArrayOutputStream();
+                    cp.write(6);
+                    cp.write("123456".getBytes(StandardCharsets.US_ASCII));
+                    cp.write(6);
+                    cp.write("654321".getBytes(StandardCharsets.US_ASCII));
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x12, 0, 0, cp.toByteArray())), "CHANGE_PIN");
+
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x03, 0, 0)), "INS_LOGOUT after change");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "654321".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN with new PIN");
+
+                    ResponseAPDU infoAfter = sim.transmitCommand(new CommandAPDU(0x80, 0x21, 0, 0, 256));
+                    ctx.assertSw(0x9000, infoAfter, "GET_INFO after PIN change");
+                    ctx.assertEquals(1, infoAfter.getData()[0] & 0xFF, "tier preserved");
+
+                    ResponseAPDU avChunk1 = sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0x00, 0x00, 256));
+                    ResponseAPDU avChunk2 = sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0x00, 200, 256));
+                    ctx.assertSw(0x9000, avChunk1, "GET_AVATAR chunk 1 after PIN change");
+                    ctx.assertSw(0x9000, avChunk2, "GET_AVATAR chunk 2 after PIN change");
+                    ByteArrayOutputStream readBack = new ByteArrayOutputStream();
+                    readBack.write(avChunk1.getData());
+                    readBack.write(avChunk2.getData());
+                    ctx.assertTrue(Arrays.equals(avatar, readBack.toByteArray()), "avatar bytes preserved after PIN change");
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        });
     }
 }
