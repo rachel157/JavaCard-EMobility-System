@@ -15,6 +15,7 @@ import {
   validatePuk,
   validateUsername,
 } from "./validation.ts";
+import { generateSecurePuk } from "./puk.ts";
 
 test("validateCustomerCode accepts valid codes and rejects invalid ones", () => {
   assert.equal(validateCustomerCode("KH-001"), null);
@@ -142,4 +143,14 @@ test("validateOptionalEmail allows empty values and validates non-empty emails",
   assert.ok(validateOptionalEmail("user@domain"));
   assert.ok(validateOptionalEmail("@domain.com"));
   assert.ok(validateOptionalEmail("user @domain.com"));
+});
+
+test("generateSecurePuk produces unbiased 8-digit numeric strings", () => {
+  const seen = new Set();
+  for (let i = 0; i < 50; i++) {
+    const puk = generateSecurePuk();
+    assert.match(puk, /^\d{8}$/);
+    seen.add(puk);
+  }
+  assert.ok(seen.size >= 45);
 });

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { AlertCircle, CreditCard, Eye, EyeOff, Loader2, Sparkles } from "lucide-react";
 import { AvatarUploader } from "@/components/AvatarUploader";
 import { ApiError } from "@/lib/api";
+import { generateSecurePuk } from "@/lib/puk";
 import {
   validateCustomerCode,
   validateDob,
@@ -24,13 +25,6 @@ export interface IssueCardPayload {
 export interface CardIssuancePanelProps {
   busy?: boolean;
   onIssue: (payload: IssueCardPayload, avatarFile: File | null) => Promise<void>;
-}
-
-function generateRandomPuk(): string {
-  const digits = Array.from({ length: 8 }, () =>
-    Math.floor(Math.random() * 10).toString()
-  );
-  return digits.join("");
 }
 
 export function CardIssuancePanel({
@@ -364,7 +358,7 @@ export function CardIssuancePanel({
                   type="button"
                   disabled={disabled}
                   onClick={() => {
-                    setPuk(generateRandomPuk());
+                    setPuk(generateSecurePuk());
                     clearFieldError("puk");
                   }}
                   className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-[#00B5AD]/40 bg-[#E6F8F7] px-3 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-60"

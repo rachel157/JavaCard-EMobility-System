@@ -258,7 +258,9 @@ export function StaffManagementPanel({
                   const nextRole = e.target.value === "ADMIN" ? "ADMIN" : "STAFF";
                   setRole(nextRole);
                   clearError("stationId");
-                  if (nextRole === "STAFF" && !stationId && stations[0]?.id) {
+                  if (nextRole === "ADMIN") {
+                    setStationId("");
+                  } else if (!stationId && stations[0]?.id) {
                     setStationId(String(stations[0].id));
                   }
                 }}

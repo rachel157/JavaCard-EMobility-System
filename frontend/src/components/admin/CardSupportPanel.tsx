@@ -16,6 +16,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { generateSecurePuk } from "@/lib/puk";
 import {
   validateCustomerCode,
   validateDob,
@@ -44,12 +45,6 @@ export interface CardSupportPanelProps {
   onUnblockPin: (puk: string) => Promise<void>;
   onUpdateTier: (tier: number, puk: string) => Promise<void>;
   onOverwriteCard?: (payload: OverwriteCardPayload) => Promise<void>;
-}
-
-function generateRandomPuk(): string {
-  return Array.from({ length: 8 }, () =>
-    Math.floor(Math.random() * 10).toString()
-  ).join("");
 }
 
 export function CardSupportPanel({
@@ -634,7 +629,7 @@ export function CardSupportPanel({
                       type="button"
                       disabled={overwriting}
                       onClick={() => {
-                        setOvNewPuk(generateRandomPuk());
+                        setOvNewPuk(generateSecurePuk());
                         setOvFieldErrors((p) => ({ ...p, puk: "" }));
                       }}
                       className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-[#00B5AD]/40 bg-[#E6F8F7] px-2.5 text-xs font-semibold text-[#007F79] hover:bg-[#D1F2F0]"
