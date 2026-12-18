@@ -92,9 +92,15 @@ public class KioskService {
             Map<String, Object> fetchedStatus = cardGateway.getCardStatus(resolvedSide);
             String connectedUid = String.valueOf(fetchedStatus.getOrDefault("cardUid", ""));
             if (!connectedUid.isEmpty()) {
-                cardRepository.findByCardUid(connectedUid)
-                        .ifPresent(c -> fetchedStatus.put("dbStatus", c.getStatus()));
+                cardRepository.findByCardUid(connectedUid).ifPresent(c -> {
+                    fetchedStatus.put("dbStatus", c.getStatus());
+                    fetchedStatus.put("hasPublicKey", c.getPublicKey() != null && !c.getPublicKey().isBlank());
+                    if (!Boolean.TRUE.equals(fetchedStatus.get("authenticated")) && c.isHasAvatar()) {
+                        fetchedStatus.put("hasAvatar", true);
+                    }
+                });
             }
+            fetchedStatus.put("cryptoMode", "AES-128-CBC + RSA-1024");
             cardStatus = fetchedStatus;
             boolean authenticated = Boolean.TRUE.equals(fetchedStatus.get("authenticated"));
             boolean hasInfo = Boolean.TRUE.equals(fetchedStatus.get("hasInfo"));
@@ -147,18 +153,45 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> createPin(String side, PinRequest req) {
-        assertCardActive(side);
+        assertCardActiveAndAuthentic(side);
         String pin = req != null ? req.pin() : null;
         ValidationRules.validatePin(pin);
         cardGateway.createPin(side, pin);
-        String cardUid = syncCardPinState(side);
-        logCustomerAction(cardUid, "CREATE_PIN", "Thiết lập mã PIN mới");
+
+        // Nếu tạo lại PIN sau khi Admin mở khóa PUK (chip đã xóa dữ liệu mã hóa cũ theo Phương án 1),
+        // tự động đồng bộ lại hồ sơ & ảnh đại diện từ CSDL xuống chip để mã hóa bằng Master Key mới.
+        Map<String, Object> postStatus = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(postStatus.getOrDefault("cardUid", ""));
+        if (!Boolean.TRUE.equals(postStatus.get("hasInfo")) && !cardUid.isEmpty()) {
+            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+                Customer customer = card.getCustomer();
+                cardGateway.verifyPin(side, pin);
+                try {
+                    cardGateway.saveInfo(
+                            side,
+                            customer.getCustomerCode(),
+                            customer.getFullName(),
+                            customer.getDob(),
+                            customer.getIdNumber()
+                    );
+                    byte[] avatarBytes = customer.getAvatarBytes();
+                    if (avatarBytes != null && avatarBytes.length > 0) {
+                        cardGateway.setAvatar(side, avatarBytes);
+                    }
+                } finally {
+                    cardGateway.logout(side);
+                }
+            });
+        }
+
+        cardUid = syncCardPinState(side);
+        logCustomerAction(cardUid, "CREATE_PIN", "Thiết lập mã PIN mới & sinh Master Key AES-128");
         return buildState(side);
     }
 
     @Transactional(noRollbackFor = { IllegalArgumentException.class, IllegalStateException.class })
     public Map<String, Object> verifyPin(String side, PinRequest req) {
-        assertCardActive(side);
+        assertCardActiveAndAuthentic(side);
         String pin = req != null ? req.pin() : null;
         ValidationRules.validatePin(pin);
         try {
@@ -173,7 +206,7 @@ public class KioskService {
 
     @Transactional(noRollbackFor = { IllegalArgumentException.class, IllegalStateException.class })
     public Map<String, Object> changePin(String side, ChangePinRequest req) {
-        assertCardActive(side);
+        assertCardActiveAndAuthentic(side);
         String oldPin = req != null ? req.oldPin() : null;
         String newPin = req != null ? req.newPin() : null;
 
@@ -211,7 +244,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> saveInfo(String side, UpdateInfoRequest req) {
-        assertCardActive(side);
+        assertCardActiveAndAuthentic(side);
         if (req == null) {
             throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
         }
@@ -269,7 +302,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> uploadAvatar(String side, MultipartFile file) {
-        assertCardActive(side);
+        assertCardActiveAndAuthentic(side);
         byte[] jpegBytes = avatarImageService.compressForChip(file);
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
@@ -309,7 +342,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> rentVehicle(String side, RentRequest req) {
-        assertCardActive(side);
+        assertCardActiveAndAuthentic(side);
         if (req == null || req.vehicleId() == null || req.vehicleId().isBlank()) {
             throw new FieldValidationException("vehicleId", "Vui lòng chọn xe điện cần thuê.");
         }
@@ -359,6 +392,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> returnVehicle(String side, ReturnRequest req) {
+        verifyCardAuthenticityOnly(side);
         if (req == null || !Boolean.TRUE.equals(req.dockLocked())) {
             throw new IllegalStateException("Vui lòng khóa xe chắc chắn vào trạm sạc trước khi trả xe.");
         }
@@ -465,7 +499,7 @@ public class KioskService {
         return cardUid;
     }
 
-    private void assertCardActive(String side) {
+    private void assertCardActiveAndAuthentic(String side) {
         if (!cardGateway.isConnected(side)) {
             return;
         }
@@ -481,6 +515,25 @@ public class KioskService {
             }
             if ("DELETED".equalsIgnoreCase(card.getStatus())) {
                 throw new IllegalStateException("Thẻ này đã bị thu hồi/xóa khỏi hệ thống.");
+            }
+            if (card.getPublicKey() != null && !card.getPublicKey().isBlank()) {
+                cardGateway.verifyCardChallenge(side, card.getPublicKey());
+            }
+        });
+    }
+
+    private void verifyCardAuthenticityOnly(String side) {
+        if (!cardGateway.isConnected(side)) {
+            return;
+        }
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        if (cardUid.isEmpty()) {
+            return;
+        }
+        cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+            if (card.getPublicKey() != null && !card.getPublicKey().isBlank()) {
+                cardGateway.verifyCardChallenge(side, card.getPublicKey());
             }
         });
     }

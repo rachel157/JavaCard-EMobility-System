@@ -3,10 +3,13 @@
 import React, { useMemo, useState } from "react";
 import {
   CreditCard,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Plug,
   Search,
+  ShieldCheck,
   Trash2,
   Unlock,
 } from "lucide-react";
@@ -78,9 +81,14 @@ export function CardListTable({
   onDeleteCard,
 }: CardListTableProps) {
   const [query, setQuery] = useState("");
+  const [revealedPukUids, setRevealedPukUids] = useState<Record<string, boolean>>({});
   const [pendingDeleteCard, setPendingDeleteCard] =
     useState<IssuedCardRecord | null>(null);
   const [mutatingUid, setMutatingUid] = useState<string | null>(null);
+
+  function toggleRevealPuk(cardUid: string) {
+    setRevealedPukUids((prev) => ({ ...prev, [cardUid]: !prev[cardUid] }));
+  }
 
   const filteredCards = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -263,7 +271,13 @@ export function CardListTable({
                       </div>
                     </td>
                     <td className="px-4 py-3 font-mono font-semibold text-[#0F172A]">
-                      {c.cardUid}
+                      <div>{c.cardUid}</div>
+                      {c.hasPublicKey && (
+                        <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-[#007F79]">
+                          <ShieldCheck className="h-3 w-3" />
+                          RSA-1024 · AES-128
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 font-medium text-[#475569]">
                       {c.customerId}
@@ -289,7 +303,21 @@ export function CardListTable({
                     <td className="px-4 py-3">{cardStatusBadge}</td>
                     <td className="px-4 py-3">{pinBadge}</td>
                     <td className="px-4 py-3 font-mono font-semibold text-[#007F79]">
-                      {c.puk}
+                      <div className="inline-flex items-center gap-1.5">
+                        <span>{revealedPukUids[c.cardUid] ? c.puk : "••••••••"}</span>
+                        <button
+                          type="button"
+                          aria-label={revealedPukUids[c.cardUid] ? "Ẩn mã PUK" : "Hiện mã PUK"}
+                          onClick={() => toggleRevealPuk(c.cardUid)}
+                          className="rounded-md p-1 text-[#64748B] transition hover:bg-[#E6F8F7] hover:text-[#007F79]"
+                        >
+                          {revealedPukUids[c.cardUid] ? (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">

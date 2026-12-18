@@ -27,8 +27,11 @@ public class Card {
     @Column(name = "tier", nullable = false)
     private short tier = 0;
 
-    @Column(name = "puk_code", nullable = false, length = 8)
+    @Column(name = "puk_code", nullable = false, length = 255)
     private String pukCode;
+
+    @Column(name = "public_key", columnDefinition = "TEXT")
+    private String publicKey;
 
     @Column(name = "has_pin", nullable = false)
     private boolean hasPin = false;
@@ -107,6 +110,14 @@ public class Card {
 
     public void setPukCode(String pukCode) {
         this.pukCode = pukCode;
+    }
+
+    public String getPublicKey() {
+        return publicKey;
+    }
+
+    public void setPublicKey(String publicKey) {
+        this.publicKey = publicKey;
     }
 
     public boolean isHasPin() {

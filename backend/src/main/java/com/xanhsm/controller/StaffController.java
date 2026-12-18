@@ -2,6 +2,7 @@ package com.xanhsm.controller;
 
 import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.IssueCardRequest;
+import com.xanhsm.dto.OverwriteCardRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
@@ -57,6 +58,14 @@ public class StaffController {
             @RequestBody(required = false) IssueCardRequest request
     ) {
         return ApiResponse.ok(staffCardService.issueCard(principal, request));
+    }
+
+    @PostMapping("/cards/overwrite")
+    public ApiResponse<Map<String, Object>> overwriteCard(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) OverwriteCardRequest request
+    ) {
+        return ApiResponse.ok(staffCardService.overwriteCard(principal, request));
     }
 
     @PostMapping("/unblock")

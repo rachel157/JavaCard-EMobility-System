@@ -150,8 +150,8 @@ class StaffAdminIntegrationTest {
                 .andReturn();
 
         String uid2 = readData(issue2).path("issued").path("cardUid").asText();
-        assertThat(uid1).isEqualTo("XSM00001");
-        assertThat(uid2).isEqualTo("XSM00002");
+        assertThat(uid1).matches("^ST01-\\d{6}-0001$");
+        assertThat(uid2).matches("^ST01-\\d{6}-0002$");
 
         Card card1 = cardRepository.findByCardUid(uid1).orElseThrow();
         Card card2 = cardRepository.findByCardUid(uid2).orElseThrow();

@@ -12,6 +12,7 @@ import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
+import com.xanhsm.service.PukCryptoService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -37,6 +38,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
     private final PasswordEncoder passwordEncoder;
+    private final PukCryptoService pukCryptoService;
 
     public DemoDataSeeder(
             StationRepository stationRepository,
@@ -45,7 +47,8 @@ public class DemoDataSeeder implements ApplicationRunner {
             CardRepository cardRepository,
             RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            PukCryptoService pukCryptoService
     ) {
         this.stationRepository = stationRepository;
         this.staffAccountRepository = staffAccountRepository;
@@ -54,6 +57,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
         this.passwordEncoder = passwordEncoder;
+        this.pukCryptoService = pukCryptoService;
     }
 
     @Override
@@ -171,7 +175,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             card.setStation(station);
             card.setIssuedBy(issuer != null ? issuer.getId() : null);
             card.setTier(tier);
-            card.setPukCode(puk);
+            card.setPukCode(pukCryptoService.encryptPuk(uid, puk));
             card.setHasPin(hasPin);
             card.setPinLocked(pinLocked);
             card.setPinTries((short) 3);

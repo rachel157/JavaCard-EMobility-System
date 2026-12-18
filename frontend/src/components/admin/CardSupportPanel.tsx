@@ -4,15 +4,36 @@ import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   Award,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
+  RefreshCcw,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Unlock,
   UserCheck,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
-import { validatePuk } from "@/lib/validation";
+import {
+  validateCustomerCode,
+  validateDob,
+  validateFullName,
+  validateIdNumber,
+  validatePuk,
+} from "@/lib/validation";
 import type { CardStatus, IssuedCardRecord } from "@/types/kiosk";
+
+export interface OverwriteCardPayload {
+  oldPuk: string;
+  customerId: string;
+  fullName: string;
+  dob: string;
+  idNumber: string;
+  tier: number;
+  puk: string;
+}
 
 export interface CardSupportPanelProps {
   card: CardStatus;
@@ -22,6 +43,13 @@ export interface CardSupportPanelProps {
   busy?: boolean;
   onUnblockPin: (puk: string) => Promise<void>;
   onUpdateTier: (tier: number, puk: string) => Promise<void>;
+  onOverwriteCard?: (payload: OverwriteCardPayload) => Promise<void>;
+}
+
+function generateRandomPuk(): string {
+  return Array.from({ length: 8 }, () =>
+    Math.floor(Math.random() * 10).toString()
+  ).join("");
 }
 
 export function CardSupportPanel({
@@ -32,7 +60,9 @@ export function CardSupportPanel({
   busy = false,
   onUnblockPin,
   onUpdateTier,
+  onOverwriteCard,
 }: CardSupportPanelProps) {
+  const [showBannerPuk, setShowBannerPuk] = useState(false);
   const [unblockPuk, setUnblockPuk] = useState("");
   const [unblockError, setUnblockError] = useState<string | null>(null);
   const [unblocking, setUnblocking] = useState(false);
@@ -42,6 +72,18 @@ export function CardSupportPanel({
   const [tierError, setTierError] = useState<string | null>(null);
   const [updatingTier, setUpdatingTier] = useState(false);
 
+  const [showOverwriteForm, setShowOverwriteForm] = useState(false);
+  const [ovCustomerId, setOvCustomerId] = useState("");
+  const [ovFullName, setOvFullName] = useState("");
+  const [ovDob, setOvDob] = useState("");
+  const [ovIdNumber, setOvIdNumber] = useState("");
+  const [ovTier, setOvTier] = useState<number>(0);
+  const [ovNewPuk, setOvNewPuk] = useState("");
+  const [ovOldPuk, setOvOldPuk] = useState("");
+  const [ovFieldErrors, setOvFieldErrors] = useState<Record<string, string>>({});
+  const [ovFormError, setOvFormError] = useState<string | null>(null);
+  const [overwriting, setOverwriting] = useState(false);
+
   useEffect(() => {
     setNewTier(card.tier);
   }, [card.cardUid, card.tier]);
@@ -50,6 +92,7 @@ export function CardSupportPanel({
     if (prefilledPuk) {
       setUnblockPuk(prefilledPuk);
       setTierPuk(prefilledPuk);
+      setOvOldPuk(prefilledPuk);
       setUnblockError(null);
       setTierError(null);
     }
@@ -59,8 +102,67 @@ export function CardSupportPanel({
     if (!currentCardRecord?.puk) return;
     setUnblockPuk(currentCardRecord.puk);
     setTierPuk(currentCardRecord.puk);
+    setOvOldPuk(currentCardRecord.puk);
     setUnblockError(null);
     setTierError(null);
+  }
+
+  async function handleOverwriteSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!onOverwriteCard) return;
+    setOvFormError(null);
+
+    const errors: Record<string, string> = {};
+    const codeErr = validateCustomerCode(ovCustomerId);
+    if (codeErr) errors.customerId = codeErr;
+    const nameErr = validateFullName(ovFullName);
+    if (nameErr) errors.fullName = nameErr;
+    const dobErr = validateDob(ovDob);
+    if (dobErr) errors.dob = dobErr;
+    const idErr = validateIdNumber(ovIdNumber);
+    if (idErr) errors.idNumber = idErr;
+    const newPukErr = validatePuk(ovNewPuk);
+    if (newPukErr) errors.puk = newPukErr;
+
+    const resolvedOldPuk = (ovOldPuk || currentCardRecord?.puk || "").trim();
+    const oldPukErr = validatePuk(resolvedOldPuk);
+    if (oldPukErr) errors.oldPuk = oldPukErr;
+
+    if (Object.keys(errors).length > 0) {
+      setOvFieldErrors(errors);
+      return;
+    }
+
+    setOvFieldErrors({});
+    setOverwriting(true);
+    try {
+      await onOverwriteCard({
+        oldPuk: resolvedOldPuk,
+        customerId: ovCustomerId.trim(),
+        fullName: ovFullName.trim(),
+        dob: ovDob.trim(),
+        idNumber: ovIdNumber.trim(),
+        tier: ovTier,
+        puk: ovNewPuk.trim(),
+      });
+      setOvCustomerId("");
+      setOvFullName("");
+      setOvDob("");
+      setOvIdNumber("");
+      setOvTier(0);
+      setOvNewPuk("");
+      setOvOldPuk("");
+      setShowOverwriteForm(false);
+    } catch (e) {
+      if (e instanceof ApiError) {
+        if (e.fieldErrors) setOvFieldErrors(e.fieldErrors);
+        setOvFormError(e.message);
+      } else {
+        setOvFormError("Không thể ghi đè thẻ. Vui lòng thử lại.");
+      }
+    } finally {
+      setOverwriting(false);
+    }
   }
 
   async function handleUnblockSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -131,15 +233,38 @@ export function CardSupportPanel({
                 <span className="rounded-full bg-[#00B5AD] px-2.5 py-0.5 text-[11px] font-semibold text-white">
                   {currentCardRecord.tierName}
                 </span>
+                {currentCardRecord.hasPublicKey && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#059669]">
+                    <ShieldCheck className="h-3 w-3" />
+                    RSA-1024 · AES-128
+                  </span>
+                )}
               </div>
-              <p className="mt-1 text-xs text-[#475569]">
-                Mã thẻ:{" "}
-                <span className="font-mono font-semibold text-[#0F172A]">
-                  {currentCardRecord.cardUid}
-                </span>{" "}
-                · Mã mở khóa (PUK):{" "}
-                <span className="font-mono font-semibold text-[#007F79]">
-                  {currentCardRecord.puk}
+              <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[#475569]">
+                <span>
+                  Mã thẻ:{" "}
+                  <span className="font-mono font-semibold text-[#0F172A]">
+                    {currentCardRecord.cardUid}
+                  </span>
+                </span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  Mã mở khóa (PUK):{" "}
+                  <span className="font-mono font-semibold text-[#007F79]">
+                    {showBannerPuk ? currentCardRecord.puk : "••••••••"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={showBannerPuk ? "Ẩn mã PUK" : "Hiện mã PUK"}
+                    onClick={() => setShowBannerPuk((v) => !v)}
+                    className="rounded p-0.5 text-[#64748B] hover:text-[#007F79]"
+                  >
+                    {showBannerPuk ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                 </span>
               </p>
             </div>
@@ -212,7 +337,7 @@ export function CardSupportPanel({
               </label>
               <input
                 id="support-unblock-puk"
-                type="text"
+                type="password"
                 inputMode="numeric"
                 maxLength={8}
                 value={unblockPuk}
@@ -302,7 +427,7 @@ export function CardSupportPanel({
               </label>
               <input
                 id="support-tier-puk"
-                type="text"
+                type="password"
                 inputMode="numeric"
                 maxLength={8}
                 value={tierPuk}
@@ -346,6 +471,229 @@ export function CardSupportPanel({
           </form>
         </div>
       </div>
+
+      {onOverwriteCard && (
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FEF2F2] text-[#DC2626]">
+                <RefreshCcw className="h-5 w-5" />
+              </span>
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  Ghi đè / Cấp lại thẻ mới trên phôi cũ
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  Thu hồi bản ghi thẻ cũ, sinh cặp khóa RSA-1024 mới, mã thẻ mới theo đơn vị/ngày và ghi thông tin chủ thẻ mới lên chip.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={busy || overwriting || card.renting || card.pukLocked}
+              onClick={() => setShowOverwriteForm((v) => !v)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#DC2626]/35 bg-[#FEF2F2] px-4 text-xs font-semibold text-[#DC2626] transition hover:bg-[#FEE2E2] disabled:opacity-50"
+            >
+              <RefreshCcw className="h-3.5 w-3.5" />
+              <span>{showOverwriteForm ? "Đóng biểu mẫu ghi đè" : "Ghi đè thẻ này"}</span>
+            </button>
+          </div>
+
+          {card.renting && (
+            <p className="mt-3 text-xs font-medium text-[#B45309]">
+              Không thể ghi đè khi thẻ đang trong giao dịch thuê xe chưa hoàn tất.
+            </p>
+          )}
+
+          {showOverwriteForm && !card.renting && (
+            <form onSubmit={handleOverwriteSubmit} noValidate className="mt-5 border-t border-[#E2E8F0] pt-5">
+              {ovFormError && (
+                <div className="mb-4 flex items-start gap-2 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-medium text-[#991B1B]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{ovFormError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    Mã KH mới *
+                  </label>
+                  <input
+                    type="text"
+                    value={ovCustomerId}
+                    disabled={overwriting}
+                    placeholder="VD: KH-NEW01"
+                    onChange={(e) => {
+                      setOvCustomerId(e.target.value);
+                      setOvFieldErrors((p) => ({ ...p, customerId: "" }));
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  />
+                  {ovFieldErrors.customerId && (
+                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.customerId}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    Họ và tên mới *
+                  </label>
+                  <input
+                    type="text"
+                    value={ovFullName}
+                    disabled={overwriting}
+                    placeholder="Nguyễn Văn B"
+                    onChange={(e) => {
+                      setOvFullName(e.target.value);
+                      setOvFieldErrors((p) => ({ ...p, fullName: "" }));
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  />
+                  {ovFieldErrors.fullName && (
+                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.fullName}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    Ngày sinh (DD/MM/YYYY) *
+                  </label>
+                  <input
+                    type="text"
+                    value={ovDob}
+                    disabled={overwriting}
+                    placeholder="15/08/2000"
+                    onChange={(e) => {
+                      setOvDob(e.target.value);
+                      setOvFieldErrors((p) => ({ ...p, dob: "" }));
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  />
+                  {ovFieldErrors.dob && (
+                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.dob}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    CCCD / GPLX *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={ovIdNumber}
+                    disabled={overwriting}
+                    placeholder="9 hoặc 12 chữ số"
+                    onChange={(e) => {
+                      setOvIdNumber(e.target.value);
+                      setOvFieldErrors((p) => ({ ...p, idNumber: "" }));
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  />
+                  {ovFieldErrors.idNumber && (
+                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.idNumber}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    Gói thành viên mới *
+                  </label>
+                  <select
+                    value={ovTier}
+                    disabled={overwriting}
+                    onChange={(e) => setOvTier(Number(e.target.value))}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  >
+                    <option value={0}>Thường (0%)</option>
+                    <option value={1}>Vé tháng (-20%)</option>
+                    <option value={2}>VIP (-40%)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    Mã PUK mới (8 số) *
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={8}
+                      value={ovNewPuk}
+                      disabled={overwriting}
+                      placeholder="8 chữ số"
+                      onChange={(e) => {
+                        setOvNewPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
+                        setOvFieldErrors((p) => ({ ...p, puk: "" }));
+                      }}
+                      className="h-10 min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={overwriting}
+                      onClick={() => {
+                        setOvNewPuk(generateRandomPuk());
+                        setOvFieldErrors((p) => ({ ...p, puk: "" }));
+                      }}
+                      className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-[#00B5AD]/40 bg-[#E6F8F7] px-2.5 text-xs font-semibold text-[#007F79] hover:bg-[#D1F2F0]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Ngẫu nhiên</span>
+                    </button>
+                  </div>
+                  {ovFieldErrors.puk && (
+                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.puk}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                    Mã PUK thẻ cũ (xác nhận ghi đè) *
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={ovOldPuk}
+                    disabled={overwriting}
+                    placeholder="Tự dùng PUK hiện tại nếu để trống"
+                    onChange={(e) => {
+                      setOvOldPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
+                      setOvFieldErrors((p) => ({ ...p, oldPuk: "" }));
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  />
+                  {ovFieldErrors.oldPuk && (
+                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.oldPuk}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={overwriting}
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#DC2626] px-5 text-xs font-semibold text-white transition hover:bg-[#B91C1C] disabled:opacity-60"
+                >
+                  {overwriting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Đang ghi đè thẻ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCcw className="h-4 w-4" />
+                      <span>Xác nhận ghi đè &amp; cấp mã mới</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
     </section>
   );
 }

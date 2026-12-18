@@ -3,6 +3,7 @@ package com.xanhsm.service;
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.IssueCardRequest;
+import com.xanhsm.dto.OverwriteCardRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
@@ -24,6 +25,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +38,8 @@ import java.util.Optional;
 public class StaffCardService {
 
     private static final String ADMIN_SIDE = "admin";
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final DateTimeFormatter UID_DATE_FMT = DateTimeFormatter.ofPattern("yyMMdd");
     private static final String STATUS_ACTIVE = "ACTIVE";
     private static final String STATUS_LOCKED = "LOCKED";
     private static final String STATUS_DELETED = "DELETED";
@@ -45,6 +51,7 @@ public class StaffCardService {
     private final CardGatewayService cardGateway;
     private final KioskService kioskService;
     private final AdminService adminService;
+    private final PukCryptoService pukCryptoService;
     private final StationRepository stationRepository;
     private final CustomerRepository customerRepository;
     private final CardRepository cardRepository;
@@ -56,6 +63,7 @@ public class StaffCardService {
             CardGatewayService cardGateway,
             KioskService kioskService,
             AdminService adminService,
+            PukCryptoService pukCryptoService,
             StationRepository stationRepository,
             CustomerRepository customerRepository,
             CardRepository cardRepository,
@@ -66,6 +74,7 @@ public class StaffCardService {
         this.cardGateway = cardGateway;
         this.kioskService = kioskService;
         this.adminService = adminService;
+        this.pukCryptoService = pukCryptoService;
         this.stationRepository = stationRepository;
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
@@ -223,8 +232,9 @@ public class StaffCardService {
         }
 
         Station issuingStation = resolveIssuingStation(principal);
-        String nextCardUid = generateNextSequentialCardUid();
+        String nextCardUid = generateStructuredCardUid(issuingStation);
         String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, code, fullName, dob, idNumber, nextCardUid);
+        String publicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
         Customer savedCustomer = customerRepository.save(customer);
 
@@ -233,7 +243,8 @@ public class StaffCardService {
         card.setCustomer(savedCustomer);
         card.setStation(issuingStation);
         card.setTier((short) tier);
-        card.setPukCode(resolvedPuk);
+        card.setPukCode(pukCryptoService.encryptPuk(cardUid, resolvedPuk));
+        card.setPublicKey(publicKeyBase64);
         card.setHasPin(false);
         card.setPinLocked(false);
         card.setPinTries((short) 3);
@@ -246,11 +257,147 @@ public class StaffCardService {
                 cardUid,
                 principal,
                 "ISSUE_CARD",
-                "Phát hành thẻ cho " + fullName + " (" + code + ") - Hạng " + CardGatewayService.tierName(tier)
+                "Phát hành thẻ " + cardUid + " (RSA-1024 + AES-128) cho " + fullName + " (" + code + ") - Hạng " + CardGatewayService.tierName(tier)
         );
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("issued", mapCard(card));
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> overwriteCard(StaffPrincipal principal, OverwriteCardRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin ghi đè thẻ.");
+        }
+        if (!cardGateway.isConnected(ADMIN_SIDE)) {
+            throw new IllegalStateException("Vui lòng cắm thẻ cần ghi đè tại Quầy Nhân viên.");
+        }
+
+        Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
+        if (!Boolean.TRUE.equals(preStatus.get("isIssued"))) {
+            throw new IllegalStateException("Thẻ hiện tại là phôi trắng. Vui lòng dùng chức năng Phát hành thẻ mới.");
+        }
+        if (Boolean.TRUE.equals(preStatus.get("renting"))) {
+            throw new IllegalStateException("Không thể ghi đè thẻ đang có giao dịch thuê xe chưa hoàn tất.");
+        }
+
+        String oldCardUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
+        Optional<Card> oldCardOpt = oldCardUid.isEmpty() ? Optional.empty() : cardRepository.findByCardUid(oldCardUid);
+        if (oldCardOpt.isPresent()) {
+            Card oldCard = oldCardOpt.get();
+            assertCardInStaffScope(principal, oldCard);
+            if (rentalSessionRepository.existsByCardUidAndStatus(oldCardUid, "ACTIVE")
+                    || vehicleRepository.existsByCurrentCardUid(oldCardUid)) {
+                throw new IllegalStateException("Không thể ghi đè thẻ đang có giao dịch thuê xe chưa hoàn tất.");
+            }
+        }
+
+        String code = req.customerId() != null ? req.customerId().trim() : null;
+        String fullName = req.fullName() != null ? req.fullName().trim() : null;
+        String dob = req.dob() != null ? req.dob().trim() : null;
+        String idNumber = req.idNumber() != null ? req.idNumber().trim() : null;
+        String rawOldPuk = req.oldPuk() != null ? req.oldPuk().trim() : "";
+        String rawNewPuk = req.puk() != null ? req.puk().trim() : "";
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validateCustomerCode("customerId", code, errors);
+        ValidationRules.validateFullName("fullName", fullName, errors);
+        ValidationRules.validateDob("dob", dob, errors);
+        ValidationRules.validateIdNumber("idNumber", idNumber, errors);
+        if (req.tier() == null || req.tier() < 0 || req.tier() > 2) {
+            errors.put("tier", ERR_INVALID_TIER);
+        }
+
+        String resolvedOldPuk;
+        if (!rawOldPuk.isEmpty()) {
+            ValidationRules.validatePuk("oldPuk", rawOldPuk, errors);
+            resolvedOldPuk = rawOldPuk;
+        } else if (oldCardOpt.isPresent()) {
+            resolvedOldPuk = pukCryptoService.decryptPuk(oldCardUid, oldCardOpt.get().getPukCode());
+        } else {
+            errors.put("oldPuk", "Vui lòng nhập mã PUK hiện tại (8 chữ số) của thẻ cũ để xác nhận ghi đè.");
+            resolvedOldPuk = "";
+        }
+
+        String resolvedNewPuk;
+        if (rawNewPuk.isEmpty()) {
+            resolvedNewPuk = CardGatewayService.generateRandomPuk();
+        } else {
+            ValidationRules.validatePuk("puk", rawNewPuk, errors);
+            resolvedNewPuk = rawNewPuk;
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        int tier = req.tier();
+
+        Optional<Customer> byCode = customerRepository.findByCustomerCode(code);
+        Optional<Customer> byId = customerRepository.findByIdNumber(idNumber);
+        Customer customer;
+        if (byCode.isEmpty() && byId.isEmpty()) {
+            customer = new Customer();
+            customer.setCustomerCode(code);
+            customer.setFullName(fullName);
+            customer.setDob(dob);
+            customer.setIdNumber(idNumber);
+        } else if (byCode.isPresent() && byId.isPresent()
+                && byCode.get().getId().equals(byId.get().getId())) {
+            customer = byCode.get();
+            customer.setFullName(fullName);
+            customer.setDob(dob);
+        } else {
+            Map<String, String> conflictErrors = new LinkedHashMap<>();
+            if (byCode.isPresent()) {
+                conflictErrors.put("customerId", ERR_DUPLICATE_CONFLICT);
+            }
+            if (byId.isPresent()) {
+                conflictErrors.put("idNumber", ERR_DUPLICATE_CONFLICT);
+            }
+            throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
+        }
+
+        Station issuingStation = resolveIssuingStation(principal);
+        String newCardUid = generateStructuredCardUid(issuingStation);
+        String writtenUid = cardGateway.overwriteCard(
+                ADMIN_SIDE, resolvedOldPuk, resolvedNewPuk, tier, code, fullName, dob, idNumber, newCardUid
+        );
+        String newPublicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
+
+        if (oldCardOpt.isPresent()) {
+            Card oldCard = oldCardOpt.get();
+            oldCard.setStatus(STATUS_DELETED);
+            cardRepository.save(oldCard);
+        }
+
+        Customer savedCustomer = customerRepository.save(customer);
+
+        Card newCard = new Card();
+        newCard.setCardUid(writtenUid);
+        newCard.setCustomer(savedCustomer);
+        newCard.setStation(issuingStation);
+        newCard.setTier((short) tier);
+        newCard.setPukCode(pukCryptoService.encryptPuk(writtenUid, resolvedNewPuk));
+        newCard.setPublicKey(newPublicKeyBase64);
+        newCard.setHasPin(false);
+        newCard.setPinLocked(false);
+        newCard.setPinTries((short) 3);
+        newCard.setHasAvatar(false);
+        newCard.setStatus(STATUS_ACTIVE);
+        newCard.setIssuedBy(principal != null ? principal.id() : null);
+        newCard = cardRepository.save(newCard);
+
+        writeAuditLog(
+                writtenUid,
+                principal,
+                "OVERWRITE_CARD",
+                "Ghi đè thẻ cũ " + oldCardUid + " -> thẻ mới " + writtenUid + " cho " + fullName + " (" + code + ")"
+        );
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("issued", mapCard(newCard));
+        result.put("replacedCardUid", oldCardUid);
         result.put("state", kioskService.buildState(ADMIN_SIDE));
         result.put("admin", getStaffSnapshot(principal));
         return result;
@@ -515,7 +662,8 @@ public class StaffCardService {
         m.put("idNumber", customer.getIdNumber());
         m.put("tier", (int) card.getTier());
         m.put("tierName", CardGatewayService.tierName(card.getTier()));
-        m.put("puk", card.getPukCode());
+        m.put("puk", pukCryptoService.decryptPuk(card.getCardUid(), card.getPukCode()));
+        m.put("hasPublicKey", card.getPublicKey() != null && !card.getPublicKey().isBlank());
         m.put("hasPin", card.isHasPin());
         m.put("pinLocked", card.isPinLocked());
         m.put("pinTries", (int) card.getPinTries());
@@ -529,18 +677,45 @@ public class StaffCardService {
         return m;
     }
 
-    private String generateNextSequentialCardUid() {
+    /**
+     * Sinh mã thẻ 16 ký tự có cấu trúc: <Đơn vị 4 ký tự>-<YYMMDD>-<Số thứ tự 4 chữ số>
+     * Ví dụ: ST01-261218-0001 (Trạm ST-HN-01, ngày 18/12/2026, thẻ thứ 1 trong ngày).
+     */
+    private String generateStructuredCardUid(Station station) {
+        String unitCode = resolveUnitCode4(station);
+        String datePart = LocalDate.now(VN_ZONE).format(UID_DATE_FMT);
+        String prefix = unitCode + "-" + datePart + "-";
+
         int maxSeq = 0;
         for (Card existing : cardRepository.findAll()) {
             String uid = existing.getCardUid();
-            if (uid != null && uid.matches("^XSM\\d{5}$")) {
-                int num = Integer.parseInt(uid.substring(3));
-                if (num > maxSeq) {
-                    maxSeq = num;
+            if (uid != null && uid.startsWith(prefix) && uid.length() == 16) {
+                String tail = uid.substring(12);
+                if (tail.matches("^\\d{4}$")) {
+                    int num = Integer.parseInt(tail);
+                    if (num > maxSeq) {
+                        maxSeq = num;
+                    }
                 }
             }
         }
-        return String.format("XSM%05d", maxSeq + 1);
+        return prefix + String.format("%04d", maxSeq + 1);
+    }
+
+    private static String resolveUnitCode4(Station station) {
+        if (station == null || station.getCode() == null || station.getCode().isBlank()) {
+            return "ST00";
+        }
+        String raw = station.getCode().trim().toUpperCase();
+        // Ví dụ: "ST-HN-01" -> "ST01", "ST-HN-12" -> "ST12"
+        if (raw.matches("^ST-[A-Z]{2}-\\d{2}$")) {
+            return "ST" + raw.substring(raw.length() - 2);
+        }
+        String alnum = raw.replaceAll("[^A-Z0-9]", "");
+        if (alnum.length() >= 4) {
+            return alnum.substring(0, 4);
+        }
+        return String.format("%-4s", alnum).replace(' ', '0');
     }
 
     private void writeAuditLog(String cardUid, StaffPrincipal principal, String action, String details) {

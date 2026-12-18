@@ -14,9 +14,17 @@ import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 import javax.smartcardio.TerminalFactory;
 import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.spec.RSAPublicKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -491,8 +499,8 @@ public class CardGatewayService {
         int tier = d[5] & 0xFF;
         int rentalStatus = d[6] & 0xFF;
         int pukTries = d[7] & 0xFF;
-        String cardUid = isIssued ? decodeCardUid(d, 8, 8) : "";
-        boolean hasAvatar = isIssued && getAvatarLength(side) > 0;
+        String cardUid = isIssued ? decodeCardUid(d, 8, d.length - 8) : "";
+        boolean hasAvatar = isIssued && (!hasPin || validated) && getAvatarLength(side) > 0;
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("isIssued", isIssued);
@@ -543,14 +551,14 @@ public class CardGatewayService {
         byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
 
         int p1 = 0;
-        byte[] uidOrSeed = new byte[8];
+        byte[] uidOrSeed = new byte[16];
         if (explicitCardUid != null && !explicitCardUid.isBlank()) {
             byte[] uidBytes = explicitCardUid.trim().getBytes(StandardCharsets.US_ASCII);
-            if (uidBytes.length != 8) {
-                throw new IllegalArgumentException("Mã thẻ ghi lên chip phải gồm đúng 8 ký tự.");
+            if (uidBytes.length != 16) {
+                throw new IllegalArgumentException("Mã thẻ ghi lên chip phải gồm đúng 16 ký tự.");
             }
             p1 = 1;
-            System.arraycopy(uidBytes, 0, uidOrSeed, 0, 8);
+            System.arraycopy(uidBytes, 0, uidOrSeed, 0, 16);
         } else {
             SECURE_RANDOM.nextBytes(uidOrSeed);
         }
@@ -573,6 +581,103 @@ public class CardGatewayService {
             ctx.selectedSlot.tierName = tierName(tier);
         }
         return uid;
+    }
+
+    public synchronized String overwriteCard(
+            String side,
+            String oldPuk,
+            String newPuk,
+            int tier,
+            String customerId,
+            String fullName,
+            String dob,
+            String idNumber,
+            String explicitCardUid16
+    ) {
+        validatePuk(oldPuk);
+        validatePuk(newPuk);
+        if (tier < 0 || tier > 2) {
+            throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
+        }
+        if (explicitCardUid16 == null || explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII).length != 16) {
+            throw new IllegalArgumentException("Mã thẻ ghi đè lên chip phải gồm đúng 16 ký tự.");
+        }
+        byte[] oldPukBytes = oldPuk.getBytes(StandardCharsets.US_ASCII);
+        byte[] newPukBytes = newPuk.getBytes(StandardCharsets.US_ASCII);
+        byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
+        byte[] uidBytes = explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(oldPukBytes, 0, oldPukBytes.length);
+        out.write(newPukBytes.length);
+        out.write(newPukBytes, 0, newPukBytes.length);
+        out.write(tier);
+        out.write(infoBytes, 0, infoBytes.length);
+        out.write(uidBytes, 0, uidBytes.length);
+
+        // P1 = 0x03 (bit 0x01 explicit 16B UID + bit 0x02 OVERWRITE mode)
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, 0x03, 0, out.toByteArray(), 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        String uid = decodeCardUid(d, 0, d.length);
+        ReaderContext ctx = ctxOf(side);
+        if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
+            ctx.selectedSlot.cardUid = uid;
+            ctx.selectedSlot.ownerName = fullName == null ? "" : fullName.trim();
+            ctx.selectedSlot.tierName = tierName(tier);
+        }
+        return uid;
+    }
+
+    public synchronized String getCardPublicKeyBase64(String side) {
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x04, 0, 0, 256));
+        checkSw(r);
+        byte[] data = r.getData();
+        if (data.length < 6) {
+            throw new IllegalStateException("Không thể đọc khóa công khai RSA từ thẻ.");
+        }
+        try {
+            int modLen = ((data[0] & 0xFF) << 8) | (data[1] & 0xFF);
+            byte[] modBytes = Arrays.copyOfRange(data, 2, 2 + modLen);
+            int expOff = 2 + modLen;
+            int expLen = ((data[expOff] & 0xFF) << 8) | (data[expOff + 1] & 0xFF);
+            byte[] expBytes = Arrays.copyOfRange(data, expOff + 2, expOff + 2 + expLen);
+
+            RSAPublicKeySpec spec = new RSAPublicKeySpec(new BigInteger(1, modBytes), new BigInteger(1, expBytes));
+            PublicKey pubKey = KeyFactory.getInstance("RSA").generatePublic(spec);
+            return Base64.getEncoder().encodeToString(pubKey.getEncoded());
+        } catch (Exception ex) {
+            throw new IllegalStateException("Không thể giải mã khóa công khai RSA từ thẻ.", ex);
+        }
+    }
+
+    public synchronized void verifyCardChallenge(String side, String expectedPublicKeyBase64) {
+        if (expectedPublicKeyBase64 == null || expectedPublicKeyBase64.isBlank()) {
+            return;
+        }
+        byte[] challenge = new byte[32];
+        SECURE_RANDOM.nextBytes(challenge);
+
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x05, 0, 0, challenge, 256));
+        checkSw(r);
+        byte[] sigBytes = r.getData();
+
+        try {
+            byte[] keyBytes = Base64.getDecoder().decode(expectedPublicKeyBase64);
+            PublicKey pubKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(keyBytes));
+            Signature verifier = Signature.getInstance("SHA1withRSA");
+            verifier.initVerify(pubKey);
+            verifier.update(challenge);
+            if (!verifier.verify(sigBytes)) {
+                throw new IllegalStateException(
+                        "Xác thực chữ ký số RSA của thẻ thất bại! Thẻ không hợp lệ hoặc có dấu hiệu giả mạo.");
+            }
+        } catch (IllegalStateException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalStateException(
+                    "Xác thực chữ ký số RSA của thẻ thất bại! Vui lòng kiểm tra lại thẻ.", ex);
+        }
     }
 
     private static String decodeCardUid(byte[] data, int off, int len) {

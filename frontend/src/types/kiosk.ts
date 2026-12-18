@@ -33,6 +33,9 @@ export interface CardStatus {
   rentalStatus: number;
   renting: boolean;
   cardUid: string;
+  dbStatus?: string;
+  hasPublicKey?: boolean;
+  cryptoMode?: string;
 }
 
 export interface CustomerInfo {
@@ -113,6 +116,7 @@ export interface IssuedCardRecord {
   tier: number;
   tierName: string;
   puk: string;
+  hasPublicKey?: boolean;
   hasPin: boolean;
   pinLocked: boolean;
   pinTries: number;

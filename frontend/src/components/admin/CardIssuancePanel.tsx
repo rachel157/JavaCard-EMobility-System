@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertCircle, CreditCard, Loader2, Sparkles } from "lucide-react";
+import { AlertCircle, CreditCard, Eye, EyeOff, Loader2, Sparkles } from "lucide-react";
 import { AvatarUploader } from "@/components/AvatarUploader";
 import { ApiError } from "@/lib/api";
 import {
@@ -43,6 +43,7 @@ export function CardIssuancePanel({
   const [dob, setDob] = useState("");
   const [idNumber, setIdNumber] = useState("");
   const [puk, setPuk] = useState("");
+  const [showPuk, setShowPuk] = useState(false);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
 
@@ -331,24 +332,34 @@ export function CardIssuancePanel({
                 Mã mở khóa (PUK) <span className="text-[#EF4444]">*</span>
               </label>
               <div className="flex gap-2">
-                <input
-                  id="issue-puk"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={8}
-                  value={puk}
-                  disabled={disabled}
-                  placeholder="8 chữ số"
-                  onChange={(e) => {
-                    setPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
-                    clearFieldError("puk");
-                  }}
-                  className={`h-10 min-w-0 flex-1 rounded-xl border bg-white px-3.5 font-mono text-sm tracking-wider text-[#0F172A] transition placeholder:font-sans placeholder:tracking-normal placeholder:text-[#94A3B8] focus:outline-none disabled:opacity-60 ${
-                    fieldErrors.puk
-                      ? "border-[#EF4444] focus:border-[#EF4444]"
-                      : "border-[#E2E8F0] focus:border-[#00B5AD]"
-                  }`}
-                />
+                <div className="relative min-w-0 flex-1">
+                  <input
+                    id="issue-puk"
+                    type={showPuk ? "text" : "password"}
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={puk}
+                    disabled={disabled}
+                    placeholder="8 chữ số"
+                    onChange={(e) => {
+                      setPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
+                      clearFieldError("puk");
+                    }}
+                    className={`h-10 w-full rounded-xl border bg-white pr-9 pl-3.5 font-mono text-sm tracking-wider text-[#0F172A] transition placeholder:font-sans placeholder:tracking-normal placeholder:text-[#94A3B8] focus:outline-none disabled:opacity-60 ${
+                      fieldErrors.puk
+                        ? "border-[#EF4444] focus:border-[#EF4444]"
+                        : "border-[#E2E8F0] focus:border-[#00B5AD]"
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPuk ? "Ẩn mã PUK" : "Hiện mã PUK"}
+                    onClick={() => setShowPuk((v) => !v)}
+                    className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#64748B] hover:text-[#007F79]"
+                  >
+                    {showPuk ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
                 <button
                   type="button"
                   disabled={disabled}

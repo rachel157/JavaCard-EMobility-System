@@ -24,7 +24,10 @@ import {
   type IssueCardPayload,
 } from "@/components/admin/CardIssuancePanel";
 import { CardListTable } from "@/components/admin/CardListTable";
-import { CardSupportPanel } from "@/components/admin/CardSupportPanel";
+import {
+  CardSupportPanel,
+  type OverwriteCardPayload,
+} from "@/components/admin/CardSupportPanel";
 import {
   FleetTable,
   type VehicleUpsertPayload,
@@ -395,6 +398,25 @@ export default function StaffCounterPage() {
     showToast("success", "Đã cập nhật gói thành viên cho thẻ thành công.");
   }
 
+  async function handleOverwriteCard(payload: OverwriteCardPayload) {
+    const res = await apiRequest<IssueCardResponse>(
+      "admin",
+      "POST",
+      "/api/staff/cards/overwrite",
+      payload
+    );
+    applyKioskState(res.state);
+    setSnapshot(res.admin);
+    setIssuedBanner(res.issued);
+    setPrefilledPuk(res.issued.puk);
+    setPrefillVersion((v) => v + 1);
+    await refreshCounterData(true);
+    showToast(
+      "success",
+      `Đã ghi đè thẻ thành công! Mã thẻ mới: ${res.issued.cardUid} (${res.issued.fullName}).`
+    );
+  }
+
   async function handleLockCard(cardUid: string) {
     try {
       const res = await apiRequest<StaffCardActionResponse>(
@@ -660,11 +682,7 @@ export default function StaffCounterPage() {
                       <span className="font-mono font-bold">
                         {issuedBanner.cardUid}
                       </span>{" "}
-                      · Mã mở khóa (PUK):{" "}
-                      <span className="font-mono font-bold">
-                        {issuedBanner.puk}
-                      </span>
-                      . Rút thẻ và hướng dẫn khách sang Trạm Khách Hàng để tự tạo mã PIN lần đầu.
+                      · Khóa RSA-1024 đã lưu CSDL · PUK đã mã hóa bảo mật (xem trong bảng danh sách thẻ khi cần). Rút thẻ và hướng dẫn khách sang Trạm Khách Hàng để tự tạo mã PIN lần đầu.
                     </p>
                   </div>
                 </div>
@@ -761,6 +779,7 @@ export default function StaffCounterPage() {
                 busy={busy}
                 onUnblockPin={handleUnblockPin}
                 onUpdateTier={handleUpdateTier}
+                onOverwriteCard={handleOverwriteCard}
               />
             )}
 
