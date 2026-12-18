@@ -205,33 +205,7 @@ public class StaffCardService {
         ValidationRules.throwIfErrors(errors);
 
         int tier = req.tier();
-
-        // Duplicate customer rule
-        Optional<Customer> byCode = customerRepository.findByCustomerCode(code);
-        Optional<Customer> byId = customerRepository.findByIdNumber(idNumber);
-
-        Customer customer;
-        if (byCode.isEmpty() && byId.isEmpty()) {
-            customer = new Customer();
-            customer.setCustomerCode(code);
-            customer.setFullName(fullName);
-            customer.setDob(dob);
-            customer.setIdNumber(idNumber);
-        } else if (byCode.isPresent() && byId.isPresent()
-                && byCode.get().getId().equals(byId.get().getId())) {
-            customer = byCode.get();
-            customer.setFullName(fullName);
-            customer.setDob(dob);
-        } else {
-            Map<String, String> conflictErrors = new LinkedHashMap<>();
-            if (byCode.isPresent()) {
-                conflictErrors.put("customerId", ERR_DUPLICATE_CONFLICT);
-            }
-            if (byId.isPresent()) {
-                conflictErrors.put("idNumber", ERR_DUPLICATE_CONFLICT);
-            }
-            throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
-        }
+        Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber);
 
         Station issuingStation = resolveIssuingStation(principal);
         String nextCardUid = generateStructuredCardUid(issuingStation);
@@ -334,31 +308,7 @@ public class StaffCardService {
         ValidationRules.throwIfErrors(errors);
 
         int tier = req.tier();
-
-        Optional<Customer> byCode = customerRepository.findByCustomerCode(code);
-        Optional<Customer> byId = customerRepository.findByIdNumber(idNumber);
-        Customer customer;
-        if (byCode.isEmpty() && byId.isEmpty()) {
-            customer = new Customer();
-            customer.setCustomerCode(code);
-            customer.setFullName(fullName);
-            customer.setDob(dob);
-            customer.setIdNumber(idNumber);
-        } else if (byCode.isPresent() && byId.isPresent()
-                && byCode.get().getId().equals(byId.get().getId())) {
-            customer = byCode.get();
-            customer.setFullName(fullName);
-            customer.setDob(dob);
-        } else {
-            Map<String, String> conflictErrors = new LinkedHashMap<>();
-            if (byCode.isPresent()) {
-                conflictErrors.put("customerId", ERR_DUPLICATE_CONFLICT);
-            }
-            if (byId.isPresent()) {
-                conflictErrors.put("idNumber", ERR_DUPLICATE_CONFLICT);
-            }
-            throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
-        }
+        Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber);
 
         Station issuingStation = resolveIssuingStation(principal);
         String newCardUid = generateStructuredCardUid(issuingStation);
@@ -620,6 +570,35 @@ public class StaffCardService {
             );
         }
         return adminService.updateVehicle(principal, vehicleId, effectiveReq);
+    }
+
+    private Customer resolveOrCreateCustomer(String code, String fullName, String dob, String idNumber) {
+        Optional<Customer> byCode = customerRepository.findByCustomerCode(code);
+        Optional<Customer> byId = customerRepository.findByIdNumber(idNumber);
+
+        if (byCode.isEmpty() && byId.isEmpty()) {
+            Customer customer = new Customer();
+            customer.setCustomerCode(code);
+            customer.setFullName(fullName);
+            customer.setDob(dob);
+            customer.setIdNumber(idNumber);
+            return customer;
+        }
+        if (byCode.isPresent() && byId.isPresent()
+                && byCode.get().getId().equals(byId.get().getId())) {
+            Customer customer = byCode.get();
+            customer.setFullName(fullName);
+            customer.setDob(dob);
+            return customer;
+        }
+        Map<String, String> conflictErrors = new LinkedHashMap<>();
+        if (byCode.isPresent()) {
+            conflictErrors.put("customerId", ERR_DUPLICATE_CONFLICT);
+        }
+        if (byId.isPresent()) {
+            conflictErrors.put("idNumber", ERR_DUPLICATE_CONFLICT);
+        }
+        throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
     }
 
     private Card findCardForStaff(StaffPrincipal principal, String cardUid) {

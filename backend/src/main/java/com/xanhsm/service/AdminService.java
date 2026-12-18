@@ -450,9 +450,17 @@ public class AdminService {
     public Map<String, Object> getTripsReport() {
         List<RentalSession> sessions = rentalSessionRepository.findAllByOrderByCheckoutAtDesc();
 
-        Map<Long, Customer> customerMap = new LinkedHashMap<>();
-        for (Customer c : customerRepository.findAll()) {
-            customerMap.put(c.getId(), c);
+        Set<Long> customerIds = new java.util.HashSet<>();
+        for (RentalSession s : sessions) {
+            if (s.getCustomerId() != null) {
+                customerIds.add(s.getCustomerId());
+            }
+        }
+        Map<Long, String[]> customerSummaryMap = new LinkedHashMap<>();
+        if (!customerIds.isEmpty()) {
+            for (Object[] row : customerRepository.findSummariesByIds(customerIds)) {
+                customerSummaryMap.put((Long) row[0], new String[] { (String) row[1], (String) row[2] });
+            }
         }
 
         Map<Long, Station> stationMap = new LinkedHashMap<>();
@@ -475,15 +483,15 @@ public class AdminService {
                 totalRevenue += s.getFinalFee();
             }
 
-            Customer customer = customerMap.get(s.getCustomerId());
+            String[] customerSummary = customerSummaryMap.get(s.getCustomerId());
             Station startStation = s.getStartStationId() != null ? stationMap.get(s.getStartStationId()) : null;
             Station endStation = s.getEndStationId() != null ? stationMap.get(s.getEndStationId()) : null;
 
             Map<String, Object> tm = new LinkedHashMap<>();
             tm.put("id", s.getId());
             tm.put("customerId", s.getCustomerId());
-            tm.put("customerCode", customer != null ? customer.getCustomerCode() : null);
-            tm.put("customerName", customer != null ? customer.getFullName() : null);
+            tm.put("customerCode", customerSummary != null ? customerSummary[0] : null);
+            tm.put("customerName", customerSummary != null ? customerSummary[1] : null);
             tm.put("cardUid", s.getCardUid());
             tm.put("vehicleId", s.getVehicleId());
             tm.put("batterySerial", s.getBatterySerial());

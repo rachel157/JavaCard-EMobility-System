@@ -23,7 +23,7 @@ import javacardx.crypto.Cipher;
  *  - Định danh thẻ 16 byte có cấu trúc: <Đơn vị>-<YYMMDD>-<Thứ tự> (VD: ST01-261218-0001).
  *  - Cặp khóa bất đối xứng RSA-1024 tự sinh trên chip khi phát hành/ghi đè:
  *      + INS 0x04 (GET_PUBLIC_KEY)  : Xuất RSA Public Key lưu lên CSDL.
- *      + INS 0x05 (SIGN_CHALLENGE)  : Ký Challenge ngẫu nhiên bằng RSA-SHA256 để xác thực thẻ.
+ *      + INS 0x05 (SIGN_CHALLENGE)  : Ký Challenge ngẫu nhiên bằng RSA-SHA1 (shortcut: jCardSim 3.0.4 chưa hỗ trợ ALG_RSA_SHA_256_PKCS1).
  *  - Mã hóa dữ liệu nhạy cảm (Thông tin cá nhân & Ảnh đại diện) bằng AES-128-CBC + IV ngẫu nhiên:
  *      + Master Key (16B) tự sinh ngẫu nhiên trong RAM khi tạo PIN, KHÔNG BAO GIỜ lưu bản rõ trong EEPROM.
  *      + Master Key chỉ được bọc (wrap) bằng KEK_PIN = KDF(PIN, pinSalt) (Iterated SHA-256).
@@ -592,7 +592,7 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, (short) (expOff + 2 + expLen));
     }
 
-    // INS 0x05: Ký Challenge ngẫu nhiên bằng RSA-SHA256 (Challenge-Response Authentication)
+    // INS 0x05: Ký Challenge ngẫu nhiên bằng RSA-SHA1 (Challenge-Response Authentication)
     private void handleSignChallenge(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);

@@ -462,6 +462,19 @@ public class KioskService {
                 .map(s -> vehicleRepository.findByStationIdOrderByVehicleIdAsc(s.getId()))
                 .orElseGet(vehicleRepository::findAllByOrderByVehicleIdAsc);
 
+        List<String> rentedUids = new ArrayList<>();
+        for (Vehicle v : vehicles) {
+            if (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank()) {
+                rentedUids.add(v.getCurrentCardUid());
+            }
+        }
+        Map<String, String> ownerByUid = new LinkedHashMap<>();
+        if (!rentedUids.isEmpty()) {
+            for (Card c : cardRepository.findByCardUidInWithCustomer(rentedUids)) {
+                ownerByUid.put(c.getCardUid(), c.getCustomer().getFullName());
+            }
+        }
+
         List<Map<String, Object>> out = new ArrayList<>(vehicles.size());
         for (Vehicle v : vehicles) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -471,13 +484,9 @@ public class KioskService {
             m.put("batterySoc", v.getBatterySoc());
             m.put("status", v.getStatus());
             m.put("rentedByUid", v.getCurrentCardUid());
-
-            String rentedByName = null;
-            if (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank()) {
-                rentedByName = cardRepository.findByCardUid(v.getCurrentCardUid())
-                        .map(c -> c.getCustomer().getFullName())
-                        .orElse(null);
-            }
+            String rentedByName = (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank())
+                    ? ownerByUid.get(v.getCurrentCardUid())
+                    : null;
             m.put("rentedByName", rentedByName);
             m.put("rentedAt", v.getRentedAt() != null ? v.getRentedAt().toString() : null);
             out.add(m);

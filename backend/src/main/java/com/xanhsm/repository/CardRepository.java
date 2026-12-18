@@ -5,12 +5,16 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 public interface CardRepository extends JpaRepository<Card, String> {
 
     Optional<Card> findByCardUid(String cardUid);
+
+    @Query("SELECT c FROM Card c JOIN FETCH c.customer WHERE c.cardUid IN :cardUids")
+    List<Card> findByCardUidInWithCustomer(@Param("cardUids") Collection<String> cardUids);
 
     @Query("SELECT MAX(c.cardUid) FROM Card c WHERE c.cardUid LIKE CONCAT(:prefix, '%')")
     Optional<String> findMaxCardUidByPrefix(@Param("prefix") String prefix);

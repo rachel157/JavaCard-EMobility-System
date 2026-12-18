@@ -173,7 +173,7 @@ public class CustomerAppService {
         Map<String, Object> activeRental = null;
 
         Map<Long, String> stationNames = loadStationNames();
-        Map<String, String> vehicleModels = loadVehicleModels();
+        Map<String, String> vehicleModels = loadVehicleModels(sessions);
 
         for (RentalSession s : sessions) {
             if ("ACTIVE".equalsIgnoreCase(s.getStatus()) && activeRental == null) {
@@ -371,7 +371,7 @@ public class CustomerAppService {
     public List<Map<String, Object>> listCustomerTrips(Long customerId) {
         List<RentalSession> sessions = rentalSessionRepository.findByCustomerIdOrderByCheckoutAtDesc(customerId);
         Map<Long, String> stationNames = loadStationNames();
-        Map<String, String> vehicleModels = loadVehicleModels();
+        Map<String, String> vehicleModels = loadVehicleModels(sessions);
         List<Map<String, Object>> out = new ArrayList<>();
         for (RentalSession s : sessions) {
             out.add(mapTrip(s, stationNames, vehicleModels));
@@ -387,9 +387,18 @@ public class CustomerAppService {
         return map;
     }
 
-    private Map<String, String> loadVehicleModels() {
+    private Map<String, String> loadVehicleModels(List<RentalSession> sessions) {
         Map<String, String> map = new LinkedHashMap<>();
-        for (Vehicle v : vehicleRepository.findAll()) {
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (RentalSession s : sessions) {
+            if (s.getVehicleId() != null && !s.getVehicleId().isBlank()) {
+                ids.add(s.getVehicleId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return map;
+        }
+        for (Vehicle v : vehicleRepository.findAllById(ids)) {
             map.put(v.getVehicleId(), v.getModel());
         }
         return map;
