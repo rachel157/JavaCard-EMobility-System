@@ -58,7 +58,6 @@ public class StaffCardService {
     private final VehicleRepository vehicleRepository;
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
-    private final Object uidGenLock = new Object();
 
     public StaffCardService(
             CardGatewayService cardGateway,
@@ -685,19 +684,21 @@ public class StaffCardService {
      * Ví dụ: ST01-261218-0001 (Trạm ST-HN-01, ngày 18/12/2026, thẻ thứ 1 trong ngày).
      */
     private String generateStructuredCardUid(Station station) {
+        // Khóa dòng Station đến hết @Transactional để ngăn trùng mã thẻ khi 2 nhân viên cùng cấp thẻ song song
+        if (station != null && station.getId() != null) {
+            stationRepository.findByIdForUpdate(station.getId());
+        }
         String unitCode = resolveUnitCode4(station);
         String datePart = LocalDate.now(VN_ZONE).format(UID_DATE_FMT);
         String prefix = unitCode + "-" + datePart + "-";
 
-        synchronized (uidGenLock) {
-            int maxSeq = cardRepository.findMaxCardUidByPrefix(prefix)
-                    .filter(uid -> uid.length() == 16 && uid.startsWith(prefix))
-                    .map(uid -> uid.substring(12))
-                    .filter(tail -> tail.matches("^\\d{4}$"))
-                    .map(Integer::parseInt)
-                    .orElse(0);
-            return prefix + String.format("%04d", maxSeq + 1);
-        }
+        int maxSeq = cardRepository.findMaxCardUidByPrefix(prefix)
+                .filter(uid -> uid.length() == 16 && uid.startsWith(prefix))
+                .map(uid -> uid.substring(12))
+                .filter(tail -> tail.matches("^\\d{4}$"))
+                .map(Integer::parseInt)
+                .orElse(0);
+        return prefix + String.format("%04d", maxSeq + 1);
     }
 
     private static String resolveUnitCode4(Station station) {

@@ -141,6 +141,9 @@ class CardCryptoAndOverwriteIntegrationTest {
                 .path("data").path("issued").path("cardUid").asText();
         assertThat(uid2).isEqualTo("ST01-" + expectedDate + "-0002");
         assertThat(cardRepository.findMaxCardUidByPrefix("ST01-" + expectedDate + "-")).contains(uid2);
+        var stationLockMethod = com.xanhsm.repository.StationRepository.class.getMethod("findByIdForUpdate", Long.class);
+        assertThat(stationLockMethod.getAnnotation(org.springframework.data.jpa.repository.Lock.class).value())
+                .isEqualTo(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
 
         Card dbCard2 = cardRepository.findByCardUid(uid2).orElseThrow();
         // Even with identical PUK "11223344", per-card key + random IV produces different ciphertexts
