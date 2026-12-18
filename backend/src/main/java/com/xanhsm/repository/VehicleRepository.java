@@ -13,4 +13,6 @@ public interface VehicleRepository extends JpaRepository<Vehicle, String> {
     List<Vehicle> findAllByOrderByVehicleIdAsc();
 
     Optional<Vehicle> findByBatterySerial(String batterySerial);
+
+    boolean existsByCurrentCardUid(String currentCardUid);
 }

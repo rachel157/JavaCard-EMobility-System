@@ -220,7 +220,7 @@ class StaffAdminIntegrationTest {
 
         Card lockedCard = cardRepository.findByCardUid(cardUid).orElseThrow();
         assertThat(lockedCard.isPinLocked()).isTrue();
-        assertThat(lockedCard.getStatus()).isEqualTo("LOCKED");
+        assertThat(lockedCard.getStatus()).isEqualTo("ACTIVE");
 
         // 3. Move card back to admin side -> Staff unblocks PIN
         mockMvc.perform(post("/api/card/disconnect")

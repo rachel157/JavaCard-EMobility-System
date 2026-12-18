@@ -213,6 +213,9 @@ public class AdminService {
         if (!VALID_ROLES.contains(role)) {
             errors.put("role", "Vai trò không hợp lệ (chọn STAFF hoặc ADMIN).");
         }
+        if ("STAFF".equals(role) && req.stationId() == null) {
+            errors.put("stationId", "Vui lòng chọn trạm phụ trách cho nhân viên quầy.");
+        }
         ValidationRules.throwIfErrors(errors);
 
         if (staffAccountRepository.findByUsername(username).isPresent()) {

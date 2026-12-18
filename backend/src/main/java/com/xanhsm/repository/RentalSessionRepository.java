@@ -13,4 +13,6 @@ public interface RentalSessionRepository extends JpaRepository<RentalSession, Lo
     List<RentalSession> findAllByOrderByCheckoutAtDesc();
 
     List<RentalSession> findByCustomerIdOrderByCheckoutAtDesc(Long customerId);
+
+    boolean existsByCardUidAndStatus(String cardUid, String status);
 }

@@ -5,17 +5,24 @@ import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
+import com.xanhsm.dto.UpsertVehicleRequest;
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
+import com.xanhsm.repository.RentalSessionRepository;
+import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.security.StaffPrincipal;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -27,6 +34,9 @@ import java.util.Optional;
 public class StaffCardService {
 
     private static final String ADMIN_SIDE = "admin";
+    private static final String STATUS_ACTIVE = "ACTIVE";
+    private static final String STATUS_LOCKED = "LOCKED";
+    private static final String STATUS_DELETED = "DELETED";
     private static final String ERR_DUPLICATE_CONFLICT =
             "Mã khách hàng hoặc CCCD/GPLX đã thuộc về khách hàng khác.";
     private static final String ERR_INVALID_TIER =
@@ -34,24 +44,33 @@ public class StaffCardService {
 
     private final CardGatewayService cardGateway;
     private final KioskService kioskService;
+    private final AdminService adminService;
+    private final StationRepository stationRepository;
     private final CustomerRepository customerRepository;
     private final CardRepository cardRepository;
     private final VehicleRepository vehicleRepository;
+    private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
 
     public StaffCardService(
             CardGatewayService cardGateway,
             KioskService kioskService,
+            AdminService adminService,
+            StationRepository stationRepository,
             CustomerRepository customerRepository,
             CardRepository cardRepository,
             VehicleRepository vehicleRepository,
+            RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository
     ) {
         this.cardGateway = cardGateway;
         this.kioskService = kioskService;
+        this.adminService = adminService;
+        this.stationRepository = stationRepository;
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
         this.vehicleRepository = vehicleRepository;
+        this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
     }
 
@@ -66,12 +85,23 @@ public class StaffCardService {
             }
         }
 
-        List<Card> allCards = cardRepository.findAllByOrderByIssuedAtDesc();
-        List<Map<String, Object>> cardDtos = new ArrayList<>(allCards.size());
+        Long staffStationId = principal != null ? principal.stationId() : null;
+        String staffStationName = null;
+        if (staffStationId != null) {
+            staffStationName = stationRepository.findById(staffStationId)
+                    .map(Station::getName)
+                    .orElse(null);
+        }
+
+        List<Card> visibleCards = (staffStationId != null)
+                ? cardRepository.findByStationIdAndStatusNotOrderByIssuedAtDesc(staffStationId, STATUS_DELETED)
+                : cardRepository.findByStatusNotOrderByIssuedAtDesc(STATUS_DELETED);
+
+        List<Map<String, Object>> cardDtos = new ArrayList<>(visibleCards.size());
         Map<String, Object> currentCardRecord = null;
         Map<String, String> ownerNameByUid = new LinkedHashMap<>();
 
-        for (Card card : allCards) {
+        for (Card card : visibleCards) {
             Map<String, Object> dto = mapCard(card);
             cardDtos.add(dto);
             ownerNameByUid.put(card.getCardUid(), card.getCustomer().getFullName());
@@ -80,12 +110,21 @@ public class StaffCardService {
             }
         }
 
-        List<Vehicle> vehicles = (principal != null && principal.stationId() != null)
-                ? vehicleRepository.findByStationIdOrderByVehicleIdAsc(principal.stationId())
+        List<Vehicle> vehicles = (staffStationId != null)
+                ? vehicleRepository.findByStationIdOrderByVehicleIdAsc(staffStationId)
                 : vehicleRepository.findAllByOrderByVehicleIdAsc();
 
         List<Map<String, Object>> fleet = new ArrayList<>(vehicles.size());
         for (Vehicle v : vehicles) {
+            String rentedByName = null;
+            if (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank()) {
+                rentedByName = ownerNameByUid.get(v.getCurrentCardUid());
+                if (rentedByName == null) {
+                    rentedByName = cardRepository.findByCardUid(v.getCurrentCardUid())
+                            .map(c -> c.getCustomer().getFullName())
+                            .orElse(null);
+                }
+            }
             Map<String, Object> vm = new LinkedHashMap<>();
             vm.put("vehicleId", v.getVehicleId());
             vm.put("stationId", v.getStation() != null ? v.getStation().getId() : null);
@@ -96,12 +135,14 @@ public class StaffCardService {
             vm.put("status", v.getStatus());
             vm.put("currentCardUid", v.getCurrentCardUid());
             vm.put("rentedByUid", v.getCurrentCardUid());
-            vm.put("rentedByName", v.getCurrentCardUid() != null ? ownerNameByUid.get(v.getCurrentCardUid()) : null);
+            vm.put("rentedByName", rentedByName);
             vm.put("rentedAt", v.getRentedAt() != null ? v.getRentedAt().toString() : null);
             fleet.add(vm);
         }
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("stationId", staffStationId);
+        snapshot.put("stationName", staffStationName);
         snapshot.put("blockedBy", blockedBy);
         snapshot.put("currentUid", currentUid);
         snapshot.put("currentCardRecord", currentCardRecord);
@@ -181,6 +222,7 @@ public class StaffCardService {
             throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
         }
 
+        Station issuingStation = resolveIssuingStation(principal);
         String nextCardUid = generateNextSequentialCardUid();
         String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, code, fullName, dob, idNumber, nextCardUid);
 
@@ -189,13 +231,14 @@ public class StaffCardService {
         Card card = new Card();
         card.setCardUid(cardUid);
         card.setCustomer(savedCustomer);
+        card.setStation(issuingStation);
         card.setTier((short) tier);
         card.setPukCode(resolvedPuk);
         card.setHasPin(false);
         card.setPinLocked(false);
         card.setPinTries((short) 3);
         card.setHasAvatar(false);
-        card.setStatus("ACTIVE");
+        card.setStatus(STATUS_ACTIVE);
         card.setIssuedBy(principal != null ? principal.id() : null);
         card = cardRepository.save(card);
 
@@ -218,6 +261,19 @@ public class StaffCardService {
         String puk = (req != null && req.puk() != null) ? req.puk().trim() : null;
         ValidationRules.validatePuk(puk);
 
+        if (cardGateway.isConnected(ADMIN_SIDE)) {
+            Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
+            String preUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
+            if (!preUid.isEmpty()) {
+                cardRepository.findByCardUid(preUid).ifPresent(card -> {
+                    assertCardInStaffScope(principal, card);
+                    if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+                        throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
+                    }
+                });
+            }
+        }
+
         cardGateway.unblockPin(ADMIN_SIDE, puk);
 
         Map<String, Object> status = cardGateway.getCardStatus(ADMIN_SIDE);
@@ -227,7 +283,6 @@ public class StaffCardService {
                 card.setHasPin(false);
                 card.setPinLocked(false);
                 card.setPinTries((short) 3);
-                card.setStatus("ACTIVE");
                 cardRepository.save(card);
             });
         }
@@ -250,6 +305,19 @@ public class StaffCardService {
         }
         ValidationRules.throwIfErrors(errors);
 
+        if (cardGateway.isConnected(ADMIN_SIDE)) {
+            Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
+            String preUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
+            if (!preUid.isEmpty()) {
+                cardRepository.findByCardUid(preUid).ifPresent(card -> {
+                    assertCardInStaffScope(principal, card);
+                    if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+                        throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
+                    }
+                });
+            }
+        }
+
         int tier = req.tier();
         cardGateway.setTier(ADMIN_SIDE, tier, puk);
 
@@ -271,8 +339,174 @@ public class StaffCardService {
         return result;
     }
 
+    @Transactional
+    public Map<String, Object> lockCard(StaffPrincipal principal, String cardUid) {
+        Card card = findCardForStaff(principal, cardUid);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
+        }
+        if (STATUS_LOCKED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này hiện đang ở trạng thái bị khóa.");
+        }
+
+        card.setStatus(STATUS_LOCKED);
+        cardRepository.save(card);
+
+        writeAuditLog(card.getCardUid(), principal, "LOCK_CARD",
+                "Khóa chủ động thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> unlockCard(StaffPrincipal principal, String cardUid) {
+        Card card = findCardForStaff(principal, cardUid);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống và không thể mở khóa.");
+        }
+        if (!STATUS_LOCKED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này không ở trạng thái bị khóa.");
+        }
+
+        card.setStatus(STATUS_ACTIVE);
+        cardRepository.save(card);
+
+        writeAuditLog(card.getCardUid(), principal, "UNLOCK_CARD",
+                "Mở khóa thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> deleteCard(StaffPrincipal principal, String cardUid) {
+        Card card = findCardForStaff(principal, cardUid);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã được xóa trước đó.");
+        }
+        if (rentalSessionRepository.existsByCardUidAndStatus(card.getCardUid(), "ACTIVE")
+                || vehicleRepository.existsByCurrentCardUid(card.getCardUid())) {
+            throw new IllegalStateException("Không thể xóa thẻ đang có giao dịch thuê xe chưa hoàn tất.");
+        }
+
+        card.setStatus(STATUS_DELETED);
+        cardRepository.save(card);
+        cardGateway.removeVirtualCardByUid(card.getCardUid());
+
+        writeAuditLog(card.getCardUid(), principal, "DELETE_CARD",
+                "Xóa mềm (thu hồi) thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> createStationVehicle(StaffPrincipal principal, UpsertVehicleRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin xe điện.");
+        }
+        UpsertVehicleRequest effectiveReq = req;
+        Long staffStationId = principal != null ? principal.stationId() : null;
+        if (staffStationId != null) {
+            if (req.stationId() != null && !staffStationId.equals(req.stationId())) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Nhân viên chỉ được thêm xe vào đúng trạm mình phụ trách."
+                );
+            }
+            effectiveReq = new UpsertVehicleRequest(
+                    req.vehicleId(),
+                    staffStationId,
+                    req.model(),
+                    req.batterySerial(),
+                    req.batterySoc(),
+                    req.status()
+            );
+        }
+        return adminService.createVehicle(principal, effectiveReq);
+    }
+
+    @Transactional
+    public Map<String, Object> updateStationVehicle(
+            StaffPrincipal principal,
+            String vehicleId,
+            UpsertVehicleRequest req
+    ) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
+        }
+        Vehicle vehicle = vehicleRepository.findById(vehicleId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy xe điện."));
+
+        UpsertVehicleRequest effectiveReq = req;
+        Long staffStationId = principal != null ? principal.stationId() : null;
+        if (staffStationId != null) {
+            Long vehicleStationId = vehicle.getStation() != null ? vehicle.getStation().getId() : null;
+            if (!staffStationId.equals(vehicleStationId)) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Bạn không có quyền quản lý xe thuộc trạm khác."
+                );
+            }
+            if (req.stationId() != null && !staffStationId.equals(req.stationId())) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Nhân viên không được chuyển xe sang trạm khác."
+                );
+            }
+            effectiveReq = new UpsertVehicleRequest(
+                    req.vehicleId(),
+                    staffStationId,
+                    req.model(),
+                    req.batterySerial(),
+                    req.batterySoc(),
+                    req.status()
+            );
+        }
+        return adminService.updateVehicle(principal, vehicleId, effectiveReq);
+    }
+
+    private Card findCardForStaff(StaffPrincipal principal, String cardUid) {
+        String normalized = cardUid == null ? "" : cardUid.trim();
+        Card card = cardRepository.findByCardUid(normalized)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy thẻ."));
+        assertCardInStaffScope(principal, card);
+        return card;
+    }
+
+    private void assertCardInStaffScope(StaffPrincipal principal, Card card) {
+        if (principal == null || principal.stationId() == null) {
+            return;
+        }
+        Long cardStationId = card.getStation() != null ? card.getStation().getId() : null;
+        if (!principal.stationId().equals(cardStationId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Bạn không có quyền thao tác với thẻ thuộc quầy/trạm khác."
+            );
+        }
+    }
+
+    private Station resolveIssuingStation(StaffPrincipal principal) {
+        if (principal != null && principal.stationId() != null) {
+            return stationRepository.findById(principal.stationId())
+                    .orElseThrow(() -> new IllegalStateException("Không tìm thấy trạm phụ trách của nhân viên."));
+        }
+        return stationRepository.findAll(Sort.by(Sort.Direction.ASC, "id")).stream()
+                .findFirst()
+                .orElse(null);
+    }
+
     private Map<String, Object> mapCard(Card card) {
         Customer customer = card.getCustomer();
+        Station station = card.getStation();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("cardUid", card.getCardUid());
         m.put("customerId", customer.getCustomerCode());
@@ -287,6 +521,8 @@ public class StaffCardService {
         m.put("pinTries", (int) card.getPinTries());
         m.put("hasAvatar", card.isHasAvatar());
         m.put("status", card.getStatus());
+        m.put("stationId", station != null ? station.getId() : null);
+        m.put("stationName", station != null ? station.getName() : null);
         m.put("issuedAt", card.getIssuedAt() != null ? card.getIssuedAt().toString() : null);
         m.put("inTray", cardGateway.isUidInTray(card.getCardUid()));
         m.put("heldBySide", cardGateway.getSlotHolderByUid(card.getCardUid()));
