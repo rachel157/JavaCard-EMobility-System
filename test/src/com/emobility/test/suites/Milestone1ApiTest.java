@@ -72,7 +72,7 @@ public class Milestone1ApiTest {
                     Map<String, Object> issueData = (Map<String, Object>) issueRes.get("data");
                     Map<String, Object> issued = (Map<String, Object>) issueData.get("issued");
                     String uid = String.valueOf(issued.get("cardUid"));
-                    ctx.assertEquals(16, uid.length(), "8-byte UID hex length");
+                    ctx.assertEquals(32, uid.length(), "16-byte UID hex length");
                     ctx.assertEquals("44556677", issued.get("puk"), "PUK stored in admin record");
 
                     // Admin card lookup matches current cardUid

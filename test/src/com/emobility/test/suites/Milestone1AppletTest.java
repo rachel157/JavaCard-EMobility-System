@@ -78,7 +78,7 @@ public class Milestone1AppletTest {
                 CardSimulator sim = newSim();
                 ResponseAPDU st0 = sim.transmitCommand(new CommandAPDU(0x80, 0x01, 0, 0, 256));
                 ctx.assertSw(0x9000, st0, "initial status");
-                ctx.assertEquals(16, st0.getData().length, "status 16B");
+                ctx.assertEquals(24, st0.getData().length, "status 24B (8B flags + 16B cardUid)");
                 ctx.assertEquals(0, st0.getData()[0] & 0xFF, "isIssued == 0");
                 ctx.assertEquals(0, st0.getData()[1] & 0xFF, "hasPin == 0");
 
@@ -92,7 +92,7 @@ public class Milestone1AppletTest {
                         packIssue("39481720", 1, "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234"),
                         256));
                 ctx.assertSw(0x9000, issueR, "ISSUE_CARD");
-                ctx.assertEquals(8, issueR.getData().length, "cardUid 8B returned");
+                ctx.assertEquals(16, issueR.getData().length, "cardUid 16B returned");
 
                 // Duplicate ISSUE_CARD rejected
                 ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
@@ -106,7 +106,7 @@ public class Milestone1AppletTest {
                 ctx.assertEquals(1, st1.getData()[0] & 0xFF, "isIssued == 1");
                 ctx.assertEquals(0, st1.getData()[1] & 0xFF, "hasPin == 0");
                 ctx.assertEquals(1, st1.getData()[5] & 0xFF, "tier == 1");
-                ctx.assertArrayEquals(issueR.getData(), Arrays.copyOfRange(st1.getData(), 8, 16), "status cardUid matches");
+                ctx.assertArrayEquals(issueR.getData(), Arrays.copyOfRange(st1.getData(), 8, 24), "status cardUid matches");
 
                 // Invalid PIN (< 4 digits or non-digit) rejected
                 ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(
@@ -159,13 +159,13 @@ public class Milestone1AppletTest {
                 ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "verify before new CREATE_PIN rejected");
 
-                // Customer sets their own new PIN and logs in; pre-existing info is still intact
+                // Customer sets their own new PIN and logs in; old PIN-encrypted info was wiped on UNBLOCK_PIN (Phương án 1)
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "654321".getBytes(StandardCharsets.US_ASCII))), "customer sets new PIN");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x11, 0, 0, "654321".getBytes(StandardCharsets.US_ASCII))), "login with new PIN");
                 ResponseAPDU infoR = sim.transmitCommand(new CommandAPDU(0x80, 0x21, 0, 0, 256));
-                ctx.assertSw(0x9000, infoR, "GET_INFO preserved after unblock");
+                ctx.assertSw(0x6A88, infoR, "old encrypted info wiped on UNBLOCK_PIN (PUK cannot decrypt)");
             }
         });
 

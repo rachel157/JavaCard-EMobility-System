@@ -108,10 +108,17 @@ public class AvatarAppletTest {
                     } catch (CardManager.ApduError e) {
                         ctx.assertEquals(0x6982, e.sw, "unauthenticated SET_AVATAR -> 6982");
                     }
-                    ctx.assertArrayEquals(initial500, cm.getAvatar("admin"), "failed unauth SET_AVATAR kept previous avatar");
+                    // Encrypted avatar also requires PIN authentication before decrypting
+                    try {
+                        cm.getAvatar("admin");
+                        throw new AssertionError("Expected ApduError 6982 for unauthenticated GET_AVATAR after PIN created");
+                    } catch (CardManager.ApduError e) {
+                        ctx.assertEquals(0x6982, e.sw, "unauthenticated GET_AVATAR -> 6982");
+                    }
 
-                    // Verify PIN, overwrite avatar, then clear with empty byte[0]
+                    // Verify PIN, verify initial encrypted avatar decrypts intact, then overwrite and clear
                     cm.verifyPin("admin", "123456");
+                    ctx.assertArrayEquals(initial500, cm.getAvatar("admin"), "initial encrypted avatar decrypted intact after verifyPin");
                     cm.setAvatar("admin", updated800);
                     ctx.assertArrayEquals(updated800, cm.getAvatar("admin"), "customer overwrote avatar after verifyPin");
 

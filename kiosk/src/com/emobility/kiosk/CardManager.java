@@ -505,7 +505,7 @@ public class CardManager {
         int tier = d[5] & 0xFF;
         int rentalStatus = d[6] & 0xFF;
         int pukTries = d[7] & 0xFF;
-        String cardUid = isIssued ? toCompactHex(d, 8, 8) : "";
+        String cardUid = isIssued ? toCompactHex(d, 8, d.length - 8) : "";
 
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("isIssued", Boolean.valueOf(isIssued));
