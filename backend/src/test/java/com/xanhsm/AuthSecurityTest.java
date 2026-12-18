@@ -2,6 +2,7 @@ package com.xanhsm;
 
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
+import com.xanhsm.config.DemoDataSeeder;
 import com.xanhsm.entity.StaffAccount;
 import com.xanhsm.repository.StaffAccountRepository;
 import jakarta.servlet.http.Cookie;
@@ -9,12 +10,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 
@@ -156,6 +160,18 @@ class AuthSecurityTest {
             staff.setActive(true);
             staffAccountRepository.saveAndFlush(staff);
         }
+    }
+
+    @Test
+    void demoDataSeederIsRestrictedToDevProfileAndMainConfigHasNoDefaultSecret() throws Exception {
+        Profile profile = DemoDataSeeder.class.getAnnotation(Profile.class);
+        assertThat(profile).isNotNull();
+        assertThat(profile.value()).containsExactly("dev");
+
+        String mainYaml = new ClassPathResource("application.yml")
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(mainYaml).contains("${JWT_SECRET}");
+        assertThat(mainYaml).doesNotContain("xanh-sm-dev-jwt-secret-key");
     }
 
     @Test

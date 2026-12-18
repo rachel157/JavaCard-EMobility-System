@@ -14,3 +14,7 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+
+xanhsm:
+  jwt:
+    secret: xanh-sm-test-jwt-secret-key-at-least-32-bytes-long-2026

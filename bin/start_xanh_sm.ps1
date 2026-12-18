@@ -48,6 +48,7 @@ $BackendCmd = @"
 `$Host.UI.RawUI.WindowTitle = 'Xanh-SM Backend (:8090)'
 Set-Location '$BackendDir'
 `$env:JAVA_HOME = '$($env:JAVA_HOME)'
+if (-not `$env:SPRING_PROFILES_ACTIVE) { `$env:SPRING_PROFILES_ACTIVE = 'dev' }
 `$cp = (Get-Content -Raw -Path 'target\cp.txt').Trim()
 `$fullCp = "target\classes;..\build\applet-classes;`$cp;D:\JavaCard\lib\jcardsim-3.0.4.jar"
 & '$JavaExe' -cp `$fullCp com.xanhsm.XanhSmApplication
