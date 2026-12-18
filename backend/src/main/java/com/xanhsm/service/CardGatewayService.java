@@ -234,6 +234,40 @@ public class CardGatewayService {
         return false;
     }
 
+    public synchronized void removeVirtualCardByUid(String cardUid) {
+        if (cardUid == null || cardUid.isBlank()) {
+            return;
+        }
+        String targetSlotId = null;
+        for (VirtualCardSlot s : virtualSlots.values()) {
+            if (cardUid.equals(s.cardUid)) {
+                targetSlotId = s.slotId;
+                break;
+            }
+        }
+        if (targetSlotId == null) {
+            return;
+        }
+
+        VirtualCardSlot removed = virtualSlots.remove(targetSlotId);
+        if (removed != null) {
+            removed.holderSide = "none";
+        }
+
+        for (ReaderContext ctx : contexts.values()) {
+            if (ctx.selectedSlot == removed) {
+                if ("sim".equals(ctx.mode)) {
+                    ctx.simConnected = false;
+                }
+                VirtualCardSlot fallback = findFirstFreeSlot();
+                if (fallback == null) {
+                    fallback = virtualSlots.isEmpty() ? createFreshBlankSlot() : virtualSlots.values().iterator().next();
+                }
+                ctx.selectedSlot = fallback;
+            }
+        }
+    }
+
     public synchronized List<Map<String, Object>> listVirtualCards(String side) {
         ReaderContext ctx = ctxOf(side);
         List<Map<String, Object>> out = new ArrayList<>();

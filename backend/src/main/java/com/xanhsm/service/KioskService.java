@@ -89,9 +89,15 @@ public class KioskService {
         Map<String, Object> rental = null;
 
         if (connected) {
-            cardStatus = cardGateway.getCardStatus(resolvedSide);
-            boolean authenticated = Boolean.TRUE.equals(cardStatus.get("authenticated"));
-            boolean hasInfo = Boolean.TRUE.equals(cardStatus.get("hasInfo"));
+            Map<String, Object> fetchedStatus = cardGateway.getCardStatus(resolvedSide);
+            String connectedUid = String.valueOf(fetchedStatus.getOrDefault("cardUid", ""));
+            if (!connectedUid.isEmpty()) {
+                cardRepository.findByCardUid(connectedUid)
+                        .ifPresent(c -> fetchedStatus.put("dbStatus", c.getStatus()));
+            }
+            cardStatus = fetchedStatus;
+            boolean authenticated = Boolean.TRUE.equals(fetchedStatus.get("authenticated"));
+            boolean hasInfo = Boolean.TRUE.equals(fetchedStatus.get("hasInfo"));
             if (authenticated && hasInfo) {
                 info = cardGateway.readInfo(resolvedSide);
             }
@@ -141,6 +147,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> createPin(String side, PinRequest req) {
+        assertCardActive(side);
         String pin = req != null ? req.pin() : null;
         ValidationRules.validatePin(pin);
         cardGateway.createPin(side, pin);
@@ -151,6 +158,7 @@ public class KioskService {
 
     @Transactional(noRollbackFor = { IllegalArgumentException.class, IllegalStateException.class })
     public Map<String, Object> verifyPin(String side, PinRequest req) {
+        assertCardActive(side);
         String pin = req != null ? req.pin() : null;
         ValidationRules.validatePin(pin);
         try {
@@ -165,6 +173,7 @@ public class KioskService {
 
     @Transactional(noRollbackFor = { IllegalArgumentException.class, IllegalStateException.class })
     public Map<String, Object> changePin(String side, ChangePinRequest req) {
+        assertCardActive(side);
         String oldPin = req != null ? req.oldPin() : null;
         String newPin = req != null ? req.newPin() : null;
 
@@ -202,6 +211,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> saveInfo(String side, UpdateInfoRequest req) {
+        assertCardActive(side);
         if (req == null) {
             throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
         }
@@ -259,6 +269,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> uploadAvatar(String side, MultipartFile file) {
+        assertCardActive(side);
         byte[] jpegBytes = avatarImageService.compressForChip(file);
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
@@ -298,6 +309,7 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> rentVehicle(String side, RentRequest req) {
+        assertCardActive(side);
         if (req == null || req.vehicleId() == null || req.vehicleId().isBlank()) {
             throw new FieldValidationException("vehicleId", "Vui lòng chọn xe điện cần thuê.");
         }
@@ -447,11 +459,30 @@ public class KioskService {
                 card.setHasPin(hasPin);
                 card.setPinLocked(pinLocked);
                 card.setPinTries(pinTries);
-                card.setStatus(pinLocked ? "LOCKED" : "ACTIVE");
                 cardRepository.save(card);
             });
         }
         return cardUid;
+    }
+
+    private void assertCardActive(String side) {
+        if (!cardGateway.isConnected(side)) {
+            return;
+        }
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        if (cardUid.isEmpty()) {
+            return;
+        }
+        cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+            if ("LOCKED".equalsIgnoreCase(card.getStatus())) {
+                throw new IllegalStateException(
+                        "Thẻ đã bị khóa bởi quầy nhân viên. Vui lòng liên hệ nhân viên để được hỗ trợ.");
+            }
+            if ("DELETED".equalsIgnoreCase(card.getStatus())) {
+                throw new IllegalStateException("Thẻ này đã bị thu hồi/xóa khỏi hệ thống.");
+            }
+        });
     }
 
     private Station getDefaultStation() {

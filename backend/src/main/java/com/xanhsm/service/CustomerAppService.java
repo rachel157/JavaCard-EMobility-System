@@ -164,7 +164,7 @@ public class CustomerAppService {
         Customer customer = customerRepository.findById(customerId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không tìm thấy tài khoản."));
 
-        List<Card> cards = cardRepository.findByCustomerIdOrderByIssuedAtDesc(customerId);
+        List<Card> cards = cardRepository.findByCustomerIdAndStatusNotOrderByIssuedAtDesc(customerId, "DELETED");
         List<RentalSession> sessions = rentalSessionRepository.findByCustomerIdOrderByCheckoutAtDesc(customerId);
 
         int completedTrips = 0;
