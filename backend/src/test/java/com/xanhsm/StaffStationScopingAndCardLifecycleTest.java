@@ -219,10 +219,12 @@ class StaffStationScopingAndCardLifecycleTest {
                 .andExpect(jsonPath("$.data.fleet.length()").value(1))
                 .andExpect(jsonPath("$.data.fleet[0].vehicleId").value("EV-STB-01"));
 
-        // Staff A gets 403 when trying to lock/delete Card B or touch Station B's vehicle
+        // Staff A gets 403 when trying to lock/delete/read avatar of Card B or touch Station B's vehicle
         mockMvc.perform(post("/api/staff/cards/" + cardB + "/lock").cookie(staffACookie))
                 .andExpect(status().isForbidden());
         mockMvc.perform(delete("/api/staff/cards/" + cardB).cookie(staffACookie))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/staff/cards/" + cardB + "/avatar").cookie(staffACookie))
                 .andExpect(status().isForbidden());
         mockMvc.perform(put("/api/staff/vehicles/EV-STB-01")
                         .cookie(staffACookie)
@@ -278,7 +280,7 @@ class StaffStationScopingAndCardLifecycleTest {
         String cardUid = issueCardAtCounter(staffCookie, "KH-LCK1", "Nguyễn Văn Khóa", "001098000033");
 
         // Disconnect from admin side, connect on customer side, create PIN
-        mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "admin"))
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
                 .andExpect(status().isOk());
         mockMvc.perform(post("/api/card/select-sim")
                         .header("X-Kiosk-Side", "customer")
@@ -332,7 +334,7 @@ class StaffStationScopingAndCardLifecycleTest {
         String cardUid = issueCardAtCounter(staffCookie, "KH-DEL1", "Trần Thị Xóa", "001098000044");
 
         // Move card to customer side, create PIN, verify PIN, rent EV-HN-001
-        mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "admin"))
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
                 .andExpect(status().isOk());
         mockMvc.perform(post("/api/card/select-sim")
                         .header("X-Kiosk-Side", "customer")

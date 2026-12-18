@@ -41,8 +41,11 @@ public class StaffController {
     }
 
     @GetMapping("/cards/{cardUid}/avatar")
-    public ResponseEntity<byte[]> getCardAvatar(@PathVariable String cardUid) {
-        byte[] avatar = staffCardService.getCardAvatar(cardUid);
+    public ResponseEntity<byte[]> getCardAvatar(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String cardUid
+    ) {
+        byte[] avatar = staffCardService.getCardAvatar(principal, cardUid);
         if (avatar == null || avatar.length == 0) {
             return ResponseEntity.notFound().build();
         }

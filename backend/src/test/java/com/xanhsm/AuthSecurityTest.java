@@ -2,6 +2,8 @@ package com.xanhsm;
 
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
+import com.xanhsm.entity.StaffAccount;
+import com.xanhsm.repository.StaffAccountRepository;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +33,9 @@ class AuthSecurityTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private StaffAccountRepository staffAccountRepository;
 
     @Test
     void loginWithValidAdminSetsHttpOnlyCookieAndMeReturnsAdmin() throws Exception {
@@ -112,6 +117,45 @@ class AuthSecurityTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.ok").value(false))
                 .andExpect(jsonPath("$.error").isNotEmpty());
+    }
+
+    @Test
+    void unauthenticatedCannotUseAdminKioskSideReturns403() throws Exception {
+        mockMvc.perform(get("/api/state").header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        mockMvc.perform(get("/api/state").header("X-Kiosk-Side", "customer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+    }
+
+    @Test
+    void disabledStaffJwtIsImmediatelyRejectedWith401() throws Exception {
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"nhanvien\",\"password\":\"Staff@123\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        Cookie staffCookie = extractTokenCookie(loginResult.getResponse().getHeader(HttpHeaders.SET_COOKIE));
+        StaffAccount staff = staffAccountRepository.findByUsername("nhanvien").orElseThrow();
+        try {
+            staff.setActive(false);
+            staffAccountRepository.saveAndFlush(staff);
+
+            mockMvc.perform(get("/api/staff/cards").cookie(staffCookie))
+                    .andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/api/auth/me").cookie(staffCookie))
+                    .andExpect(status().isUnauthorized());
+        } finally {
+            staff.setActive(true);
+            staffAccountRepository.saveAndFlush(staff);
+        }
     }
 
     @Test

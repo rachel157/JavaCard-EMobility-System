@@ -195,6 +195,7 @@ class StaffAdminIntegrationTest {
 
         // 2. Move card to customer side: create PIN and fail 3 times to lock it
         mockMvc.perform(post("/api/card/disconnect")
+                        .cookie(staffCookie)
                         .header("X-Kiosk-Side", "admin"))
                 .andExpect(status().isOk());
 
@@ -228,6 +229,7 @@ class StaffAdminIntegrationTest {
                 .andExpect(status().isOk());
 
         mockMvc.perform(post("/api/card/select-sim")
+                        .cookie(staffCookie)
                         .header("X-Kiosk-Side", "admin")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"cardUid\":\"" + cardUid + "\"}"))

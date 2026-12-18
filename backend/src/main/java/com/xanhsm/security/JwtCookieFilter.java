@@ -1,5 +1,6 @@
 package com.xanhsm.security;
 
+import com.xanhsm.repository.StaffAccountRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
@@ -21,9 +22,11 @@ public class JwtCookieFilter extends OncePerRequestFilter {
     public static final String CUSTOMER_COOKIE_NAME = "xanhsm_customer_token";
 
     private final JwtService jwtService;
+    private final StaffAccountRepository staffAccountRepository;
 
-    public JwtCookieFilter(JwtService jwtService) {
+    public JwtCookieFilter(JwtService jwtService, StaffAccountRepository staffAccountRepository) {
         this.jwtService = jwtService;
+        this.staffAccountRepository = staffAccountRepository;
     }
 
     @Override
@@ -51,6 +54,9 @@ public class JwtCookieFilter extends OncePerRequestFilter {
                 String token = extractCookieToken(request, COOKIE_NAME);
                 if (token != null) {
                     jwtService.parseToken(token).ifPresent(principal -> {
+                        if (!staffAccountRepository.existsByIdAndActiveTrue(principal.id())) {
+                            return;
+                        }
                         SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_" + principal.role());
                         UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
                                 principal,

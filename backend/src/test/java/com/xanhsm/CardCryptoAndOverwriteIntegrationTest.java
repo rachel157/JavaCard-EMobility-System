@@ -146,7 +146,7 @@ class CardCryptoAndOverwriteIntegrationTest {
         assertThat(dbCard2.getPukCode()).isNotEqualTo(dbCard1.getPukCode());
 
         // Move card 1 to customer Kiosk -> create PIN & verify PIN (RSA Challenge-Response succeeds)
-        mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "admin"))
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
                 .andExpect(status().isOk());
         mockMvc.perform(post("/api/card/select-sim")
                         .header("X-Kiosk-Side", "customer")
@@ -206,7 +206,7 @@ class CardCryptoAndOverwriteIntegrationTest {
         String pub1 = cardRepository.findByCardUid(uid1).orElseThrow().getPublicKey();
 
         // Customer sets PIN, locks PIN 3x
-        mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
         mockMvc.perform(post("/api/card/select-sim")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -229,11 +229,12 @@ class CardCryptoAndOverwriteIntegrationTest {
         // Staff unblocks with PUK (wipes old MK & encrypted info on chip)
         mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "customer")).andExpect(status().isOk());
         mockMvc.perform(post("/api/card/select-sim")
+                        .cookie(staffCookie)
                         .header("X-Kiosk-Side", "admin")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"cardUid\":\"" + uid1 + "\"}"))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
         mockMvc.perform(post("/api/staff/unblock")
                         .cookie(staffCookie)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -241,7 +242,7 @@ class CardCryptoAndOverwriteIntegrationTest {
                 .andExpect(status().isOk());
 
         // Customer sets NEW PIN -> Backend automatically re-syncs profile from DB under new Master Key!
-        mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
         mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "customer")).andExpect(status().isOk());
         mockMvc.perform(post("/api/pin/create")
                         .header("X-Kiosk-Side", "customer")
@@ -257,7 +258,7 @@ class CardCryptoAndOverwriteIntegrationTest {
 
         // Now move card back to Staff counter and OVERWRITE it with a new customer
         mockMvc.perform(post("/api/card/disconnect").header("X-Kiosk-Side", "customer")).andExpect(status().isOk());
-        mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
 
         MvcResult ovRes = mockMvc.perform(post("/api/staff/cards/overwrite")
                         .cookie(staffCookie)

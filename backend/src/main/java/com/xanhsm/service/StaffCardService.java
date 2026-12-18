@@ -161,7 +161,7 @@ public class StaffCardService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] getCardAvatar(String cardUid) {
+    public byte[] getCardAvatar(StaffPrincipal principal, String cardUid) {
         if (cardUid == null || cardUid.isBlank()) {
             return null;
         }
@@ -169,7 +169,9 @@ public class StaffCardService {
         if (cardOpt.isEmpty()) {
             return null;
         }
-        byte[] bytes = cardOpt.get().getCustomer().getAvatarBytes();
+        Card card = cardOpt.get();
+        assertCardInStaffScope(principal, card);
+        byte[] bytes = card.getCustomer().getAvatarBytes();
         return (bytes == null || bytes.length == 0) ? null : bytes;
     }
 

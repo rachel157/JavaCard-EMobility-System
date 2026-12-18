@@ -11,4 +11,6 @@ public interface StaffAccountRepository extends JpaRepository<StaffAccount, Long
     Optional<StaffAccount> findByUsername(String username);
 
     List<StaffAccount> findAllByOrderByIdAsc();
+
+    boolean existsByIdAndActiveTrue(Long id);
 }
