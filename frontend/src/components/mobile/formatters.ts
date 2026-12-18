@@ -57,6 +57,6 @@ export function getInitials(fullName: string | null | undefined): string {
 export function formatCardUid(uid: string | null | undefined): string {
   const clean = (uid ?? "").trim().toUpperCase();
   if (!clean) return "—";
-  if (clean.includes(" ") || clean.includes(":")) return clean;
+  if (clean.includes(" ") || clean.includes(":") || clean.includes("-")) return clean;
   return clean.replace(/(.{4})/g, "$1 ").trim();
 }

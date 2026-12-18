@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -47,6 +47,7 @@ export default function CustomerMobileAppPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [avatarVersion, setAvatarVersion] = useState(1);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const userCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const buildStationsUrl = useCallback(
     (coords: { lat: number; lng: number } | null) =>
@@ -77,7 +78,7 @@ export default function CustomerMobileAppPage() {
           apiRequest<CustomerStationWithVehicles[]>(
             "customer",
             "GET",
-            buildStationsUrl(userCoords)
+            buildStationsUrl(userCoordsRef.current)
           ),
           apiRequest<CustomerAppTrip[]>(
             "customer",
@@ -102,7 +103,7 @@ export default function CustomerMobileAppPage() {
         setRefreshing(false);
       }
     },
-    [router, buildStationsUrl, userCoords]
+    [router, buildStationsUrl]
   );
 
   useEffect(() => {
@@ -269,6 +270,7 @@ export default function CustomerMobileAppPage() {
             loading={refreshing}
             userCoords={userCoords}
             onLocate={(coords) => {
+              userCoordsRef.current = coords;
               setUserCoords(coords);
               void refreshStations(coords);
             }}

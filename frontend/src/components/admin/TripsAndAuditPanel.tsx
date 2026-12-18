@@ -37,10 +37,35 @@ function formatActionLabel(action: string): string {
   switch (action) {
     case "ISSUE_CARD":
       return "Phát hành thẻ";
+    case "OVERWRITE_CARD":
+      return "Ghi đè / Cấp lại thẻ";
     case "UNBLOCK_PIN":
       return "Mở khóa PIN";
+    case "CHANGE_TIER":
     case "UPDATE_TIER":
       return "Đổi gói thành viên";
+    case "LOCK_CARD":
+      return "Khóa thẻ";
+    case "UNLOCK_CARD":
+      return "Mở khóa thẻ";
+    case "DELETE_CARD":
+      return "Thu hồi / Xóa thẻ";
+    case "CREATE_PIN":
+      return "Tạo mã PIN";
+    case "CHANGE_PIN":
+      return "Đổi mã PIN";
+    case "UPDATE_INFO":
+      return "Cập nhật hồ sơ";
+    case "UPDATE_AVATAR":
+      return "Cập nhật ảnh thẻ";
+    case "RENT":
+      return "Nhận xe điện";
+    case "RETURN":
+      return "Trả xe điện";
+    case "CREATE_STATION":
+      return "Thêm trạm mới";
+    case "UPDATE_STATION":
+      return "Cập nhật trạm";
     case "CREATE_STAFF":
       return "Tạo nhân sự";
     case "UPDATE_STAFF_STATUS":
@@ -49,8 +74,23 @@ function formatActionLabel(action: string): string {
       return "Thêm xe mới";
     case "UPDATE_VEHICLE":
       return "Cập nhật xe";
+    case "FORCE_CLOSE_VEHICLE":
+      return "Đóng cưỡng chế chuyến";
     default:
       return action;
+  }
+}
+
+function formatActorRoleLabel(role: string): string {
+  switch ((role ?? "").toUpperCase()) {
+    case "ADMIN":
+      return "Quản trị viên";
+    case "STAFF":
+      return "Nhân viên";
+    case "CUSTOMER":
+      return "Khách hàng";
+    default:
+      return "Hệ thống";
   }
 }
 
@@ -268,9 +308,7 @@ export function TripsAndAuditPanel({
                         {log.actorName}
                       </p>
                       <p className="text-[10px] font-medium text-[#64748B]">
-                        {log.actorRole === "ADMIN"
-                          ? "Quản trị viên"
-                          : "Nhân viên"}
+                        {formatActorRoleLabel(log.actorRole)}
                       </p>
                     </td>
                     <td className="px-4 py-3">

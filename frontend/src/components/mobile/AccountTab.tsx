@@ -425,7 +425,12 @@ export function AccountTab({
 
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
                   <span className="inline-flex items-center gap-1 font-medium">
-                    {card.pinLocked ? (
+                    {card.status.toUpperCase() === "LOCKED" ? (
+                      <>
+                        <Lock className="h-3.5 w-3.5 text-[#DC2626]" />
+                        <span className="text-[#DC2626]">Thẻ đang bị khóa</span>
+                      </>
+                    ) : card.pinLocked ? (
                       <>
                         <Lock className="h-3.5 w-3.5 text-[#DC2626]" />
                         <span className="text-[#DC2626]">PIN đang khóa</span>

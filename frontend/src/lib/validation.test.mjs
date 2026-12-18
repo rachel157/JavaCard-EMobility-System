@@ -16,6 +16,7 @@ import {
   validateUsername,
 } from "./validation.ts";
 import { generateSecurePuk } from "./puk.ts";
+import { formatCardUid } from "../components/mobile/formatters.ts";
 
 test("validateCustomerCode accepts valid codes and rejects invalid ones", () => {
   assert.equal(validateCustomerCode("KH-001"), null);
@@ -153,4 +154,10 @@ test("generateSecurePuk produces unbiased 8-digit numeric strings", () => {
     seen.add(puk);
   }
   assert.ok(seen.size >= 45);
+});
+
+test("formatCardUid preserves structured hyphenated UIDs and formats raw hex UIDs", () => {
+  assert.equal(formatCardUid("ST01-261218-0001"), "ST01-261218-0001");
+  assert.equal(formatCardUid("XSM00001"), "XSM0 0001");
+  assert.equal(formatCardUid(""), "—");
 });

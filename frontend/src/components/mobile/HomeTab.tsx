@@ -53,13 +53,17 @@ export function HomeTab({
     return () => window.clearInterval(timer);
   }, [activeRental]);
 
+  const isCardLocked =
+    primaryCard?.status.toUpperCase() === "LOCKED";
   const pinStatusText = !primaryCard
     ? "Chưa có thẻ vật lý"
-    : primaryCard.pinLocked
-      ? "PIN đang bị khóa"
-      : primaryCard.hasPin
-        ? "PIN đã kích hoạt"
-        : "Chưa đặt mã PIN";
+    : isCardLocked
+      ? "Thẻ đang bị khóa"
+      : primaryCard.pinLocked
+        ? "PIN đang bị khóa"
+        : primaryCard.hasPin
+          ? "PIN đã kích hoạt"
+          : "Chưa đặt mã PIN";
 
   return (
     <div className="space-y-4">
@@ -139,7 +143,7 @@ export function HomeTab({
 
         <div className="relative mt-5 flex items-center justify-between border-t border-white/20 pt-3.5 text-xs">
           <div className="flex items-center gap-1.5 text-white/95">
-            {primaryCard?.pinLocked ? (
+            {isCardLocked || primaryCard?.pinLocked ? (
               <Lock className="h-3.5 w-3.5 text-amber-200" />
             ) : (
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-200" />
