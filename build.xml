@@ -13,13 +13,10 @@
     <property name="kiosk.port" value="8090"/>
 
     <property name="applet.src" location="applet/src"/>
-    <property name="kiosk.src" location="kiosk/src"/>
     <property name="test.src" location="test/src"/>
-    <property name="web.dir" location="kiosk/web"/>
 
     <property name="build.dir" location="build"/>
     <property name="applet.classes" location="${build.dir}/applet-classes"/>
-    <property name="kiosk.classes" location="${build.dir}/kiosk-classes"/>
     <property name="test.classes" location="${build.dir}/test-classes"/>
     <property name="reports.dir" location="${build.dir}/reports"/>
 
@@ -33,14 +30,9 @@
         <pathelement location="${jcardsim.jar}"/>
     </path>
 
-    <path id="kiosk.classpath">
+    <path id="test.classpath">
         <path refid="jcardsim.classpath"/>
         <pathelement location="${applet.classes}"/>
-        <pathelement location="${kiosk.classes}"/>
-    </path>
-
-    <path id="test.classpath">
-        <path refid="kiosk.classpath"/>
         <pathelement location="${test.classes}"/>
     </path>
 
@@ -50,11 +42,9 @@
 
     <target name="init" description="Khởi tạo thư mục build">
         <mkdir dir="${applet.src}"/>
-        <mkdir dir="${kiosk.src}"/>
         <mkdir dir="${test.src}"/>
         <mkdir dir="${build.dir}"/>
         <mkdir dir="${applet.classes}"/>
-        <mkdir dir="${kiosk.classes}"/>
         <mkdir dir="${test.classes}"/>
         <mkdir dir="${reports.dir}"/>
     </target>
@@ -75,8 +65,8 @@
         </javacard>
     </target>
 
-    <target name="compile-kiosk" depends="compile-applet" description="Biên dịch phần mềm Kiosk Backend (JDK 8)">
-        <javac srcdir="${kiosk.src}" destdir="${kiosk.classes}"
+    <target name="compile-test" depends="compile-applet" description="Biên dịch bộ kiểm thử tự động">
+        <javac srcdir="${test.src}" destdir="${test.classes}"
                includeantruntime="false" debug="true" source="1.8" target="1.8" encoding="UTF-8">
             <classpath>
                 <path refid="jcardsim.classpath"/>
@@ -85,27 +75,11 @@
         </javac>
     </target>
 
-    <target name="compile-test" depends="compile-kiosk" description="Biên dịch bộ kiểm thử tự động">
-        <javac srcdir="${test.src}" destdir="${test.classes}"
-               includeantruntime="false" debug="true" source="1.8" target="1.8" encoding="UTF-8">
-            <classpath refid="kiosk.classpath"/>
-        </javac>
-    </target>
-
     <target name="test" depends="compile-test" description="Chạy kiểm thử tự động trên jCardSim">
         <java classname="com.emobility.test.TestRunner" fork="true" failonerror="true">
             <jvmarg value="-Dfile.encoding=UTF-8"/>
             <classpath refid="test.classpath"/>
             <arg value="--report-dir=${reports.dir}"/>
-        </java>
-    </target>
-
-    <target name="run-kiosk" depends="compile-kiosk" description="Khởi động giao diện Kiosk trên máy tính">
-        <java classname="com.emobility.kiosk.KioskServerMain" fork="true" failonerror="true">
-            <jvmarg value="-Dfile.encoding=UTF-8"/>
-            <classpath refid="kiosk.classpath"/>
-            <arg value="--port=${kiosk.port}"/>
-            <arg value="--web-dir=${web.dir}"/>
         </java>
     </target>
 

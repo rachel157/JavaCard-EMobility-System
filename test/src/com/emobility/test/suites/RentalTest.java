@@ -1,20 +1,10 @@
 package com.emobility.test.suites;
 
-import com.emobility.kiosk.KioskServerMain;
-import com.emobility.kiosk.MiniJson;
 import com.emobility.test.TestContext;
 import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
-import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Map;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
@@ -45,29 +35,6 @@ public class RentalTest {
         out.write(b.length);
         out.write(b, 0, b.length);
         return out.toByteArray();
-    }
-
-    private static Map<String, Object> reqJson(int port, String method, String path, String body) throws Exception {
-        URL url = new URL("http://127.0.0.1:" + port + path);
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setRequestMethod(method);
-        if (body != null) {
-            c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            try (OutputStream os = c.getOutputStream()) {
-                os.write(body.getBytes(StandardCharsets.UTF_8));
-            }
-        }
-        int code = c.getResponseCode();
-        InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        if (is != null) {
-            byte[] buf = new byte[2048];
-            int n;
-            while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
-            is.close();
-        }
-        return MiniJson.parseObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
     }
 
     public static void runAll(final TestContext ctx) {
@@ -187,81 +154,6 @@ public class RentalTest {
                 ctx.assertEquals(26000L, readU32(b3, 10), "gross 26000");
                 ctx.assertEquals(10400L, readU32(b3, 14), "disc 10400");
                 ctx.assertEquals(15600L, readU32(b3, 18), "final 15600");
-            }
-        });
-
-        ctx.run("Kiosk HTTP API enforces fleet lock, Smart Dock battery check, and server clock", new Runnable() {
-            @Override
-            @SuppressWarnings("unchecked")
-            public void run() {
-                HttpServer server = null;
-                Path tmpWeb = null;
-                Path tmpStore = null;
-                try {
-                    tmpWeb = Files.createTempDirectory("rental-web-");
-                    tmpStore = Files.createTempFile("rental-store-", ".json");
-                    Files.deleteIfExists(tmpStore);
-                    Files.write(tmpWeb.resolve("index.html"), "<h1>Rental</h1>".getBytes(StandardCharsets.UTF_8));
-                    server = KioskServerMain.startServer(0, tmpWeb, tmpStore);
-                    int port = server.getAddress().getPort();
-
-                    // Card 1 (Monthly, 20% discount) rents EV-HN-001
-                    Map<String, Object> s1 = reqJson(port, "POST", "/api/card/sample", "{}");
-                    ctx.assertEquals(Boolean.TRUE, s1.get("ok"), "sample card 1");
-                    String slot1 = String.valueOf(((Map<String, Object>) s1.get("data")).get("activeSlotId"));
-
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/rental/rent",
-                            "{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}").get("ok"), "rent EV-HN-001");
-
-                    Map<String, Object> rentalRes = reqJson(port, "GET", "/api/rental", null);
-                    ctx.assertEquals(Boolean.TRUE, rentalRes.get("ok"), "get rental");
-                    Map<String, Object> rental = (Map<String, Object>) rentalRes.get("data");
-                    ctx.assertEquals(Boolean.TRUE, rental.get("renting"), "renting true");
-                    ctx.assertEquals("EV-HN-001", rental.get("vehicleId"), "veh match");
-
-                    // Card 2 cannot rent EV-HN-001 while Card 1 holds it
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/sample", "{}").get("ok"), "sample card 2");
-                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/rental/rent",
-                            "{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}").get("ok"),
-                            "double-rent of EV-HN-001 rejected");
-
-                    // Switch back to Card 1 & verify PIN
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/card/select-sim",
-                            "{\"slotId\":\"" + slot1 + "\"}").get("ok"), "switch back to card 1");
-                    ctx.assertEquals(Boolean.TRUE, reqJson(port, "POST", "/api/pin/verify",
-                            "{\"pin\":\"123456\"}").get("ok"), "re-verify card 1");
-
-                    // Smart Dock rejects unlocked dock or mismatched battery
-                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/rental/return",
-                            "{\"dockLocked\":false,\"dockBatterySerial\":\"BAT-2026-0001\"}").get("ok"),
-                            "unlocked dock rejected");
-                    ctx.assertEquals(Boolean.FALSE, reqJson(port, "POST", "/api/rental/return",
-                            "{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-0002\"}").get("ok"),
-                            "wrong battery serial rejected");
-
-                    // Valid dock return ignores forged simulatedMinutes=65 and charges real server clock (1 min = 400 -> 320 VND)
-                    Map<String, Object> retRes = reqJson(port, "POST", "/api/rental/return",
-                            "{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-0001\",\"simulatedMinutes\":65}");
-                    ctx.assertEquals(Boolean.TRUE, retRes.get("ok"), "return api");
-                    Map<String, Object> data = (Map<String, Object>) retRes.get("data");
-                    Map<String, Object> rcpt = (Map<String, Object>) data.get("receipt");
-                    ctx.assertEquals(1L, ((Number) rcpt.get("billedMinutes")).longValue(), "real-time 1 min (simulatedMinutes ignored)");
-                    ctx.assertEquals(400L, ((Number) rcpt.get("grossFee")).longValue(), "gross 400");
-                    ctx.assertEquals(20L, ((Number) rcpt.get("discountPercent")).longValue(), "20%");
-                    ctx.assertEquals(80L, ((Number) rcpt.get("discountAmount")).longValue(), "disc 80");
-                    ctx.assertEquals(320L, ((Number) rcpt.get("finalFee")).longValue(), "final 320");
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                } finally {
-                    if (server != null) server.stop(0);
-                    try {
-                        if (tmpWeb != null) {
-                            Files.deleteIfExists(tmpWeb.resolve("index.html"));
-                            Files.deleteIfExists(tmpWeb);
-                        }
-                        if (tmpStore != null) Files.deleteIfExists(tmpStore);
-                    } catch (Exception ignored) {}
-                }
             }
         });
     }

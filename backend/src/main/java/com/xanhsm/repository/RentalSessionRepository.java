@@ -2,6 +2,7 @@ package com.xanhsm.repository;
 
 import com.xanhsm.entity.RentalSession;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 import java.util.List;
 import java.util.Optional;
@@ -12,7 +13,14 @@ public interface RentalSessionRepository extends JpaRepository<RentalSession, Lo
 
     List<RentalSession> findAllByOrderByCheckoutAtDesc();
 
+    List<RentalSession> findTop200ByOrderByCheckoutAtDesc();
+
     List<RentalSession> findByCustomerIdOrderByCheckoutAtDesc(Long customerId);
 
     boolean existsByCardUidAndStatus(String cardUid, String status);
+
+    long countByStatusIgnoreCase(String status);
+
+    @Query("SELECT COALESCE(SUM(r.finalFee), 0) FROM RentalSession r WHERE r.finalFee IS NOT NULL")
+    long sumFinalFee();
 }

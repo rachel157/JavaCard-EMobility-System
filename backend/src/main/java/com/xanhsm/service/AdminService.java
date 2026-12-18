@@ -448,7 +448,8 @@ public class AdminService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> getTripsReport() {
-        List<RentalSession> sessions = rentalSessionRepository.findAllByOrderByCheckoutAtDesc();
+        // shortcut: caps admin trips table at 200 latest rows; add page/size params when ops needs older history
+        List<RentalSession> sessions = rentalSessionRepository.findTop200ByOrderByCheckoutAtDesc();
 
         Set<Long> customerIds = new java.util.HashSet<>();
         for (RentalSession s : sessions) {
@@ -468,21 +469,8 @@ public class AdminService {
             stationMap.put(s.getId(), s);
         }
 
-        long completedTrips = 0;
-        long activeTrips = 0;
-        long totalRevenue = 0;
-
         List<Map<String, Object>> tripDtos = new ArrayList<>(sessions.size());
         for (RentalSession s : sessions) {
-            if ("COMPLETED".equalsIgnoreCase(s.getStatus())) {
-                completedTrips++;
-            } else if ("ACTIVE".equalsIgnoreCase(s.getStatus())) {
-                activeTrips++;
-            }
-            if (s.getFinalFee() != null) {
-                totalRevenue += s.getFinalFee();
-            }
-
             String[] customerSummary = customerSummaryMap.get(s.getCustomerId());
             Station startStation = s.getStartStationId() != null ? stationMap.get(s.getStartStationId()) : null;
             Station endStation = s.getEndStationId() != null ? stationMap.get(s.getEndStationId()) : null;
@@ -513,10 +501,10 @@ public class AdminService {
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("totalTrips", sessions.size());
-        summary.put("completedTrips", completedTrips);
-        summary.put("activeTrips", activeTrips);
-        summary.put("totalRevenue", totalRevenue);
+        summary.put("totalTrips", rentalSessionRepository.count());
+        summary.put("completedTrips", rentalSessionRepository.countByStatusIgnoreCase("COMPLETED"));
+        summary.put("activeTrips", rentalSessionRepository.countByStatusIgnoreCase("ACTIVE"));
+        summary.put("totalRevenue", rentalSessionRepository.sumFinalFee());
         summary.put("activeCards", cardRepository.countByStatus("ACTIVE"));
 
         Map<String, Object> result = new LinkedHashMap<>();

@@ -2,7 +2,6 @@ package com.emobility.test;
 
 import com.emobility.test.suites.AvatarAppletTest;
 import com.emobility.test.suites.CryptoAuthAndOverwriteTest;
-import com.emobility.test.suites.Milestone1ApiTest;
 import com.emobility.test.suites.Milestone1AppletTest;
 import com.emobility.test.suites.RentalTest;
 import java.io.File;
@@ -22,7 +21,6 @@ public class TestRunner {
 
         TestContext ctx = new TestContext();
         Milestone1AppletTest.runAll(ctx);
-        Milestone1ApiTest.runAll(ctx);
         RentalTest.runAll(ctx);
         AvatarAppletTest.runAll(ctx);
         CryptoAuthAndOverwriteTest.runAll(ctx);
