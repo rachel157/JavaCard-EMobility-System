@@ -79,6 +79,10 @@ export function StaffManagementPanel({
     const nameErr = validateFullName(fullName);
     if (nameErr) errors.fullName = nameErr;
 
+    if (role === "STAFF" && !stationId) {
+      errors.stationId = "Vui lòng chọn trạm phụ trách cho nhân viên quầy.";
+    }
+
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       return;
@@ -250,9 +254,14 @@ export function StaffManagementPanel({
                 id="staff-role"
                 value={role}
                 disabled={busy || creating}
-                onChange={(e) =>
-                  setRole(e.target.value === "ADMIN" ? "ADMIN" : "STAFF")
-                }
+                onChange={(e) => {
+                  const nextRole = e.target.value === "ADMIN" ? "ADMIN" : "STAFF";
+                  setRole(nextRole);
+                  clearError("stationId");
+                  if (nextRole === "STAFF" && !stationId && stations[0]?.id) {
+                    setStationId(String(stations[0].id));
+                  }
+                }}
                 className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
               >
                 <option value="STAFF">Nhân viên (STAFF)</option>
@@ -265,22 +274,38 @@ export function StaffManagementPanel({
                 htmlFor="staff-station"
                 className="mb-1.5 block text-xs font-semibold text-[#0F172A]"
               >
-                Trạm phụ trách
+                Trạm phụ trách {role === "STAFF" ? "*" : ""}
               </label>
               <select
                 id="staff-station"
                 value={stationId}
                 disabled={busy || creating}
-                onChange={(e) => setStationId(e.target.value)}
-                className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
+                onChange={(e) => {
+                  setStationId(e.target.value);
+                  clearError("stationId");
+                }}
+                className={`h-10 w-full rounded-xl border bg-white px-3 text-xs text-[#0F172A] focus:outline-none disabled:opacity-60 ${
+                  fieldErrors.stationId
+                    ? "border-[#EF4444]"
+                    : "border-[#E2E8F0] focus:border-[#00B5AD]"
+                }`}
               >
-                <option value="">Toàn hệ thống</option>
+                {role === "ADMIN" ? (
+                  <option value="">Toàn hệ thống</option>
+                ) : (
+                  <option value="">-- Chọn trạm phụ trách --</option>
+                )}
                 {stations.map((s) => (
                   <option key={s.id} value={String(s.id)}>
                     {s.name}
                   </option>
                 ))}
               </select>
+              {fieldErrors.stationId && (
+                <p className="mt-1 text-[11px] font-medium text-[#EF4444]">
+                  {fieldErrors.stationId}
+                </p>
+              )}
             </div>
           </div>
 

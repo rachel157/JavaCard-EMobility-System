@@ -118,12 +118,16 @@ export interface IssuedCardRecord {
   pinTries: number;
   hasAvatar: boolean;
   status: string;
+  stationId?: number | null;
+  stationName?: string | null;
   issuedAt: string | null;
   inTray: boolean;
   heldBySide: "none" | "customer" | "admin" | string;
 }
 
 export interface StaffSnapshot {
+  stationId?: number | null;
+  stationName?: string | null;
   blockedBy: "" | "customer" | "admin" | string;
   currentUid: string;
   currentCardRecord: IssuedCardRecord | null;

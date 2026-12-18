@@ -32,6 +32,9 @@ export interface FleetTableProps {
   vehicles: Array<VehicleItem | AdminVehicleItem>;
   stations?: StationItem[];
   isAdmin?: boolean;
+  canManage?: boolean;
+  fixedStationId?: number | null;
+  fixedStationName?: string | null;
   busy?: boolean;
   onCreateVehicle?: (payload: VehicleUpsertPayload) => Promise<void>;
   onUpdateVehicle?: (
@@ -106,10 +109,15 @@ export function FleetTable({
   vehicles,
   stations = [],
   isAdmin = false,
+  canManage,
+  fixedStationId = null,
+  fixedStationName = null,
   busy = false,
   onCreateVehicle,
   onUpdateVehicle,
 }: FleetTableProps) {
+  const manageEnabled = canManage ?? isAdmin;
+  const hasFixedStation = fixedStationId !== null && fixedStationId !== undefined;
   const [showAddForm, setShowAddForm] = useState(false);
   const [newVehicleId, setNewVehicleId] = useState("");
   const [newStationId, setNewStationId] = useState<string>(
@@ -172,9 +180,11 @@ export function FleetTable({
     setAddFieldErrors({});
     setCreating(true);
     try {
-      const resolvedStationId = newStationId
-        ? Number(newStationId)
-        : stations[0]?.id ?? null;
+      const resolvedStationId = hasFixedStation
+        ? fixedStationId
+        : newStationId
+          ? Number(newStationId)
+          : stations[0]?.id ?? null;
       await onCreateVehicle({
         vehicleId: newVehicleId.trim(),
         stationId: resolvedStationId,
@@ -220,7 +230,11 @@ export function FleetTable({
     try {
       await onUpdateVehicle(vehicleId, {
         vehicleId,
-        stationId: editStationId ? Number(editStationId) : null,
+        stationId: hasFixedStation
+          ? fixedStationId
+          : editStationId
+            ? Number(editStationId)
+            : null,
         model: editModel.trim(),
         batterySerial: editBatterySerial.trim(),
         batterySoc: Number(editBatterySoc),
@@ -277,17 +291,19 @@ export function FleetTable({
               <h2 className="text-sm font-bold text-[#0F172A]">
                 {isAdmin
                   ? `Quản lý đội xe toàn hệ thống (${vehicles.length})`
-                  : `Đội xe tại trạm (${vehicles.length})`}
+                  : fixedStationName
+                    ? `Quản lý đội xe — ${fixedStationName} (${vehicles.length})`
+                    : `Quản lý đội xe tại trạm (${vehicles.length})`}
               </h2>
               <p className="text-xs text-[#64748B]">
-                {isAdmin
+                {manageEnabled
                   ? "Thêm xe mới, cập nhật tình trạng pin/bảo trì hoặc thu hồi xe về trạng thái sẵn sàng."
                   : "Theo dõi nhanh trạng thái pin và tình hình thuê xe tại trạm."}
               </p>
             </div>
           </div>
 
-          {isAdmin && onCreateVehicle && (
+          {manageEnabled && onCreateVehicle && (
             <button
               type="button"
               disabled={actionBusy}
@@ -316,7 +332,7 @@ export function FleetTable({
           )}
         </div>
 
-        {isAdmin && showAddForm && (
+        {manageEnabled && showAddForm && (
           <form
             onSubmit={handleCreateSubmit}
             noValidate
@@ -370,19 +386,29 @@ export function FleetTable({
                 >
                   Trạm
                 </label>
-                <select
-                  id="add-vehicle-station"
-                  value={newStationId}
-                  disabled={creating}
-                  onChange={(e) => setNewStationId(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
-                >
-                  {stations.map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                {hasFixedStation ? (
+                  <div className="flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-[#F1F5F9] px-3 text-xs font-medium text-[#475569]">
+                    {fixedStationName || `Trạm #${fixedStationId}`}
+                  </div>
+                ) : stations.length === 0 ? (
+                  <div className="flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-[#F1F5F9] px-3 text-xs font-medium text-[#475569]">
+                    Trạm mặc định
+                  </div>
+                ) : (
+                  <select
+                    id="add-vehicle-station"
+                    value={newStationId}
+                    disabled={creating}
+                    onChange={(e) => setNewStationId(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  >
+                    {stations.map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div>
@@ -517,12 +543,12 @@ export function FleetTable({
                   <th className="px-4 py-3">Mã pin &amp; Dung lượng</th>
                   <th className="px-4 py-3">Trạng thái</th>
                   <th className="px-4 py-3">Khách đang giữ</th>
-                  {isAdmin && <th className="px-4 py-3 text-right">Thao tác</th>}
+                  {manageEnabled && <th className="px-4 py-3 text-right">Thao tác</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {vehicles.map((v) => {
-                  const isEditing = isAdmin && editingId === v.vehicleId;
+                  const isEditing = manageEnabled && editingId === v.vehicleId;
                   const holderName =
                     "rentedByName" in v && v.rentedByName
                       ? v.rentedByName
@@ -558,19 +584,21 @@ export function FleetTable({
                             </p>
                           )}
                         </td>
-                        <td className="px-4 py-3">
-                          <select
-                            value={editStationId}
-                            onChange={(e) => setEditStationId(e.target.value)}
-                            className="h-8 w-full min-w-[120px] rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs focus:border-[#00B5AD] focus:outline-none"
-                          >
-                            {stations.map((s) => (
-                              <option key={s.id} value={String(s.id)}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
+                        {isAdmin && (
+                          <td className="px-4 py-3">
+                            <select
+                              value={editStationId}
+                              onChange={(e) => setEditStationId(e.target.value)}
+                              className="h-8 w-full min-w-[120px] rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs focus:border-[#00B5AD] focus:outline-none"
+                            >
+                              {stations.map((s) => (
+                                <option key={s.id} value={String(s.id)}>
+                                  {s.name}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                        )}
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-1.5">
                             <input
@@ -696,7 +724,7 @@ export function FleetTable({
                           <span className="text-[#94A3B8]">—</span>
                         )}
                       </td>
-                      {isAdmin && (
+                      {manageEnabled && (
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                             {v.status === "RENTED" && (

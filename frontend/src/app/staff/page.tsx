@@ -25,7 +25,10 @@ import {
 } from "@/components/admin/CardIssuancePanel";
 import { CardListTable } from "@/components/admin/CardListTable";
 import { CardSupportPanel } from "@/components/admin/CardSupportPanel";
-import { FleetTable } from "@/components/admin/FleetTable";
+import {
+  FleetTable,
+  type VehicleUpsertPayload,
+} from "@/components/admin/FleetTable";
 import { ApiError, apiRequest, subscribeSync, uploadAvatar } from "@/lib/api";
 import type {
   IssuedCardRecord,
@@ -392,6 +395,88 @@ export default function StaffCounterPage() {
     showToast("success", "Đã cập nhật gói thành viên cho thẻ thành công.");
   }
 
+  async function handleLockCard(cardUid: string) {
+    try {
+      const res = await apiRequest<StaffCardActionResponse>(
+        "admin",
+        "POST",
+        `/api/staff/cards/${encodeURIComponent(cardUid)}/lock`
+      );
+      applyKioskState(res.state);
+      setSnapshot(res.admin);
+      showToast("info", `Đã khóa thẻ ${cardUid}.`);
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof ApiError ? err.message : "Không thể khóa thẻ."
+      );
+    }
+  }
+
+  async function handleUnlockCard(cardUid: string) {
+    try {
+      const res = await apiRequest<StaffCardActionResponse>(
+        "admin",
+        "POST",
+        `/api/staff/cards/${encodeURIComponent(cardUid)}/unlock`
+      );
+      applyKioskState(res.state);
+      setSnapshot(res.admin);
+      showToast("success", `Đã mở khóa thẻ ${cardUid}.`);
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof ApiError ? err.message : "Không thể mở khóa thẻ."
+      );
+    }
+  }
+
+  async function handleDeleteCard(cardUid: string) {
+    try {
+      const res = await apiRequest<StaffCardActionResponse>(
+        "admin",
+        "DELETE",
+        `/api/staff/cards/${encodeURIComponent(cardUid)}`
+      );
+      applyKioskState(res.state);
+      setSnapshot(res.admin);
+      if (issuedBanner?.cardUid === cardUid) {
+        setIssuedBanner(null);
+      }
+      showToast("success", `Đã xóa (thu hồi) thẻ ${cardUid} khỏi danh sách hoạt động.`);
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof ApiError ? err.message : "Không thể xóa thẻ."
+      );
+    }
+  }
+
+  async function handleCreateVehicle(payload: VehicleUpsertPayload) {
+    await apiRequest(
+      "admin",
+      "POST",
+      "/api/staff/vehicles",
+      payload
+    );
+    await refreshCounterData(true);
+    showToast("success", `Đã thêm xe điện ${payload.vehicleId} vào trạm.`);
+  }
+
+  async function handleUpdateVehicle(
+    vehicleId: string,
+    payload: VehicleUpsertPayload
+  ) {
+    await apiRequest(
+      "admin",
+      "PUT",
+      `/api/staff/vehicles/${encodeURIComponent(vehicleId)}`,
+      payload
+    );
+    await refreshCounterData(true);
+    showToast("success", `Đã cập nhật xe ${vehicleId} thành công.`);
+  }
+
   if (authChecking) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F5F7F9]">
@@ -423,7 +508,11 @@ export default function StaffCounterPage() {
   return (
     <div className="min-h-screen bg-[#F5F7F9] pb-14">
       <XanhHeader
-        scopeLabel="Quầy Nhân Viên"
+        scopeLabel={
+          snapshot?.stationName
+            ? `Quầy Nhân Viên · ${snapshot.stationName}`
+            : "Quầy Nhân Viên"
+        }
         user={user}
         onLogout={() => void handleLogout()}
       >
@@ -680,12 +769,16 @@ export default function StaffCounterPage() {
               currentUid={snapshot?.currentUid ?? card?.cardUid ?? ""}
               avatarVersion={avatarVersion}
               busy={busy}
+              showStationColumn={!user.stationId}
               onFillPuk={(puk) => {
                 setPrefilledPuk(puk);
                 setPrefillVersion((v) => v + 1);
                 showToast("info", "Đã điền sẵn mã mở khóa (PUK) vào biểu mẫu.");
               }}
               onPlugCard={(cardUid) => void handlePlugCardFromList(cardUid)}
+              onLockCard={handleLockCard}
+              onUnlockCard={handleUnlockCard}
+              onDeleteCard={handleDeleteCard}
             />
           </div>
         )}
@@ -695,7 +788,12 @@ export default function StaffCounterPage() {
             vehicles={staffFleet}
             stations={[]}
             isAdmin={false}
+            canManage={true}
+            fixedStationId={user.stationId}
+            fixedStationName={snapshot?.stationName ?? null}
             busy={busy}
+            onCreateVehicle={handleCreateVehicle}
+            onUpdateVehicle={handleUpdateVehicle}
           />
         )}
       </main>
