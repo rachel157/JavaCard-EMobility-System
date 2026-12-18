@@ -45,6 +45,10 @@ public class Card {
     @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "station_id")
+    private Station station;
+
     @Column(name = "issued_by")
     private Long issuedBy;
 
@@ -143,6 +147,14 @@ public class Card {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public Station getStation() {
+        return station;
+    }
+
+    public void setStation(Station station) {
+        this.station = station;
     }
 
     public Long getIssuedBy() {

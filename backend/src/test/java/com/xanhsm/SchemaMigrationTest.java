@@ -106,9 +106,12 @@ class SchemaMigrationTest {
         customer.setEmail("nguyenvana@example.com");
         Customer savedCustomer = customerRepository.saveAndFlush(customer);
 
+        Station station = stationRepository.findByCode("ST-HN-01").orElseThrow();
+
         Card card1 = new Card();
         card1.setCardUid("CARD-UID-0001");
         card1.setCustomer(savedCustomer);
+        card1.setStation(station);
         card1.setPukCode("12345678");
         card1.setTier((short) 1);
         cardRepository.saveAndFlush(card1);
@@ -116,13 +119,18 @@ class SchemaMigrationTest {
         Card card2 = new Card();
         card2.setCardUid("CARD-UID-0002");
         card2.setCustomer(savedCustomer);
+        card2.setStation(station);
         card2.setPukCode("87654321");
         card2.setTier((short) 2);
+        card2.setStatus("DELETED");
         cardRepository.saveAndFlush(card2);
 
         assertThat(cardRepository.findByCardUid("CARD-UID-0001")).isPresent();
         assertThat(cardRepository.findByCardUid("CARD-UID-0002")).isPresent();
-        assertThat(cardRepository.countByStatus("ACTIVE")).isEqualTo(2);
+        assertThat(cardRepository.findByStationIdAndStatusNotOrderByIssuedAtDesc(station.getId(), "DELETED"))
+                .extracting(Card::getCardUid)
+                .containsExactly("CARD-UID-0001");
+        assertThat(cardRepository.countByStatus("ACTIVE")).isEqualTo(1);
 
         Customer duplicate = new Customer();
         duplicate.setCustomerCode("KH20260001");
