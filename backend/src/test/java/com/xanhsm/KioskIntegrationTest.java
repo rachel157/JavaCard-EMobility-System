@@ -309,6 +309,26 @@ class KioskIntegrationTest {
                 .contains("UPDATE_AVATAR", "CREATE_PIN", "UPDATE_INFO", "RENT", "RETURN");
     }
 
+    @Test
+    void rentVehicleWithUnregisteredCardRejectsBeforeMutatingChip() throws Exception {
+        // Issue card directly on chip without inserting into DB cards table
+        cardGatewayService.connect("customer", null);
+        cardGatewayService.issueCard("customer", "11223344", 0, "KH-UNREG", "Khách Lạ", "01/01/1995", "001095009988");
+        cardGatewayService.createPin("customer", "123456");
+        cardGatewayService.verifyPin("customer", "123456");
+
+        mockMvc.perform(post("/api/rental/rent")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        // Chip MUST remain idle (not stuck in RENTAL_ACTIVE)
+        assertThat(cardGatewayService.getRentalState("customer").get("renting")).isEqualTo(false);
+        assertThat(vehicleRepository.findById("EV-HN-001").orElseThrow().getStatus()).isEqualTo("AVAILABLE");
+    }
+
     private static byte[] createTestPng(int width, int height) throws Exception {
         BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = img.createGraphics();

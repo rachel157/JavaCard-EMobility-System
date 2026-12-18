@@ -58,6 +58,7 @@ public class StaffCardService {
     private final VehicleRepository vehicleRepository;
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
+    private final Object uidGenLock = new Object();
 
     public StaffCardService(
             CardGatewayService cardGateway,
@@ -688,20 +689,15 @@ public class StaffCardService {
         String datePart = LocalDate.now(VN_ZONE).format(UID_DATE_FMT);
         String prefix = unitCode + "-" + datePart + "-";
 
-        int maxSeq = 0;
-        for (Card existing : cardRepository.findAll()) {
-            String uid = existing.getCardUid();
-            if (uid != null && uid.startsWith(prefix) && uid.length() == 16) {
-                String tail = uid.substring(12);
-                if (tail.matches("^\\d{4}$")) {
-                    int num = Integer.parseInt(tail);
-                    if (num > maxSeq) {
-                        maxSeq = num;
-                    }
-                }
-            }
+        synchronized (uidGenLock) {
+            int maxSeq = cardRepository.findMaxCardUidByPrefix(prefix)
+                    .filter(uid -> uid.length() == 16 && uid.startsWith(prefix))
+                    .map(uid -> uid.substring(12))
+                    .filter(tail -> tail.matches("^\\d{4}$"))
+                    .map(Integer::parseInt)
+                    .orElse(0);
+            return prefix + String.format("%04d", maxSeq + 1);
         }
-        return prefix + String.format("%04d", maxSeq + 1);
     }
 
     private static String resolveUnitCode4(Station station) {

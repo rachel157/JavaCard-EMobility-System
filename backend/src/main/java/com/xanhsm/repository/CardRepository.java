@@ -2,6 +2,8 @@ package com.xanhsm.repository;
 
 import com.xanhsm.entity.Card;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -9,6 +11,9 @@ import java.util.Optional;
 public interface CardRepository extends JpaRepository<Card, String> {
 
     Optional<Card> findByCardUid(String cardUid);
+
+    @Query("SELECT MAX(c.cardUid) FROM Card c WHERE c.cardUid LIKE CONCAT(:prefix, '%')")
+    Optional<String> findMaxCardUidByPrefix(@Param("prefix") String prefix);
 
     List<Card> findAllByOrderByIssuedAtDesc();
 

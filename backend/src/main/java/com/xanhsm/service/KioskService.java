@@ -347,7 +347,15 @@ public class KioskService {
             throw new FieldValidationException("vehicleId", "Vui lòng chọn xe điện cần thuê.");
         }
         String vehicleId = req.vehicleId().trim();
-        Vehicle vehicle = vehicleRepository.findById(vehicleId)
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        if (cardUid.isEmpty()) {
+            throw new IllegalStateException("Thẻ chưa được phát hành hoặc không hợp lệ.");
+        }
+        Card card = cardRepository.findByCardUid(cardUid)
+                .orElseThrow(() -> new IllegalStateException("Thẻ chưa được đăng ký trong hệ thống."));
+
+        Vehicle vehicle = vehicleRepository.findByIdForUpdate(vehicleId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy xe điện này tại trạm."));
 
         if (!"AVAILABLE".equalsIgnoreCase(vehicle.getStatus())) {
@@ -359,32 +367,28 @@ public class KioskService {
             throw new IllegalArgumentException("Mã seri pin không khớp với xe điện đã chọn.");
         }
 
-        Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
         long nowSec = Instant.now().getEpochSecond();
-
-        cardGateway.rentVehicle(side, vehicle.getVehicleId(), vehicle.getBatterySerial(), nowSec);
-
         Instant checkoutAt = Instant.ofEpochSecond(nowSec);
+
+        // Lưu & flush DB trước khi ghi chip để mọi lỗi khóa/ràng buộc hủy trước khi làm thay đổi chip
         vehicle.setStatus("RENTED");
         vehicle.setCurrentCardUid(cardUid);
         vehicle.setRentedAt(checkoutAt);
-        vehicleRepository.save(vehicle);
+        vehicleRepository.saveAndFlush(vehicle);
 
-        if (!cardUid.isEmpty()) {
-            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-                Station startStation = vehicle.getStation() != null ? vehicle.getStation() : getDefaultStation();
-                RentalSession session = new RentalSession();
-                session.setCustomerId(card.getCustomer().getId());
-                session.setCardUid(cardUid);
-                session.setVehicleId(vehicle.getVehicleId());
-                session.setBatterySerial(vehicle.getBatterySerial());
-                session.setStartStationId(startStation.getId());
-                session.setCheckoutAt(checkoutAt);
-                session.setStatus("ACTIVE");
-                rentalSessionRepository.save(session);
-            });
-        }
+        Station startStation = vehicle.getStation() != null ? vehicle.getStation() : getDefaultStation();
+        RentalSession session = new RentalSession();
+        session.setCustomerId(card.getCustomer().getId());
+        session.setCardUid(cardUid);
+        session.setVehicleId(vehicle.getVehicleId());
+        session.setBatterySerial(vehicle.getBatterySerial());
+        session.setStartStationId(startStation.getId());
+        session.setCheckoutAt(checkoutAt);
+        session.setStatus("ACTIVE");
+        rentalSessionRepository.saveAndFlush(session);
+
+        // Nếu ghi chip thất bại, @Transactional tự động rollback toàn bộ DB trên
+        cardGateway.rentVehicle(side, vehicle.getVehicleId(), vehicle.getBatterySerial(), nowSec);
 
         logCustomerAction(cardUid, "RENT", "Nhận xe điện " + vehicle.getVehicleId());
         return buildState(side);
