@@ -20,6 +20,8 @@ import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.security.StaffPrincipal;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -447,9 +449,13 @@ public class AdminService {
     }
 
     @Transactional(readOnly = true)
-    public Map<String, Object> getTripsReport() {
-        // shortcut: caps admin trips table at 200 latest rows; add page/size params when ops needs older history
-        List<RentalSession> sessions = rentalSessionRepository.findTop200ByOrderByCheckoutAtDesc();
+    public Map<String, Object> getTripsReport(int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        Page<RentalSession> tripPage = rentalSessionRepository.findAllByOrderByCheckoutAtDesc(
+                PageRequest.of(safePage, safeSize)
+        );
+        List<RentalSession> sessions = tripPage.getContent();
 
         Set<Long> customerIds = new java.util.HashSet<>();
         for (RentalSession s : sessions) {
@@ -501,15 +507,22 @@ public class AdminService {
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("totalTrips", rentalSessionRepository.count());
+        summary.put("totalTrips", tripPage.getTotalElements());
         summary.put("completedTrips", rentalSessionRepository.countByStatusIgnoreCase("COMPLETED"));
         summary.put("activeTrips", rentalSessionRepository.countByStatusIgnoreCase("ACTIVE"));
         summary.put("totalRevenue", rentalSessionRepository.sumFinalFee());
         summary.put("activeCards", cardRepository.countByStatus("ACTIVE"));
 
+        Map<String, Object> pagination = new LinkedHashMap<>();
+        pagination.put("page", tripPage.getNumber());
+        pagination.put("size", tripPage.getSize());
+        pagination.put("totalElements", tripPage.getTotalElements());
+        pagination.put("totalPages", tripPage.getTotalPages());
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("summary", summary);
         result.put("trips", tripDtos);
+        result.put("pagination", pagination);
         return result;
     }
 

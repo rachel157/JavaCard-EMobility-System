@@ -4,6 +4,8 @@ import React from "react";
 import {
   Activity,
   Banknote,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   History,
   Route,
@@ -13,6 +15,8 @@ import type { AuditLogItem, TripsReport } from "@/types/kiosk";
 export interface TripsAndAuditPanelProps {
   tripsReport: TripsReport | null;
   auditLogs: AuditLogItem[];
+  tripsLoading?: boolean;
+  onTripsPageChange?: (page: number) => void;
 }
 
 function formatVnd(amount: number | null | undefined): string {
@@ -97,9 +101,15 @@ function formatActorRoleLabel(role: string): string {
 export function TripsAndAuditPanel({
   tripsReport,
   auditLogs,
+  tripsLoading = false,
+  onTripsPageChange,
 }: TripsAndAuditPanelProps) {
   const summary = tripsReport?.summary;
   const trips = tripsReport?.trips ?? [];
+  const pagination = tripsReport?.pagination;
+  const currentPage = pagination?.page ?? 0;
+  const totalPages = pagination?.totalPages ?? 1;
+  const totalTripsCount = pagination?.totalElements ?? summary?.totalTrips ?? trips.length;
 
   return (
     <div className="space-y-6">
@@ -166,7 +176,7 @@ export function TripsAndAuditPanel({
           </span>
           <div>
             <h2 className="text-sm font-bold text-[#0F172A]">
-              Lịch sử chuyến đi &amp; Biên lai ({trips.length})
+              Lịch sử chuyến đi &amp; Biên lai ({totalTripsCount.toLocaleString("vi-VN")})
             </h2>
             <p className="text-xs text-[#64748B]">
               Chi tiết các lượt thuê/trả xe và doanh thu biên lai trong hệ thống.
@@ -260,6 +270,34 @@ export function TripsAndAuditPanel({
             </table>
           </div>
         )}
+
+        {totalPages > 1 && onTripsPageChange && (
+          <div className="flex items-center justify-between border-t border-[#E2E8F0] px-5 py-3 text-xs text-[#475569]">
+            <span>
+              Trang {currentPage + 1} / {totalPages} ({totalTripsCount.toLocaleString("vi-VN")} chuyến)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={tripsLoading || currentPage <= 0}
+                onClick={() => onTripsPageChange(currentPage - 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#0F172A] transition hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Trước
+              </button>
+              <button
+                type="button"
+                disabled={tripsLoading || currentPage + 1 >= totalPages}
+                onClick={() => onTripsPageChange(currentPage + 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#0F172A] transition hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Sau
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Table 2: Audit Logs */}
@@ -324,6 +362,34 @@ export function TripsAndAuditPanel({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {totalPages > 1 && onTripsPageChange && (
+          <div className="flex items-center justify-between border-t border-[#E2E8F0] px-5 py-3 text-xs text-[#475569]">
+            <span>
+              Trang {currentPage + 1} / {totalPages} ({totalTripsCount.toLocaleString("vi-VN")} chuyến)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={tripsLoading || currentPage <= 0}
+                onClick={() => onTripsPageChange(currentPage - 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#0F172A] transition hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Trước
+              </button>
+              <button
+                type="button"
+                disabled={tripsLoading || currentPage + 1 >= totalPages}
+                onClick={() => onTripsPageChange(currentPage + 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-medium text-[#0F172A] transition hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Sau
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </section>

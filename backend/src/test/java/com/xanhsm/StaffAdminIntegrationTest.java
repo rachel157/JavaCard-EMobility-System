@@ -434,7 +434,18 @@ class StaffAdminIntegrationTest {
                 .andExpect(jsonPath("$.data.summary.activeCards").value(1))
                 .andExpect(jsonPath("$.data.trips").isArray())
                 .andExpect(jsonPath("$.data.trips[0].customerName").value("Đỗ Thu Trang"))
-                .andExpect(jsonPath("$.data.trips[0].finalFee").value(3200));
+                .andExpect(jsonPath("$.data.trips[0].finalFee").value(3200))
+                .andExpect(jsonPath("$.data.pagination.page").value(0))
+                .andExpect(jsonPath("$.data.pagination.size").value(20))
+                .andExpect(jsonPath("$.data.pagination.totalElements").value(1))
+                .andExpect(jsonPath("$.data.pagination.totalPages").value(1));
+
+        mockMvc.perform(get("/api/admin/trips?page=1&size=1").cookie(adminCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.trips").isEmpty())
+                .andExpect(jsonPath("$.data.summary.totalTrips").value(1))
+                .andExpect(jsonPath("$.data.pagination.page").value(1))
+                .andExpect(jsonPath("$.data.pagination.size").value(1));
 
         mockMvc.perform(get("/api/admin/audit-logs").cookie(adminCookie))
                 .andExpect(status().isOk())

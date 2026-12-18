@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -97,8 +98,11 @@ public class AdminController {
     }
 
     @GetMapping("/trips")
-    public ApiResponse<Map<String, Object>> getTrips() {
-        return ApiResponse.ok(adminService.getTripsReport());
+    public ApiResponse<Map<String, Object>> getTrips(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return ApiResponse.ok(adminService.getTripsReport(page, size));
     }
 
     @GetMapping("/audit-logs")

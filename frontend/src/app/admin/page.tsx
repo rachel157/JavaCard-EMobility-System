@@ -51,6 +51,8 @@ export default function AdminPortalPage() {
   const [adminVehicles, setAdminVehicles] = useState<AdminVehicleItem[]>([]);
   const [staffList, setStaffList] = useState<StaffAccountItem[]>([]);
   const [tripsReport, setTripsReport] = useState<TripsReport | null>(null);
+  const [tripsLoading, setTripsLoading] = useState(false);
+  const tripsPageRef = useRef(0);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -74,7 +76,11 @@ export default function AdminPortalPage() {
             apiRequest<StationItem[]>("admin", "GET", "/api/admin/stations"),
             apiRequest<AdminVehicleItem[]>("admin", "GET", "/api/admin/vehicles"),
             apiRequest<StaffAccountItem[]>("admin", "GET", "/api/admin/staff"),
-            apiRequest<TripsReport>("admin", "GET", "/api/admin/trips"),
+            apiRequest<TripsReport>(
+              "admin",
+              "GET",
+              `/api/admin/trips?page=${tripsPageRef.current}&size=20`
+            ),
             apiRequest<AuditLogItem[]>("admin", "GET", "/api/admin/audit-logs"),
           ]);
         setStations(stationData);
@@ -101,6 +107,36 @@ export default function AdminPortalPage() {
         }
       } finally {
         if (!silent) setBusy(false);
+      }
+    },
+    [router, showToast]
+  );
+
+  const handleTripsPageChange = useCallback(
+    async (nextPage: number) => {
+      const safePage = Math.max(0, nextPage);
+      tripsPageRef.current = safePage;
+      setTripsLoading(true);
+      try {
+        const tripsData = await apiRequest<TripsReport>(
+          "admin",
+          "GET",
+          `/api/admin/trips?page=${safePage}&size=20`
+        );
+        setTripsReport(tripsData);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
+        showToast(
+          "error",
+          err instanceof ApiError
+            ? err.message
+            : "Không thể tải danh sách chuyến đi."
+        );
+      } finally {
+        setTripsLoading(false);
       }
     },
     [router, showToast]
@@ -391,6 +427,8 @@ export default function AdminPortalPage() {
           <TripsAndAuditPanel
             tripsReport={tripsReport}
             auditLogs={auditLogs}
+            tripsLoading={tripsLoading}
+            onTripsPageChange={handleTripsPageChange}
           />
         )}
       </main>

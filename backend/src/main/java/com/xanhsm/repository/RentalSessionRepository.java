@@ -1,6 +1,8 @@
 package com.xanhsm.repository;
 
 import com.xanhsm.entity.RentalSession;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
@@ -13,7 +15,7 @@ public interface RentalSessionRepository extends JpaRepository<RentalSession, Lo
 
     List<RentalSession> findAllByOrderByCheckoutAtDesc();
 
-    List<RentalSession> findTop200ByOrderByCheckoutAtDesc();
+    Page<RentalSession> findAllByOrderByCheckoutAtDesc(Pageable pageable);
 
     List<RentalSession> findByCustomerIdOrderByCheckoutAtDesc(Long customerId);
 

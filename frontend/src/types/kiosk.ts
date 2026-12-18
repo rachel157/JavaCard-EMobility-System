@@ -204,9 +204,17 @@ export interface TripsReportSummary {
   activeCards: number;
 }
 
+export interface TripsReportPagination {
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
 export interface TripsReport {
   summary: TripsReportSummary;
   trips: TripItem[];
+  pagination?: TripsReportPagination;
 }
 
 export interface AuditLogItem {
