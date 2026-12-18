@@ -415,6 +415,25 @@ class StaffAdminIntegrationTest {
         completed.setStatus("COMPLETED");
         rentalSessionRepository.save(completed);
 
+        RentalSession older = new RentalSession();
+        older.setCustomerId(customer.getId());
+        older.setCardUid(card.getCardUid());
+        older.setVehicleId("EV-HN-002");
+        older.setBatterySerial("BAT-2026-0002");
+        older.setStartStationId(station.getId());
+        older.setEndStationId(station.getId());
+        older.setCheckoutAt(Instant.now().minusSeconds(3600));
+        older.setReturnAt(Instant.now().minusSeconds(3000));
+        older.setDurationSec(600);
+        older.setBilledMinutes(10);
+        older.setTierAtReturn((short) 0);
+        older.setDiscountPercent((short) 0);
+        older.setGrossFee(4000);
+        older.setDiscountAmount(0);
+        older.setFinalFee(4000);
+        older.setStatus("COMPLETED");
+        rentalSessionRepository.save(older);
+
         CardAuditLog log = new CardAuditLog();
         log.setCardUid(card.getCardUid());
         log.setActorRole("CUSTOMER");
@@ -424,28 +443,31 @@ class StaffAdminIntegrationTest {
 
         Cookie adminCookie = login("admin", "Admin@123");
 
-        mockMvc.perform(get("/api/admin/trips").cookie(adminCookie))
+        mockMvc.perform(get("/api/admin/trips?page=0&size=1").cookie(adminCookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
-                .andExpect(jsonPath("$.data.summary.totalTrips").value(1))
-                .andExpect(jsonPath("$.data.summary.completedTrips").value(1))
+                .andExpect(jsonPath("$.data.summary.totalTrips").value(2))
+                .andExpect(jsonPath("$.data.summary.completedTrips").value(2))
                 .andExpect(jsonPath("$.data.summary.activeTrips").value(0))
-                .andExpect(jsonPath("$.data.summary.totalRevenue").value(3200))
+                .andExpect(jsonPath("$.data.summary.totalRevenue").value(7200))
                 .andExpect(jsonPath("$.data.summary.activeCards").value(1))
-                .andExpect(jsonPath("$.data.trips").isArray())
+                .andExpect(jsonPath("$.data.trips.length()").value(1))
+                .andExpect(jsonPath("$.data.trips[0].vehicleId").value("EV-HN-001"))
                 .andExpect(jsonPath("$.data.trips[0].customerName").value("Đỗ Thu Trang"))
                 .andExpect(jsonPath("$.data.trips[0].finalFee").value(3200))
                 .andExpect(jsonPath("$.data.pagination.page").value(0))
-                .andExpect(jsonPath("$.data.pagination.size").value(20))
-                .andExpect(jsonPath("$.data.pagination.totalElements").value(1))
-                .andExpect(jsonPath("$.data.pagination.totalPages").value(1));
+                .andExpect(jsonPath("$.data.pagination.size").value(1))
+                .andExpect(jsonPath("$.data.pagination.totalElements").value(2))
+                .andExpect(jsonPath("$.data.pagination.totalPages").value(2));
 
         mockMvc.perform(get("/api/admin/trips?page=1&size=1").cookie(adminCookie))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.trips").isEmpty())
-                .andExpect(jsonPath("$.data.summary.totalTrips").value(1))
+                .andExpect(jsonPath("$.data.trips.length()").value(1))
+                .andExpect(jsonPath("$.data.trips[0].vehicleId").value("EV-HN-002"))
+                .andExpect(jsonPath("$.data.trips[0].finalFee").value(4000))
+                .andExpect(jsonPath("$.data.summary.totalRevenue").value(7200))
                 .andExpect(jsonPath("$.data.pagination.page").value(1))
-                .andExpect(jsonPath("$.data.pagination.size").value(1));
+                .andExpect(jsonPath("$.data.pagination.totalPages").value(2));
 
         mockMvc.perform(get("/api/admin/audit-logs").cookie(adminCookie))
                 .andExpect(status().isOk())

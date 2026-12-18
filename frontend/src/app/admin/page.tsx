@@ -115,7 +115,6 @@ export default function AdminPortalPage() {
   const handleTripsPageChange = useCallback(
     async (nextPage: number) => {
       const safePage = Math.max(0, nextPage);
-      tripsPageRef.current = safePage;
       setTripsLoading(true);
       try {
         const tripsData = await apiRequest<TripsReport>(
@@ -124,6 +123,7 @@ export default function AdminPortalPage() {
           `/api/admin/trips?page=${safePage}&size=20`
         );
         setTripsReport(tripsData);
+        tripsPageRef.current = tripsData.pagination?.page ?? safePage;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           router.replace("/admin/login");

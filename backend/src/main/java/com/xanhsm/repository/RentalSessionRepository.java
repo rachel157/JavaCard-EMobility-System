@@ -15,7 +15,7 @@ public interface RentalSessionRepository extends JpaRepository<RentalSession, Lo
 
     List<RentalSession> findAllByOrderByCheckoutAtDesc();
 
-    Page<RentalSession> findAllByOrderByCheckoutAtDesc(Pageable pageable);
+    Page<RentalSession> findAllByOrderByCheckoutAtDescIdDesc(Pageable pageable);
 
     List<RentalSession> findByCustomerIdOrderByCheckoutAtDesc(Long customerId);
 

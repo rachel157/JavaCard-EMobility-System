@@ -452,7 +452,7 @@ public class AdminService {
     public Map<String, Object> getTripsReport(int page, int size) {
         int safePage = Math.max(0, page);
         int safeSize = Math.min(100, Math.max(1, size));
-        Page<RentalSession> tripPage = rentalSessionRepository.findAllByOrderByCheckoutAtDesc(
+        Page<RentalSession> tripPage = rentalSessionRepository.findAllByOrderByCheckoutAtDescIdDesc(
                 PageRequest.of(safePage, safeSize)
         );
         List<RentalSession> sessions = tripPage.getContent();
