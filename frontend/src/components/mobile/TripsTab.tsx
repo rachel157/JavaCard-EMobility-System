@@ -62,7 +62,9 @@ export function TripsTab({ trips, loading, onRefresh }: TripsTabProps) {
       ) : (
         <div className="space-y-3">
           {trips.map((trip) => {
-            const isActive = (trip.status ?? "").toUpperCase() === "ACTIVE";
+            const statusUpper = (trip.status ?? "").toUpperCase();
+            const isActive = statusUpper === "ACTIVE";
+            const isForceClosed = statusUpper === "FORCE_CLOSED";
             const saved = trip.discountAmount ?? 0;
 
             return (
@@ -90,10 +92,16 @@ export function TripsTab({ trips, loading, onRefresh }: TripsTabProps) {
                     className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                       isActive
                         ? "bg-[#E6F8F7] text-[#007F79]"
-                        : "bg-[#ECFDF5] text-[#059669]"
+                        : isForceClosed
+                          ? "bg-[#FFFBEB] text-[#B45309]"
+                          : "bg-[#ECFDF5] text-[#059669]"
                     }`}
                   >
-                    {isActive ? "Đang thuê" : "Hoàn thành"}
+                    {isActive
+                      ? "Đang thuê"
+                      : isForceClosed
+                        ? "Đóng cưỡng chế"
+                        : "Hoàn thành"}
                   </span>
                 </div>
 
@@ -138,6 +146,10 @@ export function TripsTab({ trips, loading, onRefresh }: TripsTabProps) {
                     <span className="font-semibold text-[#007F79]">
                       Tính cước khi trả xe
                     </span>
+                  </div>
+                ) : isForceClosed && trip.finalFee == null ? (
+                  <div className="mt-3 border-t border-[#F1F5F9] pt-3 text-xs text-[#92400E]">
+                    Phiên thuê đã được quản trị viên đóng cưỡng chế.
                   </div>
                 ) : (
                   <div className="mt-3.5 space-y-1.5 border-t border-[#F1F5F9] pt-3 text-xs">

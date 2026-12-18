@@ -204,6 +204,10 @@ export function TripsAndAuditPanel({
                         <span className="inline-flex rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#059669]">
                           Hoàn tất
                         </span>
+                      ) : t.status === "FORCE_CLOSED" ? (
+                        <span className="inline-flex rounded-full bg-[#FFFBEB] px-2.5 py-0.5 text-[11px] font-semibold text-[#B45309]">
+                          Đóng cưỡng chế
+                        </span>
                       ) : (
                         <span className="inline-flex rounded-full bg-[#E6F8F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#007F79]">
                           Đang thuê
