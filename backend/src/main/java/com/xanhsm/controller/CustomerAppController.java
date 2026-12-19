@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,14 @@ public class CustomerAppController {
                 .contentType(MediaType.IMAGE_JPEG)
                 .cacheControl(CacheControl.noStore())
                 .body(bytes);
+    }
+
+    @PostMapping(value = "/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<Map<String, Object>> uploadAvatar(
+            @AuthenticationPrincipal CustomerPrincipal principal,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.ok(customerAppService.uploadAvatar(principal.id(), file));
     }
 
     @PutMapping("/profile")

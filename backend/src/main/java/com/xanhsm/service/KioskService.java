@@ -39,6 +39,7 @@ public class KioskService {
 
     private final CardGatewayService cardGateway;
     private final AvatarImageService avatarImageService;
+    private final AvatarStorageService avatarStorageService;
     private final StationRepository stationRepository;
     private final CustomerRepository customerRepository;
     private final CardRepository cardRepository;
@@ -50,6 +51,7 @@ public class KioskService {
     public KioskService(
             CardGatewayService cardGateway,
             AvatarImageService avatarImageService,
+            AvatarStorageService avatarStorageService,
             StationRepository stationRepository,
             CustomerRepository customerRepository,
             CardRepository cardRepository,
@@ -60,6 +62,7 @@ public class KioskService {
     ) {
         this.cardGateway = cardGateway;
         this.avatarImageService = avatarImageService;
+        this.avatarStorageService = avatarStorageService;
         this.stationRepository = stationRepository;
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
@@ -95,7 +98,10 @@ public class KioskService {
                 cardRepository.findByCardUid(connectedUid).ifPresent(c -> {
                     fetchedStatus.put("dbStatus", c.getStatus());
                     fetchedStatus.put("hasPublicKey", c.getPublicKey() != null && !c.getPublicKey().isBlank());
-                    if (!Boolean.TRUE.equals(fetchedStatus.get("authenticated")) && c.isHasAvatar()) {
+                    String customerAvatarUrl = c.getCustomer() != null ? c.getCustomer().getAvatarUrl() : null;
+                    fetchedStatus.put("avatarUrl", customerAvatarUrl);
+                    if (!Boolean.TRUE.equals(fetchedStatus.get("authenticated"))
+                            && (c.isHasAvatar() || (customerAvatarUrl != null && !customerAvatarUrl.isBlank()))) {
                         fetchedStatus.put("hasAvatar", true);
                     }
                 });
@@ -303,21 +309,42 @@ public class KioskService {
     @Transactional
     public Map<String, Object> uploadAvatar(String side, MultipartFile file) {
         assertCardActiveAndAuthentic(side);
-        byte[] jpegBytes = avatarImageService.compressForChip(file);
+        AvatarImageService.ProcessedAvatar processed = avatarImageService.processForChipAndCloud(file);
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
 
-        cardGateway.setAvatar(side, jpegBytes);
+        Card card = !cardUid.isEmpty() ? cardRepository.findByCardUid(cardUid).orElse(null) : null;
+        Customer customer = card != null ? card.getCustomer() : null;
+        String oldAvatarUrl = customer != null ? customer.getAvatarUrl() : null;
 
-        if (!cardUid.isEmpty()) {
-            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-                Customer customer = card.getCustomer();
-                customer.setAvatarBytes(jpegBytes);
+        String newAvatarUrl = null;
+        if (customer != null && avatarStorageService.isEnabled()) {
+            newAvatarUrl = avatarStorageService.uploadAvatar(
+                    "avatars/customers/" + customer.getId(),
+                    processed.cloudBytes()
+            );
+        }
+
+        try {
+            cardGateway.setAvatar(side, processed.chipBytes());
+
+            if (card != null && customer != null) {
+                customer.setAvatarBytes(processed.chipBytes());
+                customer.setAvatarUrl(newAvatarUrl);
                 customerRepository.save(customer);
 
                 card.setHasAvatar(true);
                 cardRepository.save(card);
-            });
+            }
+        } catch (RuntimeException ex) {
+            if (newAvatarUrl != null) {
+                avatarStorageService.deleteByUrl(newAvatarUrl);
+            }
+            throw ex;
+        }
+
+        if (oldAvatarUrl != null && !oldAvatarUrl.equals(newAvatarUrl)) {
+            avatarStorageService.deleteByUrl(oldAvatarUrl);
         }
 
         logCustomerAction(cardUid, "UPDATE_AVATAR", "Cập nhật ảnh đại diện trên thẻ");

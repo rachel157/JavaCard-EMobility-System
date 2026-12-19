@@ -22,6 +22,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -41,6 +42,8 @@ public class CustomerAppService {
     private final VehicleRepository vehicleRepository;
     private final RentalSessionRepository rentalSessionRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AvatarImageService avatarImageService;
+    private final AvatarStorageService avatarStorageService;
 
     public CustomerAppService(
             CustomerRepository customerRepository,
@@ -48,7 +51,9 @@ public class CustomerAppService {
             StationRepository stationRepository,
             VehicleRepository vehicleRepository,
             RentalSessionRepository rentalSessionRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            AvatarImageService avatarImageService,
+            AvatarStorageService avatarStorageService
     ) {
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
@@ -56,6 +61,8 @@ public class CustomerAppService {
         this.vehicleRepository = vehicleRepository;
         this.rentalSessionRepository = rentalSessionRepository;
         this.passwordEncoder = passwordEncoder;
+        this.avatarImageService = avatarImageService;
+        this.avatarStorageService = avatarStorageService;
     }
 
     @Transactional
@@ -208,7 +215,10 @@ public class CustomerAppService {
         profile.put("idNumber", customer.getIdNumber());
         profile.put("phone", customer.getPhone());
         profile.put("email", customer.getEmail());
-        profile.put("hasAvatar", customer.getAvatarBytes() != null && customer.getAvatarBytes().length > 0);
+        boolean hasAvatar = (customer.getAvatarUrl() != null && !customer.getAvatarUrl().isBlank())
+                || (customer.getAvatarBytes() != null && customer.getAvatarBytes().length > 0);
+        profile.put("hasAvatar", hasAvatar);
+        profile.put("avatarUrl", customer.getAvatarUrl());
 
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("totalTrips", sessions.size());
@@ -230,6 +240,49 @@ public class CustomerAppService {
                 .map(Customer::getAvatarBytes)
                 .filter(b -> b != null && b.length > 0)
                 .orElse(null);
+    }
+
+    @Transactional
+    public Map<String, Object> uploadAvatar(Long customerId, MultipartFile file) {
+        Customer customer = customerRepository.findById(customerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không tìm thấy tài khoản."));
+
+        AvatarImageService.ProcessedAvatar processed = avatarImageService.processForChipAndCloud(file);
+        String oldAvatarUrl = customer.getAvatarUrl();
+
+        String newAvatarUrl = null;
+        if (avatarStorageService.isEnabled()) {
+            newAvatarUrl = avatarStorageService.uploadAvatar(
+                    "avatars/customers/" + customer.getId(),
+                    processed.cloudBytes()
+            );
+        }
+
+        try {
+            customer.setAvatarBytes(processed.chipBytes());
+            customer.setAvatarUrl(newAvatarUrl);
+            customer.setUpdatedAt(Instant.now());
+            customerRepository.save(customer);
+
+            List<Card> cards = cardRepository.findByCustomerIdAndStatusNotOrderByIssuedAtDesc(customerId, "DELETED");
+            for (Card card : cards) {
+                if (!card.isHasAvatar()) {
+                    card.setHasAvatar(true);
+                    cardRepository.save(card);
+                }
+            }
+        } catch (RuntimeException ex) {
+            if (newAvatarUrl != null) {
+                avatarStorageService.deleteByUrl(newAvatarUrl);
+            }
+            throw ex;
+        }
+
+        if (oldAvatarUrl != null && !oldAvatarUrl.equals(newAvatarUrl)) {
+            avatarStorageService.deleteByUrl(oldAvatarUrl);
+        }
+
+        return getCustomerOverview(customerId);
     }
 
     @Transactional

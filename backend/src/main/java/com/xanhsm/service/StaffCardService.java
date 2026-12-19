@@ -648,7 +648,10 @@ public class StaffCardService {
         m.put("hasPin", card.isHasPin());
         m.put("pinLocked", card.isPinLocked());
         m.put("pinTries", (int) card.getPinTries());
-        m.put("hasAvatar", card.isHasAvatar());
+        boolean hasAvatar = card.isHasAvatar()
+                || (customer.getAvatarUrl() != null && !customer.getAvatarUrl().isBlank());
+        m.put("hasAvatar", hasAvatar);
+        m.put("avatarUrl", customer.getAvatarUrl());
         m.put("status", card.getStatus());
         m.put("stationId", station != null ? station.getId() : null);
         m.put("stationName", station != null ? station.getName() : null);
