@@ -3,13 +3,21 @@ package com.xanhsm.controller;
 import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
+import com.xanhsm.dto.StaffChangePasswordRequest;
+import com.xanhsm.dto.StaffProfileUpdateRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
+import com.xanhsm.security.JwtCookieFilter;
+import com.xanhsm.security.JwtService;
 import com.xanhsm.security.StaffPrincipal;
 import com.xanhsm.service.StaffCardService;
+import com.xanhsm.service.StaffProfileService;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -19,7 +27,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Map;
 
@@ -28,9 +38,61 @@ import java.util.Map;
 public class StaffController {
 
     private final StaffCardService staffCardService;
+    private final StaffProfileService staffProfileService;
+    private final JwtService jwtService;
 
-    public StaffController(StaffCardService staffCardService) {
+    public StaffController(
+            StaffCardService staffCardService,
+            StaffProfileService staffProfileService,
+            JwtService jwtService
+    ) {
         this.staffCardService = staffCardService;
+        this.staffProfileService = staffProfileService;
+        this.jwtService = jwtService;
+    }
+
+    @GetMapping("/profile")
+    public ApiResponse<Map<String, Object>> getProfile(
+            @AuthenticationPrincipal StaffPrincipal principal
+    ) {
+        return ApiResponse.ok(staffProfileService.getProfile(principal.id()));
+    }
+
+    @PutMapping("/profile")
+    public ApiResponse<Map<String, Object>> updateProfile(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) StaffProfileUpdateRequest request,
+            HttpServletResponse response
+    ) {
+        StaffProfileService.UpdatedStaffProfile updated = staffProfileService.updateProfile(principal, request);
+        if (updated.refreshedPrincipal() != null) {
+            String token = jwtService.generateToken(updated.refreshedPrincipal());
+            ResponseCookie cookie = ResponseCookie.from(JwtCookieFilter.COOKIE_NAME, token)
+                    .httpOnly(true)
+                    .path("/")
+                    .sameSite("Lax")
+                    .maxAge(JwtService.EXPIRATION)
+                    .build();
+            response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+        }
+        return ApiResponse.ok(updated.profile());
+    }
+
+    @PostMapping(value = "/profile/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<Map<String, Object>> uploadProfileAvatar(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.ok(staffProfileService.uploadAvatar(principal, file));
+    }
+
+    @PostMapping("/profile/change-password")
+    public ApiResponse<Boolean> changeProfilePassword(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) StaffChangePasswordRequest request
+    ) {
+        staffProfileService.changePassword(principal, request);
+        return ApiResponse.ok(Boolean.TRUE);
     }
 
     @GetMapping("/cards")

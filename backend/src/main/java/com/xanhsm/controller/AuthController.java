@@ -7,6 +7,7 @@ import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.security.JwtCookieFilter;
 import com.xanhsm.security.JwtService;
 import com.xanhsm.security.StaffPrincipal;
+import com.xanhsm.service.StaffProfileService;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
 import java.util.Optional;
 
 @RestController
@@ -31,20 +33,23 @@ public class AuthController {
     private final StaffAccountRepository staffAccountRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final StaffProfileService staffProfileService;
 
     public AuthController(
             StaffAccountRepository staffAccountRepository,
             PasswordEncoder passwordEncoder,
-            JwtService jwtService
+            JwtService jwtService,
+            StaffProfileService staffProfileService
     ) {
         this.staffAccountRepository = staffAccountRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.staffProfileService = staffProfileService;
     }
 
     @PostMapping("/login")
     @Transactional(readOnly = true)
-    public ResponseEntity<ApiResponse<StaffPrincipal>> login(
+    public ResponseEntity<ApiResponse<Map<String, Object>>> login(
             @Valid @RequestBody LoginRequest request,
             HttpServletResponse response
     ) {
@@ -83,7 +88,7 @@ public class AuthController {
                 .build();
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
 
-        return ResponseEntity.ok(ApiResponse.ok(principal));
+        return ResponseEntity.ok(ApiResponse.ok(staffProfileService.mapProfile(account)));
     }
 
     @PostMapping("/logout")
@@ -100,11 +105,11 @@ public class AuthController {
     }
 
     @GetMapping("/me")
-    public ResponseEntity<ApiResponse<StaffPrincipal>> me(Authentication authentication) {
+    public ResponseEntity<ApiResponse<Map<String, Object>>> me(Authentication authentication) {
         if (authentication != null
                 && authentication.isAuthenticated()
                 && authentication.getPrincipal() instanceof StaffPrincipal principal) {
-            return ResponseEntity.ok(ApiResponse.ok(principal));
+            return ResponseEntity.ok(ApiResponse.ok(staffProfileService.getProfile(principal.id())));
         }
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error("Chưa đăng nhập."));

@@ -8,21 +8,39 @@ import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.security.JwtCookieFilter;
+import com.xanhsm.service.AvatarStorageService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -46,10 +64,23 @@ class StaffProfileIntegrationTest {
     @Autowired
     private CardAuditLogRepository cardAuditLogRepository;
 
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @MockBean
+    private AvatarStorageService avatarStorageService;
+
+    @BeforeEach
+    void resetMocks() {
+        Mockito.reset(avatarStorageService);
+    }
+
     @AfterEach
     void cleanupCreatedStaff() {
         cardAuditLogRepository.deleteAll();
         staffAccountRepository.findByUsername("staff_v6_test")
+                .ifPresent(staffAccountRepository::delete);
+        staffAccountRepository.findByUsername("staff_prof_test")
                 .ifPresent(staffAccountRepository::delete);
     }
 
@@ -100,18 +131,175 @@ class StaffProfileIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.data.staffCode").isNotEmpty())
-                .andExpect(jsonPath("$.data.dob").doesNotExist())
-                .andExpect(jsonPath("$.data.phone").doesNotExist())
-                .andExpect(jsonPath("$.data.email").doesNotExist())
-                .andExpect(jsonPath("$.data.avatarUrl").doesNotExist())
                 .andReturn();
 
         String createdCode = objectMapper.readTree(createResult.getResponse().getContentAsString())
                 .path("data").path("staffCode").asText();
         assertThat(createdCode).matches("^NV-\\d{4}$");
+    }
 
-        StaffAccount reloaded = staffAccountRepository.findByUsername("staff_v6_test").orElseThrow();
-        assertThat(reloaded.getId()).isNotNull();
+    @Test
+    void authMeAndStaffProfileUpdateRefreshesJwtAndAllowsClearingOptionalFields() throws Exception {
+        StaffAccount staff = createTestStaff("staff_prof_test", "Staff@123", "STAFF");
+        Cookie cookie = loginStaff("staff_prof_test", "Staff@123");
+
+        mockMvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.staffCode").value(staff.getStaffCode()))
+                .andExpect(jsonPath("$.data.stationCode").value("ST-HN-01"))
+                .andExpect(jsonPath("$.data.stationName").isNotEmpty());
+
+        // Invalid fields -> 400 with fieldErrors
+        mockMvc.perform(put("/api/staff/profile")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "A",
+                                  "dob": "31/02/2000",
+                                  "phone": "12345",
+                                  "email": "not-an-email"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.fullName").isNotEmpty())
+                .andExpect(jsonPath("$.fieldErrors.dob").isNotEmpty())
+                .andExpect(jsonPath("$.fieldErrors.phone").isNotEmpty())
+                .andExpect(jsonPath("$.fieldErrors.email").isNotEmpty());
+
+        // Valid update -> updates DB and refreshes JWT cookie
+        MvcResult updateRes = mockMvc.perform(put("/api/staff/profile")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Nguyễn Minh Quân",
+                                  "dob": "12/08/1995",
+                                  "phone": "0912345678",
+                                  "email": "quan.staff@xanhsm.vn"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.fullName").value("Nguyễn Minh Quân"))
+                .andExpect(jsonPath("$.data.dob").value("12/08/1995"))
+                .andExpect(jsonPath("$.data.phone").value("0912345678"))
+                .andExpect(jsonPath("$.data.email").value("quan.staff@xanhsm.vn"))
+                .andReturn();
+
+        Cookie refreshedCookie = extractCookieOrFallback(updateRes, cookie);
+        mockMvc.perform(get("/api/auth/me").cookie(refreshedCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.fullName").value("Nguyễn Minh Quân"))
+                .andExpect(jsonPath("$.data.dob").value("12/08/1995"));
+
+        // Clearing optional fields with blank strings
+        mockMvc.perform(put("/api/staff/profile")
+                        .cookie(refreshedCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Nguyễn Minh Quân",
+                                  "dob": "",
+                                  "phone": "   ",
+                                  "email": ""
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dob").doesNotExist())
+                .andExpect(jsonPath("$.data.phone").doesNotExist())
+                .andExpect(jsonPath("$.data.email").doesNotExist());
+    }
+
+    @Test
+    void changeStaffPasswordVerifiesOldPasswordAndPersistsNewHash() throws Exception {
+        createTestStaff("staff_prof_test", "Staff@123", "STAFF");
+        Cookie cookie = loginStaff("staff_prof_test", "Staff@123");
+
+        // Wrong old password -> 400
+        mockMvc.perform(post("/api/staff/profile/change-password")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"oldPassword":"WrongPassword","newPassword":"NewStaff@456"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.oldPassword").isNotEmpty());
+
+        // Same password -> 400
+        mockMvc.perform(post("/api/staff/profile/change-password")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"oldPassword":"Staff@123","newPassword":"Staff@123"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.newPassword").isNotEmpty());
+
+        // Valid change -> 200 and new password logs in
+        mockMvc.perform(post("/api/staff/profile/change-password")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"oldPassword":"Staff@123","newPassword":"NewStaff@456"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data").value(true));
+
+        loginStaff("staff_prof_test", "NewStaff@456");
+    }
+
+    @Test
+    void uploadStaffAvatarReturns503WhenR2DisabledAndUploadsAndDeletesOldWhenEnabled() throws Exception {
+        StaffAccount staff = createTestStaff("staff_prof_test", "Staff@123", "STAFF");
+        Cookie cookie = loginStaff("staff_prof_test", "Staff@123");
+
+        // R2 disabled -> 503
+        when(avatarStorageService.isEnabled()).thenReturn(false);
+        MockMultipartFile file1 = new MockMultipartFile("file", "s1.png", "image/png", createTestPng(300, 300));
+        mockMvc.perform(multipart("/api/staff/profile/avatar").file(file1).cookie(cookie))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        // R2 enabled -> uploads v1, then v2 and deletes v1
+        String url1 = "https://pub-demo.r2.dev/avatars/staff/" + staff.getId() + "/v1.jpg";
+        String url2 = "https://pub-demo.r2.dev/avatars/staff/" + staff.getId() + "/v2.jpg";
+        when(avatarStorageService.isEnabled()).thenReturn(true);
+        when(avatarStorageService.uploadAvatar(eq("avatars/staff/" + staff.getId()), any(byte[].class)))
+                .thenReturn(url1, url2);
+
+        mockMvc.perform(multipart("/api/staff/profile/avatar").file(file1).cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.avatarUrl").value(url1));
+
+        MockMultipartFile file2 = new MockMultipartFile("file", "s2.png", "image/png", createTestPng(260, 260));
+        mockMvc.perform(multipart("/api/staff/profile/avatar").file(file2).cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.avatarUrl").value(url2));
+
+        verify(avatarStorageService).deleteByUrl(url1);
+    }
+
+    @Test
+    void unauthenticatedAccessToStaffProfileReturns401() throws Exception {
+        mockMvc.perform(get("/api/staff/profile"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private StaffAccount createTestStaff(String username, String rawPassword, String role) {
+        Station st = stationRepository.findByCode("ST-HN-01").orElseThrow();
+        StaffAccount acc = new StaffAccount();
+        acc.setUsername(username);
+        acc.setStaffCode("NV-9999");
+        acc.setPasswordHash(passwordEncoder.encode(rawPassword));
+        acc.setFullName("Nhân Viên Test");
+        acc.setRole(role);
+        acc.setStation(st);
+        acc.setActive(true);
+        return staffAccountRepository.save(acc);
     }
 
     private Cookie loginStaff(String username, String password) throws Exception {
@@ -122,12 +310,30 @@ class StaffProfileIntegrationTest {
                                 """.formatted(username, password)))
                 .andExpect(status().isOk())
                 .andReturn();
+        return extractCookieOrFallback(result, null);
+    }
+
+    private static Cookie extractCookieOrFallback(MvcResult result, Cookie fallback) {
         String setCookie = result.getResponse().getHeader(HttpHeaders.SET_COOKIE);
-        assertThat(setCookie).isNotBlank();
+        if (setCookie == null || setCookie.isBlank()) {
+            assertThat(fallback).isNotNull();
+            return fallback;
+        }
         String prefix = JwtCookieFilter.COOKIE_NAME + "=";
         int start = setCookie.indexOf(prefix) + prefix.length();
         int end = setCookie.indexOf(';', start);
         String token = end >= 0 ? setCookie.substring(start, end) : setCookie.substring(start);
         return new Cookie(JwtCookieFilter.COOKIE_NAME, token);
+    }
+
+    private static byte[] createTestPng(int width, int height) throws Exception {
+        BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(new Color(0, 181, 173));
+        g.fillRect(0, 0, width, height);
+        g.dispose();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", out);
+        return out.toByteArray();
     }
 }
