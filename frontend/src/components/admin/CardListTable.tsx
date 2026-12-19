@@ -40,20 +40,25 @@ function CardAvatarThumb({
   cardUid,
   fullName,
   hasAvatar,
+  avatarUrl,
   avatarVersion,
 }: {
   cardUid: string;
   fullName: string;
   hasAvatar: boolean;
+  avatarUrl?: string | null;
   avatarVersion: number;
 }) {
   const [failed, setFailed] = useState(false);
 
-  if (hasAvatar && !failed) {
+  if ((avatarUrl || hasAvatar) && !failed) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={`/api/staff/cards/${encodeURIComponent(cardUid)}/avatar?v=${avatarVersion}`}
+        src={
+          avatarUrl ||
+          `/api/staff/cards/${encodeURIComponent(cardUid)}/avatar?v=${avatarVersion}`
+        }
         alt={`Ảnh của ${fullName}`}
         onError={() => setFailed(true)}
         className="h-9 w-9 shrink-0 rounded-full border border-[#00B5AD]/30 object-cover"
@@ -254,10 +259,11 @@ export function CardListTable({
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
                         <CardAvatarThumb
-                          key={`${c.cardUid}-${avatarVersion}`}
+                          key={`${c.cardUid}-${c.avatarUrl ?? ""}-${avatarVersion}`}
                           cardUid={c.cardUid}
                           fullName={c.fullName}
                           hasAvatar={c.hasAvatar}
+                          avatarUrl={c.avatarUrl}
                           avatarVersion={avatarVersion}
                         />
                         <div className="min-w-0">

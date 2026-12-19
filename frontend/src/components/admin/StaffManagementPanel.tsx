@@ -370,12 +370,35 @@ export function StaffManagementPanel({
                     className="transition hover:bg-[#F5F7F9]/60"
                   >
                     <td className="px-4 py-3 font-mono font-semibold text-[#0F172A]">
-                      {item.username}
-                      {isSelf && (
-                        <span className="ml-2 rounded-full bg-[#E6F8F7] px-2 py-0.5 font-sans text-[10px] font-semibold text-[#007F79]">
-                          Bạn
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2.5">
+                        {item.avatarUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={item.avatarUrl}
+                            alt={item.fullName}
+                            className="h-8 w-8 shrink-0 rounded-full border border-[#00B5AD]/30 object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#00B5AD]/25 bg-[#E6F8F7] font-sans text-[11px] font-bold text-[#007F79]">
+                            {item.fullName.trim().slice(0, 2).toUpperCase()}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div>
+                            {item.username}
+                            {isSelf && (
+                              <span className="ml-2 rounded-full bg-[#E6F8F7] px-2 py-0.5 font-sans text-[10px] font-semibold text-[#007F79]">
+                                Bạn
+                              </span>
+                            )}
+                          </div>
+                          {item.staffCode && (
+                            <div className="text-[11px] font-normal text-[#64748B]">
+                              {item.staffCode}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </td>
                     <td className="px-4 py-3 font-medium text-[#0F172A]">
                       {item.fullName}

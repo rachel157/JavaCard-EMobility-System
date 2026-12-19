@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { CardConnectionBar } from "@/components/CardConnectionBar";
 import { Toast, type ToastMessage, type ToastType } from "@/components/Toast";
+import { StaffProfileModal } from "@/components/StaffProfileModal";
 import { XanhHeader } from "@/components/XanhHeader";
 import {
   CardIssuancePanel,
@@ -57,6 +58,7 @@ export default function StaffCounterPage() {
   const router = useRouter();
 
   const [user, setUser] = useState<StaffUser | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
 
   const [state, setState] = useState<KioskState | null>(null);
@@ -536,6 +538,7 @@ export default function StaffCounterPage() {
             : "Quầy Nhân Viên"
         }
         user={user}
+        onOpenProfile={() => setProfileModalOpen(true)}
         onLogout={() => void handleLogout()}
       >
         <CardConnectionBar
@@ -816,6 +819,13 @@ export default function StaffCounterPage() {
           />
         )}
       </main>
+
+      <StaffProfileModal
+        open={profileModalOpen}
+        user={user}
+        onClose={() => setProfileModalOpen(false)}
+        onUserUpdated={(updated) => setUser(updated)}
+      />
 
       <Toast toast={toast} onClose={closeToast} />
     </div>

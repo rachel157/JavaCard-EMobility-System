@@ -163,6 +163,25 @@ export function validatePhone(v: string): string | null {
   return null;
 }
 
+export function validateOptionalDob(
+  v: string,
+  now: Date = new Date()
+): string | null {
+  const trimmed = (v ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  return validateDob(trimmed, now);
+}
+
+export function validateOptionalPhone(v: string): string | null {
+  const trimmed = (v ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  return validatePhone(trimmed);
+}
+
 export function validateOptionalEmail(v: string): string | null {
   const trimmed = (v ?? "").trim();
   if (!trimmed) {

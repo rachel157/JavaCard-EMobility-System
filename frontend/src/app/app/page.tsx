@@ -289,7 +289,11 @@ export default function CustomerMobileAppPage() {
         {overview && activeTab === "account" && (
           <AccountTab
             overview={overview}
-            onOverviewUpdated={(updated) => setOverview(updated)}
+            avatarVersion={avatarVersion}
+            onOverviewUpdated={(updated) => {
+              setOverview(updated);
+              setAvatarVersion((v) => v + 1);
+            }}
             onLogout={handleLogout}
           />
         )}

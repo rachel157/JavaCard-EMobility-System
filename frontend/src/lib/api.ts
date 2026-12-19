@@ -1,4 +1,10 @@
-import type { ApiEnvelope, KioskSide, KioskState } from "@/types/kiosk";
+import type {
+  ApiEnvelope,
+  CustomerAppOverview,
+  KioskSide,
+  KioskState,
+  StaffUser,
+} from "@/types/kiosk";
 
 export class ApiError extends Error {
   status: number;
@@ -105,6 +111,74 @@ export async function uploadAvatar(
 
   broadcastSync(side, "/api/avatar");
   return envelope.data as KioskState;
+}
+
+export async function uploadCustomerAvatar(
+  file: File
+): Promise<CustomerAppOverview> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  let response: Response;
+  try {
+    response = await fetch("/api/customer/avatar", {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(DEFAULT_ERROR_MESSAGE, 0);
+  }
+
+  let envelope: ApiEnvelope<CustomerAppOverview> | null = null;
+  try {
+    envelope = (await response.json()) as ApiEnvelope<CustomerAppOverview>;
+  } catch {
+    envelope = null;
+  }
+
+  if (!response.ok || !envelope || !envelope.ok) {
+    const message =
+      envelope?.error || "Không thể tải ảnh đại diện lên hệ thống.";
+    throw new ApiError(message, response.status, envelope?.fieldErrors);
+  }
+
+  broadcastSync("customer", "/api/customer/avatar");
+  return envelope.data as CustomerAppOverview;
+}
+
+export async function uploadStaffAvatar(file: File): Promise<StaffUser> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  let response: Response;
+  try {
+    response = await fetch("/api/staff/profile/avatar", {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(DEFAULT_ERROR_MESSAGE, 0);
+  }
+
+  let envelope: ApiEnvelope<StaffUser> | null = null;
+  try {
+    envelope = (await response.json()) as ApiEnvelope<StaffUser>;
+  } catch {
+    envelope = null;
+  }
+
+  if (!response.ok || !envelope || !envelope.ok) {
+    const message =
+      envelope?.error || "Không thể tải ảnh đại diện lên Cloudflare R2.";
+    throw new ApiError(message, response.status, envelope?.fieldErrors);
+  }
+
+  broadcastSync("admin", "/api/staff/profile/avatar");
+  return envelope.data as StaffUser;
 }
 
 interface SyncMessage {

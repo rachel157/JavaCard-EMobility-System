@@ -1,12 +1,13 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { LogOut, UserCircle2 } from "lucide-react";
 import type { StaffUser } from "@/types/kiosk";
 
 export interface XanhHeaderProps {
   scopeLabel: string;
   user?: StaffUser | null;
+  onOpenProfile?: () => void;
   onLogout?: () => void;
   children?: React.ReactNode;
 }
@@ -14,9 +15,16 @@ export interface XanhHeaderProps {
 export function XanhHeader({
   scopeLabel,
   user,
+  onOpenProfile,
   onLogout,
   children,
 }: XanhHeaderProps) {
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.avatarUrl]);
+
   const roleLabel =
     user?.role === "ADMIN" ? "Quản trị viên" : user ? "Nhân viên" : null;
 
@@ -67,17 +75,60 @@ export function XanhHeader({
 
           {user && (
             <div className="flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-[#F5F7F9] px-3 py-1.5">
-              <UserCircle2 className="h-4 w-4 text-[#00B5AD]" />
-              <div className="leading-tight">
-                <p className="text-xs font-semibold text-[#0F172A]">
-                  {user.fullName}
-                </p>
-                {roleLabel && (
-                  <p className="text-[10px] font-medium text-[#64748B]">
-                    {roleLabel}
-                  </p>
-                )}
-              </div>
+              {onOpenProfile ? (
+                <button
+                  type="button"
+                  onClick={onOpenProfile}
+                  title="Chỉnh sửa hồ sơ cá nhân"
+                  className="flex items-center gap-2 rounded-lg text-left transition hover:opacity-80"
+                >
+                  {user.avatarUrl && !avatarFailed ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.fullName}
+                      onError={() => setAvatarFailed(true)}
+                      className="h-7 w-7 rounded-full border border-[#00B5AD]/30 object-cover"
+                    />
+                  ) : (
+                    <UserCircle2 className="h-6 w-6 text-[#00B5AD]" />
+                  )}
+                  <div className="leading-tight">
+                    <p className="text-xs font-semibold text-[#0F172A]">
+                      {user.fullName}
+                    </p>
+                    {roleLabel && (
+                      <p className="text-[10px] font-medium text-[#64748B]">
+                        {user.staffCode ? `${user.staffCode} · ${roleLabel}` : roleLabel}
+                      </p>
+                    )}
+                  </div>
+                </button>
+              ) : (
+                <>
+                  {user.avatarUrl && !avatarFailed ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.fullName}
+                      onError={() => setAvatarFailed(true)}
+                      className="h-7 w-7 rounded-full border border-[#00B5AD]/30 object-cover"
+                    />
+                  ) : (
+                    <UserCircle2 className="h-4 w-4 text-[#00B5AD]" />
+                  )}
+                  <div className="leading-tight">
+                    <p className="text-xs font-semibold text-[#0F172A]">
+                      {user.fullName}
+                    </p>
+                    {roleLabel && (
+                      <p className="text-[10px] font-medium text-[#64748B]">
+                        {roleLabel}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
               {onLogout && (
                 <button
                   type="button"

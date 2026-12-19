@@ -17,7 +17,8 @@ import {
   ShieldCheck,
   User,
 } from "lucide-react";
-import { ApiError, apiRequest } from "@/lib/api";
+import { AvatarUploader } from "@/components/AvatarUploader";
+import { ApiError, apiRequest, uploadCustomerAvatar } from "@/lib/api";
 import {
   validateDob,
   validateFullName,
@@ -30,16 +31,23 @@ import { formatCardUid, formatDateTime } from "./formatters";
 
 interface AccountTabProps {
   overview: CustomerAppOverview;
+  avatarVersion: number;
   onOverviewUpdated: (updated: CustomerAppOverview) => void;
   onLogout: () => Promise<void>;
 }
 
 export function AccountTab({
   overview,
+  avatarVersion,
   onOverviewUpdated,
   onLogout,
 }: AccountTabProps) {
   const { profile, cards } = overview;
+
+  // Avatar upload state
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [avatarSuccess, setAvatarSuccess] = useState<string | null>(null);
 
   // Profile edit state (defaults to read-only view mode)
   const [editingProfile, setEditingProfile] = useState(false);
@@ -221,6 +229,25 @@ export function AccountTab({
     }
   }
 
+  async function handleAvatarSelect(file: File) {
+    setAvatarError(null);
+    setAvatarSuccess(null);
+    setUploadingAvatar(true);
+    try {
+      const updated = await uploadCustomerAvatar(file);
+      onOverviewUpdated(updated);
+      setAvatarSuccess("Đã cập nhật ảnh đại diện thành công.");
+    } catch (err) {
+      setAvatarError(
+        err instanceof ApiError
+          ? err.message
+          : "Không thể tải ảnh đại diện. Vui lòng thử lại."
+      );
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
+
   async function handleLogoutClick() {
     setLoggingOut(true);
     try {
@@ -230,8 +257,45 @@ export function AccountTab({
     }
   }
 
+  const currentAvatarUrl =
+    profile.avatarUrl ||
+    (profile.hasAvatar ? `/api/customer/avatar?v=${avatarVersion}` : null);
+
   return (
     <div className="space-y-4">
+      {/* Avatar Upload Card */}
+      <section className="rounded-3xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <AvatarUploader
+            currentImageUrl={currentAvatarUrl}
+            fullName={profile.fullName}
+            size="lg"
+            uploading={uploadingAvatar}
+            onSelect={(file) => void handleAvatarSelect(file)}
+          />
+          <div>
+            <p className="text-sm font-bold text-[#0F172A]">
+              {profile.fullName}
+            </p>
+            <p className="font-mono text-xs text-[#64748B]">
+              {profile.customerCode}
+            </p>
+          </div>
+          {avatarSuccess && (
+            <p className="flex items-center gap-1 text-xs font-medium text-[#047857]">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              <span>{avatarSuccess}</span>
+            </p>
+          )}
+          {avatarError && (
+            <p className="flex items-center gap-1 text-xs font-medium text-[#B91C1C]">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{avatarError}</span>
+            </p>
+          )}
+        </div>
+      </section>
+
       {/* Profile Card (Read-only default -> Editable on button click) */}
       <section className="rounded-3xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
         <div className="flex items-center justify-between gap-2">

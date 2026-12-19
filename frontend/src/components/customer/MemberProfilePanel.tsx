@@ -83,13 +83,15 @@ export function MemberProfilePanel({
   const [saving, setSaving] = useState(false);
   const [avatarImgError, setAvatarImgError] = useState(false);
 
-  const avatarUrl = card.hasAvatar
-    ? `/api/avatar?uid=${encodeURIComponent(card.cardUid)}&v=${avatarVersion}`
-    : null;
+  const avatarUrl =
+    card.avatarUrl ||
+    (card.hasAvatar
+      ? `/api/avatar?uid=${encodeURIComponent(card.cardUid)}&v=${avatarVersion}`
+      : null);
 
   useEffect(() => {
     setAvatarImgError(false);
-  }, [card.cardUid, card.hasAvatar, avatarVersion]);
+  }, [card.cardUid, card.hasAvatar, card.avatarUrl, avatarVersion]);
 
   useEffect(() => {
     setIsEditing(false);

@@ -74,6 +74,12 @@ function formatActionLabel(action: string): string {
       return "Tạo nhân sự";
     case "UPDATE_STAFF_STATUS":
       return "Cập nhật nhân sự";
+    case "UPDATE_STAFF_PROFILE":
+      return "Cập nhật hồ sơ nhân sự";
+    case "UPDATE_STAFF_AVATAR":
+      return "Cập nhật ảnh đại diện nhân sự";
+    case "CHANGE_STAFF_PASSWORD":
+      return "Đổi mật khẩu nhân sự";
     case "CREATE_VEHICLE":
       return "Thêm xe mới";
     case "UPDATE_VEHICLE":

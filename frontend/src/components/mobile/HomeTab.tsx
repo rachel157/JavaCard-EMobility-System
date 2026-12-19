@@ -42,7 +42,7 @@ export function HomeTab({
 
   useEffect(() => {
     setAvatarFailed(false);
-  }, [profile.hasAvatar, avatarVersion]);
+  }, [profile.hasAvatar, profile.avatarUrl, avatarVersion]);
 
   useEffect(() => {
     if (!activeRental) return;
@@ -83,9 +83,10 @@ export function HomeTab({
         </div>
 
         <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full bg-[#E6F8F7] ring-2 ring-[#00B5AD]/30">
-          {profile.hasAvatar && !avatarFailed ? (
+          {(profile.avatarUrl || profile.hasAvatar) && !avatarFailed ? (
+            // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={`/api/customer/avatar?v=${avatarVersion}`}
+              src={profile.avatarUrl || `/api/customer/avatar?v=${avatarVersion}`}
               alt={profile.fullName}
               onError={() => setAvatarFailed(true)}
               className="h-full w-full object-cover"

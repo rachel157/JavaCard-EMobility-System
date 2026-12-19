@@ -7,7 +7,9 @@ import {
   validateFullName,
   validateIdNumber,
   validateNewPinDifferent,
+  validateOptionalDob,
   validateOptionalEmail,
+  validateOptionalPhone,
   validatePassword,
   validatePhone,
   validatePin,
@@ -117,6 +119,19 @@ test("validateUsername and validatePassword", () => {
   assert.equal(validatePassword("Staff@2026"), null);
   assert.ok(validatePassword("12345"));
   assert.ok(validatePassword(""));
+});
+
+test("validateOptionalDob and validateOptionalPhone allow blank and validate non-blank", () => {
+  const fixedNow = new Date(2026, 5, 15);
+  assert.equal(validateOptionalDob("", fixedNow), null);
+  assert.equal(validateOptionalDob("   ", fixedNow), null);
+  assert.equal(validateOptionalDob("15/06/1995", fixedNow), null);
+  assert.ok(validateOptionalDob("31/02/2000", fixedNow));
+
+  assert.equal(validateOptionalPhone(""), null);
+  assert.equal(validateOptionalPhone("   "), null);
+  assert.equal(validateOptionalPhone("0912345678"), null);
+  assert.ok(validateOptionalPhone("12345"));
 });
 
 test("validatePhone accepts 10-11 digits starting with 0", () => {

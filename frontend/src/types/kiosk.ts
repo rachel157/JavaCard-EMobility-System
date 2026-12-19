@@ -27,6 +27,7 @@ export interface CardStatus {
   authenticated: boolean;
   hasInfo: boolean;
   hasAvatar: boolean;
+  avatarUrl?: string | null;
   tier: number;
   tierName: string;
   discountPercent: number;
@@ -101,10 +102,17 @@ export interface RentalReceipt {
 
 export interface StaffUser {
   id: number;
+  staffCode?: string | null;
   username: string;
   fullName: string;
+  dob?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  avatarUrl?: string | null;
   role: "ADMIN" | "STAFF";
   stationId: number | null;
+  stationCode?: string | null;
+  stationName?: string | null;
 }
 
 export interface IssuedCardRecord {
@@ -121,6 +129,7 @@ export interface IssuedCardRecord {
   pinLocked: boolean;
   pinTries: number;
   hasAvatar: boolean;
+  avatarUrl?: string | null;
   status: string;
   stationId?: number | null;
   stationName?: string | null;
@@ -151,8 +160,13 @@ export interface StationItem {
 
 export interface StaffAccountItem {
   id: number;
+  staffCode?: string | null;
   username: string;
   fullName: string;
+  dob?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  avatarUrl?: string | null;
   role: "ADMIN" | "STAFF";
   stationId: number | null;
   stationName: string | null;
@@ -236,6 +250,7 @@ export interface CustomerAppProfile {
   phone: string | null;
   email: string | null;
   hasAvatar: boolean;
+  avatarUrl?: string | null;
 }
 
 export interface CustomerAppCard {

@@ -13,6 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { Toast, type ToastMessage, type ToastType } from "@/components/Toast";
+import { StaffProfileModal } from "@/components/StaffProfileModal";
 import { XanhHeader } from "@/components/XanhHeader";
 import {
   FleetTable,
@@ -43,6 +44,7 @@ export default function AdminPortalPage() {
   const router = useRouter();
 
   const [user, setUser] = useState<StaffUser | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -311,6 +313,7 @@ export default function AdminPortalPage() {
       <XanhHeader
         scopeLabel="Quản Trị Viên"
         user={user}
+        onOpenProfile={() => setProfileModalOpen(true)}
         onLogout={() => void handleLogout()}
       >
         <Link
@@ -432,6 +435,16 @@ export default function AdminPortalPage() {
           />
         )}
       </main>
+
+      <StaffProfileModal
+        open={profileModalOpen}
+        user={user}
+        onClose={() => setProfileModalOpen(false)}
+        onUserUpdated={(updated) => {
+          setUser(updated);
+          void refreshAdminResources(true);
+        }}
+      />
 
       <Toast toast={toast} onClose={closeToast} />
     </div>
