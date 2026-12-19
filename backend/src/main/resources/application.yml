@@ -29,3 +29,11 @@ xanhsm:
     code: ST-HN-01
   jwt:
     secret: ${JWT_SECRET}
+  storage:
+    r2:
+      enabled: ${R2_ENABLED:true}
+      account-id: ${R2_ACCOUNT_ID:}
+      access-key-id: ${R2_ACCESS_KEY_ID:}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY:}
+      bucket: ${R2_BUCKET:}
+      public-url: ${R2_PUBLIC_URL:}

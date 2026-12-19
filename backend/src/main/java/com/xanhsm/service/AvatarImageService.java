@@ -25,7 +25,9 @@ public class AvatarImageService {
     public static final int MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
     public static final int MAX_CHIP_AVATAR_BYTES = 8192;
     public static final int TARGET_SIZE = 128;
+    public static final int CLOUD_TARGET_SIZE = 512;
 
+    private static final float CLOUD_JPEG_QUALITY = 0.85f;
     private static final float[] QUALITY_STEPS = { 0.82f, 0.72f, 0.62f, 0.50f, 0.38f, 0.25f };
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of(
             "image/jpeg",
@@ -34,7 +36,10 @@ public class AvatarImageService {
             "image/webp"
     );
 
-    public byte[] compressForChip(MultipartFile file) {
+    public record ProcessedAvatar(byte[] chipBytes, byte[] cloudBytes) {
+    }
+
+    public BufferedImage validateAndDecode(MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Vui lòng chọn file ảnh đại diện.");
         }
@@ -42,8 +47,7 @@ public class AvatarImageService {
             throw new IllegalArgumentException("Ảnh đại diện vượt quá dung lượng tối đa 5 MB.");
         }
 
-        String rawContentType = file.getContentType();
-        String contentType = normalizeContentType(rawContentType);
+        String contentType = normalizeContentType(file.getContentType());
         if (!ALLOWED_CONTENT_TYPES.contains(contentType)) {
             throw new IllegalArgumentException("Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP (tối đa 5 MB).");
         }
@@ -57,8 +61,15 @@ public class AvatarImageService {
         if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
             throw new IllegalArgumentException("File tải lên không phải là ảnh hợp lệ.");
         }
+        return source;
+    }
 
-        BufferedImage squareScaled = cropAndScaleToSquare(source);
+    public byte[] compressForChip(MultipartFile file) {
+        return compressForChip(validateAndDecode(file));
+    }
+
+    public byte[] compressForChip(BufferedImage source) {
+        BufferedImage squareScaled = cropAndScaleToSquare(source, TARGET_SIZE);
 
         for (float quality : QUALITY_STEPS) {
             byte[] encoded = encodeJpeg(squareScaled, quality);
@@ -70,6 +81,20 @@ public class AvatarImageService {
         throw new IllegalArgumentException("Ảnh quá phức tạp, vui lòng chọn ảnh đơn giản hơn.");
     }
 
+    public byte[] compressForCloud(MultipartFile file) {
+        return compressForCloud(validateAndDecode(file));
+    }
+
+    public byte[] compressForCloud(BufferedImage source) {
+        BufferedImage squareScaled = cropAndScaleToSquare(source, CLOUD_TARGET_SIZE);
+        return encodeJpeg(squareScaled, CLOUD_JPEG_QUALITY);
+    }
+
+    public ProcessedAvatar processForChipAndCloud(MultipartFile file) {
+        BufferedImage source = validateAndDecode(file);
+        return new ProcessedAvatar(compressForChip(source), compressForCloud(source));
+    }
+
     private static String normalizeContentType(String contentType) {
         if (contentType == null) {
             return "";
@@ -79,7 +104,7 @@ public class AvatarImageService {
         return semicolon >= 0 ? trimmed.substring(0, semicolon).trim() : trimmed;
     }
 
-    private static BufferedImage cropAndScaleToSquare(BufferedImage src) {
+    private static BufferedImage cropAndScaleToSquare(BufferedImage src, int targetSize) {
         int width = src.getWidth();
         int height = src.getHeight();
         int side = Math.min(width, height);
@@ -87,15 +112,15 @@ public class AvatarImageService {
         int y = (height - side) / 2;
         BufferedImage cropped = src.getSubimage(x, y, side, side);
 
-        BufferedImage out = new BufferedImage(TARGET_SIZE, TARGET_SIZE, BufferedImage.TYPE_INT_RGB);
+        BufferedImage out = new BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_RGB);
         Graphics2D g2d = out.createGraphics();
         try {
             g2d.setColor(Color.WHITE);
-            g2d.fillRect(0, 0, TARGET_SIZE, TARGET_SIZE);
+            g2d.fillRect(0, 0, targetSize, targetSize);
             g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
             g2d.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
             g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2d.drawImage(cropped, 0, 0, TARGET_SIZE, TARGET_SIZE, null);
+            g2d.drawImage(cropped, 0, 0, targetSize, targetSize, null);
         } finally {
             g2d.dispose();
         }
