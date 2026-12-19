@@ -43,6 +43,9 @@ public class Customer {
     @Column(name = "avatar_bytes", columnDefinition = "BYTEA")
     private byte[] avatarBytes;
 
+    @Column(name = "avatar_url", length = 500)
+    private String avatarUrl;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -135,6 +138,14 @@ public class Customer {
 
     public void setAvatarBytes(byte[] avatarBytes) {
         this.avatarBytes = avatarBytes;
+    }
+
+    public String getAvatarUrl() {
+        return avatarUrl;
+    }
+
+    public void setAvatarUrl(String avatarUrl) {
+        this.avatarUrl = avatarUrl;
     }
 
     public Instant getCreatedAt() {

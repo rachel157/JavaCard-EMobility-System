@@ -232,11 +232,15 @@ public class AdminService {
 
         StaffAccount account = new StaffAccount();
         account.setUsername(username);
+        account.setStaffCode("TMP-" + java.util.UUID.randomUUID().toString().substring(0, 12));
         account.setPasswordHash(passwordEncoder.encode(password));
         account.setFullName(fullName);
         account.setRole(role);
         account.setStation(station);
         account.setActive(true);
+        account = staffAccountRepository.saveAndFlush(account);
+        String prefix = "ADMIN".equalsIgnoreCase(role) ? "ADM-" : "NV-";
+        account.setStaffCode(prefix + String.format("%04d", account.getId()));
         account = staffAccountRepository.save(account);
 
         writeAuditLog(
@@ -562,8 +566,13 @@ public class AdminService {
     private Map<String, Object> mapStaff(StaffAccount account) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", account.getId());
+        m.put("staffCode", account.getStaffCode());
         m.put("username", account.getUsername());
         m.put("fullName", account.getFullName());
+        m.put("dob", account.getDob());
+        m.put("phone", account.getPhone());
+        m.put("email", account.getEmail());
+        m.put("avatarUrl", account.getAvatarUrl());
         m.put("role", account.getRole());
         m.put("stationId", account.getStation() != null ? account.getStation().getId() : null);
         m.put("stationName", account.getStation() != null ? account.getStation().getName() : null);
