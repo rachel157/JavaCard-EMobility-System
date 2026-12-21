@@ -131,15 +131,27 @@ export function HomeTab({
           </div>
         </div>
 
-        <div className="relative mt-6">
-          <p className="text-[11px] uppercase tracking-wider text-white/75">
-            Mã thẻ vật lý
-          </p>
-          <p className="mt-1 font-mono text-base font-semibold tracking-wider">
-            {primaryCard
-              ? formatCardUid(primaryCard.cardUid)
-              : "Chưa liên kết thẻ vật lý"}
-          </p>
+        <div className="relative mt-6 flex items-end justify-between gap-3">
+          <div>
+            <p className="text-[11px] uppercase tracking-wider text-white/75">
+              Mã thẻ vật lý
+            </p>
+            <p className="mt-1 font-mono text-base font-semibold tracking-wider">
+              {primaryCard
+                ? formatCardUid(primaryCard.cardUid)
+                : "Chưa liên kết thẻ vật lý"}
+            </p>
+          </div>
+          {primaryCard && typeof primaryCard.walletBalance === "number" && (
+            <div className="text-right">
+              <p className="text-[10px] uppercase tracking-wider text-white/75">
+                Số dư ví thẻ
+              </p>
+              <p className="mt-0.5 text-base font-extrabold tracking-tight">
+                {formatVnd(primaryCard.walletBalance)}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="relative mt-5 flex items-center justify-between border-t border-white/20 pt-3.5 text-xs">

@@ -28,6 +28,8 @@ export interface CardStatus {
   hasInfo: boolean;
   hasAvatar: boolean;
   avatarUrl?: string | null;
+  walletBalance?: number;
+  txCounter?: number;
   tier: number;
   tierName: string;
   discountPercent: number;
@@ -98,6 +100,10 @@ export interface RentalReceipt {
   grossFee: number;
   discountAmount: number;
   finalFee: number;
+  newBalance?: number;
+  txCounter?: number;
+  rsaSignature?: string;
+  signatureVerified?: boolean;
 }
 
 export interface StaffUser {
@@ -130,6 +136,8 @@ export interface IssuedCardRecord {
   pinTries: number;
   hasAvatar: boolean;
   avatarUrl?: string | null;
+  walletBalance?: number;
+  txCounter?: number;
   status: string;
   stationId?: number | null;
   stationName?: string | null;
@@ -261,6 +269,8 @@ export interface CustomerAppCard {
   hasPin: boolean;
   pinLocked: boolean;
   pinTries: number;
+  walletBalance?: number;
+  txCounter?: number;
   status: string;
   issuedAt: string | null;
 }
@@ -289,6 +299,20 @@ export interface CustomerAppStats {
   completedTrips: number;
   totalSpent: number;
   totalSaved: number;
+  totalWalletBalance?: number;
+}
+
+export interface WalletTransactionItem {
+  id: number;
+  cardUid: string;
+  txType: "TOPUP" | "PAY_RENTAL" | string;
+  txCounter: number;
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  txTimestamp: string;
+  rsaSignature: string;
+  signatureVerified: boolean;
 }
 
 export interface CustomerAppOverview {

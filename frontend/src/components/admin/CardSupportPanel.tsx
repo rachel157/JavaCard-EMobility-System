@@ -14,6 +14,7 @@ import {
   Sparkles,
   Unlock,
   UserCheck,
+  Wallet,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { generateSecurePuk } from "@/lib/puk";
@@ -23,7 +24,11 @@ import {
   validateIdNumber,
   validatePuk,
 } from "@/lib/validation";
-import type { CardStatus, IssuedCardRecord } from "@/types/kiosk";
+import type {
+  CardStatus,
+  IssuedCardRecord,
+  WalletTransactionItem,
+} from "@/types/kiosk";
 
 export interface OverwriteCardPayload {
   oldPuk: string;
@@ -44,6 +49,7 @@ export interface CardSupportPanelProps {
   busy?: boolean;
   onUnblockPin: (puk: string) => Promise<void>;
   onUpdateTier: (tier: number, puk: string) => Promise<void>;
+  onTopUpWallet?: (amount: number, puk: string) => Promise<WalletTransactionItem | void>;
   onOverwriteCard?: (payload: OverwriteCardPayload) => Promise<void>;
 }
 
@@ -56,6 +62,7 @@ export function CardSupportPanel({
   busy = false,
   onUnblockPin,
   onUpdateTier,
+  onTopUpWallet,
   onOverwriteCard,
 }: CardSupportPanelProps) {
   const [showBannerPuk, setShowBannerPuk] = useState(false);
@@ -67,6 +74,12 @@ export function CardSupportPanel({
   const [tierPuk, setTierPuk] = useState("");
   const [tierError, setTierError] = useState<string | null>(null);
   const [updatingTier, setUpdatingTier] = useState(false);
+
+  const [topUpAmount, setTopUpAmount] = useState<string>("50000");
+  const [topUpPuk, setTopUpPuk] = useState("");
+  const [topUpError, setTopUpError] = useState<string | null>(null);
+  const [toppingUp, setToppingUp] = useState(false);
+  const [lastTopUpTx, setLastTopUpTx] = useState<WalletTransactionItem | null>(null);
 
   const [showOverwriteForm, setShowOverwriteForm] = useState(false);
   const [ovFullName, setOvFullName] = useState("");
@@ -87,9 +100,11 @@ export function CardSupportPanel({
     if (prefilledPuk) {
       setUnblockPuk(prefilledPuk);
       setTierPuk(prefilledPuk);
+      setTopUpPuk(prefilledPuk);
       setOvOldPuk(prefilledPuk);
       setUnblockError(null);
       setTierError(null);
+      setTopUpError(null);
     }
   }, [prefilledPuk, prefillVersion]);
 
@@ -97,9 +112,41 @@ export function CardSupportPanel({
     if (!currentCardRecord?.puk) return;
     setUnblockPuk(currentCardRecord.puk);
     setTierPuk(currentCardRecord.puk);
+    setTopUpPuk(currentCardRecord.puk);
     setOvOldPuk(currentCardRecord.puk);
     setUnblockError(null);
     setTierError(null);
+    setTopUpError(null);
+  }
+
+  async function handleTopUpSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!onTopUpWallet) return;
+    setTopUpError(null);
+    const parsedAmount = Number(topUpAmount.replace(/[^\d]/g, ""));
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 1000 || parsedAmount % 1000 !== 0) {
+      setTopUpError("Số tiền nạp phải từ 1.000₫ trở lên và là bội số của 1.000₫.");
+      return;
+    }
+    const resolvedPuk = (topUpPuk || currentCardRecord?.puk || "").trim();
+    if (resolvedPuk) {
+      const pukErr = validatePuk(resolvedPuk);
+      if (pukErr) {
+        setTopUpError(pukErr);
+        return;
+      }
+    }
+    setToppingUp(true);
+    try {
+      const tx = await onTopUpWallet(parsedAmount, resolvedPuk);
+      if (tx) setLastTopUpTx(tx);
+    } catch (e) {
+      setTopUpError(
+        e instanceof ApiError ? e.message : "Không thể nạp tiền vào ví thẻ."
+      );
+    } finally {
+      setToppingUp(false);
+    }
   }
 
   async function handleOverwriteSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -462,6 +509,130 @@ export function CardSupportPanel({
           </form>
         </div>
       </div>
+
+      {onTopUpWallet && (
+        <div className="rounded-2xl border border-[#00B5AD]/35 bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
+                <Wallet className="h-5 w-5" />
+              </span>
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">
+                  Nạp tiền vào ví thẻ (Atomic + Ký số RSA-1024)
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  Số dư hiện tại trên chip:{" "}
+                  <strong className="text-[#007F79]">
+                    {(card.walletBalance ?? 0).toLocaleString("vi-VN")} đ
+                  </strong>
+                  {typeof card.txCounter === "number" ? ` · TX #${card.txCounter}` : ""}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[50000, 100000, 200000, 500000].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={busy || toppingUp || card.pukLocked}
+                  onClick={() => {
+                    setTopUpAmount(String(preset));
+                    setTopUpError(null);
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    topUpAmount === String(preset)
+                      ? "border-[#00B5AD] bg-[#E6F8F7] text-[#007F79]"
+                      : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#00B5AD]"
+                  }`}
+                >
+                  {preset.toLocaleString("vi-VN")}đ
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form onSubmit={handleTopUpSubmit} noValidate className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                Số tiền nạp (VNĐ)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={topUpAmount}
+                disabled={busy || toppingUp || card.pukLocked}
+                onChange={(e) => {
+                  setTopUpAmount(e.target.value.replace(/[^\d]/g, ""));
+                  setTopUpError(null);
+                }}
+                placeholder="50000"
+                className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                Mã PUK (tự động nếu để trống)
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                value={topUpPuk}
+                disabled={busy || toppingUp || card.pukLocked}
+                onChange={(e) => {
+                  setTopUpPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
+                  setTopUpError(null);
+                }}
+                placeholder="8 chữ số PUK"
+                className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={busy || toppingUp || card.pukLocked}
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00B5AD] px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-[#009B94] disabled:opacity-50"
+              >
+                {toppingUp ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Đang nạp...</span>
+                  </>
+                ) : (
+                  <>
+                    <Wallet className="h-4 w-4" />
+                    <span>Xác nhận nạp tiền</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          {topUpError && (
+            <p className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-[#EF4444]">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{topUpError}</span>
+            </p>
+          )}
+
+          {lastTopUpTx && lastTopUpTx.cardUid === card.cardUid && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#10B981]/30 bg-[#ECFDF5] px-4 py-2.5 text-xs text-[#065F46]">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[#10B981]" />
+                <span className="font-semibold">
+                  Nạp +{lastTopUpTx.amount.toLocaleString("vi-VN")}đ thành công · Đã xác thực chữ ký RSA-1024 (TX #{lastTopUpTx.txCounter})
+                </span>
+              </div>
+              <span className="font-bold">
+                Số dư mới: {lastTopUpTx.balanceAfter.toLocaleString("vi-VN")}đ
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {onOverwriteCard && (
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">

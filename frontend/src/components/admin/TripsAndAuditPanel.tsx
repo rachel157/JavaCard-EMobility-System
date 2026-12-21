@@ -66,6 +66,8 @@ function formatActionLabel(action: string): string {
       return "Nhận xe điện";
     case "RETURN":
       return "Trả xe điện";
+    case "TOPUP":
+      return "Nạp tiền ví thẻ";
     case "CREATE_STATION":
       return "Thêm trạm mới";
     case "UPDATE_STATION":

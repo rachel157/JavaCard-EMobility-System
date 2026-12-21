@@ -39,12 +39,19 @@ import type {
   KioskState,
   StaffSnapshot,
   StaffUser,
+  WalletTransactionItem,
 } from "@/types/kiosk";
 
 type StaffTab = "cards" | "fleet";
 
 interface IssueCardResponse {
   issued: IssuedCardRecord;
+  state: KioskState;
+  admin: StaffSnapshot;
+}
+
+interface TopUpWalletResponse {
+  transaction: WalletTransactionItem;
   state: KioskState;
   admin: StaffSnapshot;
 }
@@ -371,6 +378,25 @@ export default function StaffCounterPage() {
       "success",
       `Phát hành thẻ ${res.issued.cardUid} (Mã KH: ${res.issued.customerId}) cho ${res.issued.fullName} thành công!`
     );
+  }
+
+  async function handleTopUpWallet(
+    amount: number,
+    puk: string
+  ): Promise<WalletTransactionItem> {
+    const res = await apiRequest<TopUpWalletResponse>(
+      "admin",
+      "POST",
+      "/api/staff/topup",
+      { amount, puk }
+    );
+    applyKioskState(res.state);
+    setSnapshot(res.admin);
+    showToast(
+      "success",
+      `Đã nạp ${amount.toLocaleString("vi-VN")}₫ vào ví thẻ (TX #${res.transaction.txCounter} · RSA-1024 hợp lệ).`
+    );
+    return res.transaction;
   }
 
   async function handleUnblockPin(puk: string) {
@@ -787,6 +813,7 @@ export default function StaffCounterPage() {
                 busy={busy}
                 onUnblockPin={handleUnblockPin}
                 onUpdateTier={handleUpdateTier}
+                onTopUpWallet={handleTopUpWallet}
                 onOverwriteCard={handleOverwriteCard}
               />
             )}

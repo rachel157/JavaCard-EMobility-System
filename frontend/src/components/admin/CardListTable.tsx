@@ -272,6 +272,9 @@ export function CardListTable({
                           </p>
                           <p className="text-[11px] text-[#64748B]">
                             CCCD: {c.idNumber}
+                            {typeof c.walletBalance === "number"
+                              ? ` · Ví: ${c.walletBalance.toLocaleString("vi-VN")}₫`
+                              : ""}
                           </p>
                         </div>
                       </div>

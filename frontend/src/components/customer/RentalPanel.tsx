@@ -287,6 +287,27 @@ export function RentalPanel({
               {formatVnd(receipt.finalFee)}
             </span>
           </div>
+
+          {typeof receipt.newBalance === "number" && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#10B981]/30 bg-[#ECFDF5] px-4 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-[#065F46]">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[#10B981]" />
+                <span className="font-semibold">
+                  {receipt.signatureVerified !== false
+                    ? "Đã xác thực chữ ký số RSA-1024"
+                    : "Chưa xác thực chữ ký số"}
+                </span>
+                {receipt.txCounter !== undefined && (
+                  <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px]">
+                    TX #{receipt.txCounter}
+                  </span>
+                )}
+              </div>
+              <span className="font-bold text-[#065F46]">
+                Số dư còn lại: {formatVnd(receipt.newBalance)}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -314,6 +335,18 @@ export function RentalPanel({
                     ? ` • Ưu đãi ${card.discountPercent}%`
                     : " • Giá chuẩn"}
                 </span>
+              </span>
+            )}
+
+            {card && typeof card.walletBalance === "number" && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-bold ${
+                  card.walletBalance < 10000
+                    ? "border-[#F59E0B]/40 bg-[#FFFBEB] text-[#B45309]"
+                    : "border-[#00B5AD]/35 bg-[#E6F8F7] text-[#007F79]"
+                }`}
+              >
+                <span>Ví thẻ: {formatVnd(card.walletBalance)}</span>
               </span>
             )}
           </div>
