@@ -1,6 +1,5 @@
 package com.xanhsm.service;
 
-import com.xanhsm.common.AvatarStorageException;
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.StaffChangePasswordRequest;
@@ -95,31 +94,45 @@ public class StaffProfileService {
         return new UpdatedStaffProfile(mapProfile(account), refreshedPrincipal);
     }
 
+    @Transactional(readOnly = true)
+    public byte[] getAvatarBytes(Long staffId) {
+        return staffAccountRepository.findById(staffId)
+                .map(StaffAccount::getAvatarBytes)
+                .filter(b -> b != null && b.length > 0)
+                .orElse(null);
+    }
+
     @Transactional
     public Map<String, Object> uploadAvatar(StaffPrincipal principal, MultipartFile file) {
-        if (!avatarStorageService.isEnabled()) {
-            throw new AvatarStorageException("Hệ thống chưa cấu hình lưu trữ ảnh Cloudflare R2.");
-        }
         byte[] cloudBytes = avatarImageService.compressForCloud(file);
         StaffAccount account = findActiveAccount(principal.id());
         String oldAvatarUrl = account.getAvatarUrl();
 
-        String newAvatarUrl = avatarStorageService.uploadAvatar(
-                "avatars/staff/" + account.getId(),
-                cloudBytes
-        );
+        if (avatarStorageService.isEnabled()) {
+            String newAvatarUrl = avatarStorageService.uploadAvatar(
+                    "avatars/staff/" + account.getId(),
+                    cloudBytes
+            );
 
-        try {
-            account.setAvatarUrl(newAvatarUrl);
+            try {
+                account.setAvatarUrl(newAvatarUrl);
+                account.setAvatarBytes(null);
+                account.setUpdatedAt(Instant.now());
+                account = staffAccountRepository.save(account);
+            } catch (RuntimeException ex) {
+                avatarStorageService.deleteByUrl(newAvatarUrl);
+                throw ex;
+            }
+
+            if (oldAvatarUrl != null && !oldAvatarUrl.equals(newAvatarUrl)) {
+                avatarStorageService.deleteByUrl(oldAvatarUrl);
+            }
+        } else {
+            String fallbackUrl = "/api/staff/avatar/" + account.getId() + "?v=" + System.currentTimeMillis();
+            account.setAvatarBytes(cloudBytes);
+            account.setAvatarUrl(fallbackUrl);
             account.setUpdatedAt(Instant.now());
             account = staffAccountRepository.save(account);
-        } catch (RuntimeException ex) {
-            avatarStorageService.deleteByUrl(newAvatarUrl);
-            throw ex;
-        }
-
-        if (oldAvatarUrl != null && !oldAvatarUrl.equals(newAvatarUrl)) {
-            avatarStorageService.deleteByUrl(oldAvatarUrl);
         }
 
         writeAuditLog(account, "UPDATE_STAFF_AVATAR", "Cập nhật ảnh đại diện cá nhân (" + account.getUsername() + ")");

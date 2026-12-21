@@ -87,6 +87,18 @@ public class StaffController {
         return ApiResponse.ok(staffProfileService.uploadAvatar(principal, file));
     }
 
+    @GetMapping("/avatar/{staffId}")
+    public ResponseEntity<byte[]> getStaffAvatar(@PathVariable Long staffId) {
+        byte[] avatar = staffProfileService.getAvatarBytes(staffId);
+        if (avatar == null || avatar.length == 0) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_JPEG)
+                .cacheControl(CacheControl.noStore())
+                .body(avatar);
+    }
+
     @PostMapping("/profile/change-password")
     public ApiResponse<Boolean> changeProfilePassword(
             @AuthenticationPrincipal StaffPrincipal principal,

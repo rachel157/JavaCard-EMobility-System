@@ -46,6 +46,9 @@ public class StaffAccount {
     @Column(name = "avatar_url", length = 500)
     private String avatarUrl;
 
+    @Column(name = "avatar_bytes", columnDefinition = "BYTEA")
+    private byte[] avatarBytes;
+
     @Column(name = "role", nullable = false, length = 20)
     private String role;
 
@@ -148,6 +151,14 @@ public class StaffAccount {
 
     public void setAvatarUrl(String avatarUrl) {
         this.avatarUrl = avatarUrl;
+    }
+
+    public byte[] getAvatarBytes() {
+        return avatarBytes;
+    }
+
+    public void setAvatarBytes(byte[] avatarBytes) {
+        this.avatarBytes = avatarBytes;
     }
 
     public String getRole() {

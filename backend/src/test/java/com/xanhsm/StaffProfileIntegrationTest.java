@@ -252,18 +252,26 @@ class StaffProfileIntegrationTest {
     }
 
     @Test
-    void uploadStaffAvatarReturns503WhenR2DisabledAndUploadsAndDeletesOldWhenEnabled() throws Exception {
+    void uploadStaffAvatarFallsBackToPostgresWhenR2DisabledAndUploadsToR2WhenEnabled() throws Exception {
         StaffAccount staff = createTestStaff("staff_prof_test", "Staff@123", "STAFF");
         Cookie cookie = loginStaff("staff_prof_test", "Staff@123");
 
-        // R2 disabled -> 503
+        // R2 disabled -> stores in PostgreSQL avatar_bytes & serves via GET /api/staff/avatar/{id}
         when(avatarStorageService.isEnabled()).thenReturn(false);
         MockMultipartFile file1 = new MockMultipartFile("file", "s1.png", "image/png", createTestPng(300, 300));
-        mockMvc.perform(multipart("/api/staff/profile/avatar").file(file1).cookie(cookie))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.ok").value(false));
+        MvcResult fbRes = mockMvc.perform(multipart("/api/staff/profile/avatar").file(file1).cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.avatarUrl").isNotEmpty())
+                .andReturn();
+        String fbUrl = objectMapper.readTree(fbRes.getResponse().getContentAsString())
+                .path("data").path("avatarUrl").asText();
+        assertThat(fbUrl).startsWith("/api/staff/avatar/" + staff.getId() + "?v=");
 
-        // R2 enabled -> uploads v1, then v2 and deletes v1
+        mockMvc.perform(get("/api/staff/avatar/" + staff.getId()).cookie(cookie))
+                .andExpect(status().isOk());
+
+        // R2 enabled -> uploads v1, clears avatarBytes, then v2 and deletes v1
         String url1 = "https://pub-demo.r2.dev/avatars/staff/" + staff.getId() + "/v1.jpg";
         String url2 = "https://pub-demo.r2.dev/avatars/staff/" + staff.getId() + "/v2.jpg";
         when(avatarStorageService.isEnabled()).thenReturn(true);
