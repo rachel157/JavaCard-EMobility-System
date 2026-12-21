@@ -44,6 +44,7 @@ public class KioskService {
     private final CardGatewayService cardGateway;
     private final AvatarImageService avatarImageService;
     private final AvatarStorageService avatarStorageService;
+    private final BatteryService batteryService;
     private final StationRepository stationRepository;
     private final CustomerRepository customerRepository;
     private final CardRepository cardRepository;
@@ -57,6 +58,7 @@ public class KioskService {
             CardGatewayService cardGateway,
             AvatarImageService avatarImageService,
             AvatarStorageService avatarStorageService,
+            BatteryService batteryService,
             StationRepository stationRepository,
             CustomerRepository customerRepository,
             CardRepository cardRepository,
@@ -69,6 +71,7 @@ public class KioskService {
         this.cardGateway = cardGateway;
         this.avatarImageService = avatarImageService;
         this.avatarStorageService = avatarStorageService;
+        this.batteryService = batteryService;
         this.stationRepository = stationRepository;
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
@@ -93,6 +96,8 @@ public class KioskService {
         state.put("simCards", cardGateway.listVirtualCards(resolvedSide));
         state.put("activeSlotId", cardGateway.getActiveSlotId(resolvedSide));
         state.put("fleet", buildFleetList());
+        Long defaultStationId = stationRepository.findByCode(defaultStationCode).map(Station::getId).orElse(null);
+        state.put("availableBatteries", batteryService.listAvailableAtStation(defaultStationId));
 
         Map<String, Object> cardStatus = null;
         Map<String, Object> info = null;
@@ -585,14 +590,7 @@ public class KioskService {
         }
 
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
-        vehicleRepository.findByBatterySerial(newBat)
-                .filter(other -> !other.getVehicleId().equals(vehicleId))
-                .ifPresent(other -> {
-                    throw new FieldValidationException(
-                            "newBatterySerial",
-                            "Mã seri pin mới này đã được gắn cho xe " + other.getVehicleId() + "."
-                    );
-                });
+        batteryService.validateCabinetBatteryForSwap(newBat, vehicleId);
 
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
@@ -601,9 +599,11 @@ public class KioskService {
         long earnedPoints = ((Number) swapRes.get("earnedPoints")).longValue();
         long ecoPoints = ((Number) swapRes.get("ecoPoints")).longValue();
 
+        Station swapStation = getDefaultStation();
         vehicleRepository.findById(vehicleId).ifPresent(vehicle -> {
+            short newBatSoc = batteryService.completeSwapInDb(oldBat, newBat, returnedSoc, vehicle, swapStation);
             vehicle.setBatterySerial(newBat);
-            vehicle.setBatterySoc((short) 100);
+            vehicle.setBatterySoc(newBatSoc);
             vehicleRepository.save(vehicle);
         });
         rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")

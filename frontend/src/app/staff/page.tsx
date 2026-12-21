@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
+  BatteryCharging,
   Bike,
   CheckCircle2,
   CreditCard,
@@ -33,8 +34,10 @@ import {
   FleetTable,
   type VehicleUpsertPayload,
 } from "@/components/admin/FleetTable";
+import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
 import { ApiError, apiRequest, subscribeSync, uploadAvatar } from "@/lib/api";
 import type {
+  BatteryItem,
   IssuedCardRecord,
   KioskState,
   StaffSnapshot,
@@ -42,7 +45,7 @@ import type {
   WalletTransactionItem,
 } from "@/types/kiosk";
 
-type StaffTab = "cards" | "fleet";
+type StaffTab = "cards" | "fleet" | "batteries";
 
 interface IssueCardResponse {
   issued: IssuedCardRecord;
@@ -77,6 +80,7 @@ export default function StaffCounterPage() {
 
   const [state, setState] = useState<KioskState | null>(null);
   const [snapshot, setSnapshot] = useState<StaffSnapshot | null>(null);
+  const [batteries, setBatteries] = useState<BatteryItem[]>([]);
   const [selectedReader, setSelectedReader] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -118,12 +122,14 @@ export default function StaffCounterPage() {
     async (silent = false) => {
       if (!silent) setBusy(true);
       try {
-        const [kioskState, staffSnapshot] = await Promise.all([
+        const [kioskState, staffSnapshot, batteryList] = await Promise.all([
           apiRequest<KioskState>("admin", "GET", "/api/state"),
           apiRequest<StaffSnapshot>("admin", "GET", "/api/staff/cards"),
+          apiRequest<BatteryItem[]>("admin", "GET", "/api/staff/batteries"),
         ]);
         applyKioskState(kioskState);
         setSnapshot(staffSnapshot);
+        setBatteries(batteryList);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           router.replace("/staff/login");
@@ -573,6 +579,28 @@ export default function StaffCounterPage() {
     showToast("success", `Đã cập nhật xe ${vehicleId} thành công.`);
   }
 
+  async function handleCreateBattery(payload: {
+    batterySerial: string;
+    stationId?: number | null;
+    soc: number;
+  }) {
+    await apiRequest("admin", "POST", "/api/staff/batteries", payload);
+    await refreshCounterData(true);
+    showToast("success", `Đã thêm pin ${payload.batterySerial} vào tủ sạc.`);
+  }
+
+  async function handleChargeBattery(serial: string) {
+    await apiRequest("admin", "POST", `/api/staff/batteries/${encodeURIComponent(serial)}/charge`);
+    await refreshCounterData(true);
+    showToast("success", `Đã sạc đầy pin ${serial} lên 100% (Sẵn sàng đổi).`);
+  }
+
+  async function handleToggleBatteryMaintenance(serial: string, maintenance: boolean) {
+    await apiRequest("admin", "PATCH", `/api/staff/batteries/${encodeURIComponent(serial)}/maintenance`, { maintenance });
+    await refreshCounterData(true);
+    showToast("info", maintenance ? `Đã chuyển pin ${serial} sang Bảo trì.` : `Đã mở lại pin ${serial}.`);
+  }
+
   if (authChecking) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F5F7F9]">
@@ -657,6 +685,19 @@ export default function StaffCounterPage() {
             >
               <Bike className="h-4 w-4" />
               <span>Đội xe tại trạm</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("batteries")}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "batteries"
+                  ? "bg-[#00B5AD] text-white shadow-xs"
+                  : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#F0FBFA] hover:text-[#007F79]"
+              }`}
+            >
+              <BatteryCharging className="h-4 w-4" />
+              <span>Kho pin &amp; Tủ sạc ({batteries.length})</span>
             </button>
           </div>
 
@@ -921,6 +962,17 @@ export default function StaffCounterPage() {
             busy={busy}
             onCreateVehicle={handleCreateVehicle}
             onUpdateVehicle={handleUpdateVehicle}
+          />
+        )}
+
+        {activeTab === "batteries" && (
+          <BatteryCabinetPanel
+            batteries={batteries}
+            showStationSelect={false}
+            busy={busy}
+            onCreateBattery={handleCreateBattery}
+            onChargeFull={handleChargeBattery}
+            onToggleMaintenance={handleToggleBatteryMaintenance}
           />
         )}
       </main>

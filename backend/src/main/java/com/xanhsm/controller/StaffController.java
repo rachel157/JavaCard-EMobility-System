@@ -9,10 +9,12 @@ import com.xanhsm.dto.StaffProfileUpdateRequest;
 import com.xanhsm.dto.TopUpRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
+import com.xanhsm.dto.UpsertBatteryRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
 import com.xanhsm.security.JwtCookieFilter;
 import com.xanhsm.security.JwtService;
 import com.xanhsm.security.StaffPrincipal;
+import com.xanhsm.service.BatteryService;
 import com.xanhsm.service.StaffCardService;
 import com.xanhsm.service.StaffProfileService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -24,6 +26,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -41,15 +44,18 @@ public class StaffController {
 
     private final StaffCardService staffCardService;
     private final StaffProfileService staffProfileService;
+    private final BatteryService batteryService;
     private final JwtService jwtService;
 
     public StaffController(
             StaffCardService staffCardService,
             StaffProfileService staffProfileService,
+            BatteryService batteryService,
             JwtService jwtService
     ) {
         this.staffCardService = staffCardService;
         this.staffProfileService = staffProfileService;
+        this.batteryService = batteryService;
         this.jwtService = jwtService;
     }
 
@@ -214,5 +220,38 @@ public class StaffController {
             @RequestBody(required = false) UpsertVehicleRequest request
     ) {
         return ApiResponse.ok(staffCardService.updateStationVehicle(principal, vehicleId, request));
+    }
+
+    @GetMapping("/batteries")
+    public ApiResponse<java.util.List<Map<String, Object>>> listBatteries(
+            @AuthenticationPrincipal StaffPrincipal principal
+    ) {
+        return ApiResponse.ok(batteryService.listForStaff(principal));
+    }
+
+    @PostMapping("/batteries")
+    public ApiResponse<Map<String, Object>> createBattery(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) UpsertBatteryRequest request
+    ) {
+        return ApiResponse.ok(batteryService.createBattery(principal, request));
+    }
+
+    @PostMapping("/batteries/{serial}/charge")
+    public ApiResponse<Map<String, Object>> chargeBattery(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String serial
+    ) {
+        return ApiResponse.ok(batteryService.chargeFull(principal, serial));
+    }
+
+    @PatchMapping("/batteries/{serial}/maintenance")
+    public ApiResponse<Map<String, Object>> toggleBatteryMaintenance(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String serial,
+            @RequestBody(required = false) Map<String, Boolean> body
+    ) {
+        boolean maintenance = body != null && Boolean.TRUE.equals(body.get("maintenance"));
+        return ApiResponse.ok(batteryService.setMaintenance(principal, serial, maintenance));
     }
 }

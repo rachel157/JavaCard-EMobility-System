@@ -81,6 +81,18 @@ export interface ChipTxLogItem {
   timestamp: number;
 }
 
+export interface BatteryItem {
+  batterySerial: string;
+  stationId: number | null;
+  stationName: string | null;
+  soc: number;
+  status: "AVAILABLE" | "IN_USE" | "CHARGING" | "MAINTENANCE" | string;
+  vehicleId: string | null;
+  cycleCount: number;
+  eligibleForSwap: boolean;
+  updatedAt: string | null;
+}
+
 export interface KioskState {
   side: KioskSide;
   mode: "sim" | "pcsc";
@@ -90,6 +102,7 @@ export interface KioskState {
   simCards: SimCardOption[];
   activeSlotId: string;
   fleet: VehicleItem[];
+  availableBatteries?: BatteryItem[];
   card: CardStatus | null;
   info: CustomerInfo | null;
   rental: RentalState | null;

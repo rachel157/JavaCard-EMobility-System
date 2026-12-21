@@ -94,6 +94,12 @@ function formatActionLabel(action: string): string {
       return "Cập nhật xe";
     case "FORCE_CLOSE_VEHICLE":
       return "Đóng cưỡng chế chuyến";
+    case "CREATE_BATTERY":
+      return "Thêm pin vào tủ sạc";
+    case "CHARGE_BATTERY":
+      return "Sạc đầy pin (100%)";
+    case "UPDATE_BATTERY_STATUS":
+      return "Cập nhật trạng thái pin";
     default:
       return action;
   }

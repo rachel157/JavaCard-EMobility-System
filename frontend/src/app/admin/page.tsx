@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  BatteryCharging,
   Bike,
   CreditCard,
   History,
@@ -28,17 +29,19 @@ import {
   type StationUpsertPayload,
 } from "@/components/admin/StationManagementPanel";
 import { TripsAndAuditPanel } from "@/components/admin/TripsAndAuditPanel";
+import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
 import { ApiError, apiRequest, subscribeSync } from "@/lib/api";
 import type {
   AdminVehicleItem,
   AuditLogItem,
+  BatteryItem,
   StaffAccountItem,
   StaffUser,
   StationItem,
   TripsReport,
 } from "@/types/kiosk";
 
-type AdminTab = "fleet" | "stations" | "staff" | "trips";
+type AdminTab = "fleet" | "batteries" | "stations" | "staff" | "trips";
 
 export default function AdminPortalPage() {
   const router = useRouter();
@@ -51,6 +54,7 @@ export default function AdminPortalPage() {
   const [activeTab, setActiveTab] = useState<AdminTab>("fleet");
   const [stations, setStations] = useState<StationItem[]>([]);
   const [adminVehicles, setAdminVehicles] = useState<AdminVehicleItem[]>([]);
+  const [batteries, setBatteries] = useState<BatteryItem[]>([]);
   const [staffList, setStaffList] = useState<StaffAccountItem[]>([]);
   const [tripsReport, setTripsReport] = useState<TripsReport | null>(null);
   const [tripsLoading, setTripsLoading] = useState(false);
@@ -73,10 +77,11 @@ export default function AdminPortalPage() {
     async (silent = false) => {
       if (!silent) setBusy(true);
       try {
-        const [stationData, vehicleData, staffData, tripsData, logsData] =
+        const [stationData, vehicleData, batteryData, staffData, tripsData, logsData] =
           await Promise.all([
             apiRequest<StationItem[]>("admin", "GET", "/api/admin/stations"),
             apiRequest<AdminVehicleItem[]>("admin", "GET", "/api/admin/vehicles"),
+            apiRequest<BatteryItem[]>("admin", "GET", "/api/admin/batteries"),
             apiRequest<StaffAccountItem[]>("admin", "GET", "/api/admin/staff"),
             apiRequest<TripsReport>(
               "admin",
@@ -87,6 +92,7 @@ export default function AdminPortalPage() {
           ]);
         setStations(stationData);
         setAdminVehicles(vehicleData);
+        setBatteries(batteryData);
         setStaffList(staffData);
         setTripsReport(tripsData);
         setAuditLogs(logsData);
@@ -232,6 +238,28 @@ export default function AdminPortalPage() {
     showToast("success", `Đã cập nhật trạng thái xe ${vehicleId}.`);
   }
 
+  async function handleCreateBattery(payload: {
+    batterySerial: string;
+    stationId?: number | null;
+    soc: number;
+  }) {
+    await apiRequest("admin", "POST", "/api/admin/batteries", payload);
+    await refreshAdminResources(true);
+    showToast("success", `Đã thêm pin ${payload.batterySerial} vào tủ sạc.`);
+  }
+
+  async function handleChargeBattery(serial: string) {
+    await apiRequest("admin", "POST", `/api/admin/batteries/${encodeURIComponent(serial)}/charge`);
+    await refreshAdminResources(true);
+    showToast("success", `Đã sạc đầy pin ${serial} lên 100%.`);
+  }
+
+  async function handleToggleBatteryMaintenance(serial: string, maintenance: boolean) {
+    await apiRequest("admin", "PATCH", `/api/admin/batteries/${encodeURIComponent(serial)}/maintenance`, { maintenance });
+    await refreshAdminResources(true);
+    showToast("info", maintenance ? `Đã chuyển pin ${serial} sang Bảo trì.` : `Đã mở lại pin ${serial}.`);
+  }
+
   async function handleCreateStation(payload: StationUpsertPayload) {
     await apiRequest<StationItem>(
       "admin",
@@ -346,6 +374,19 @@ export default function AdminPortalPage() {
 
             <button
               type="button"
+              onClick={() => setActiveTab("batteries")}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "batteries"
+                  ? "bg-[#00B5AD] text-white shadow-xs"
+                  : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#F0FBFA] hover:text-[#007F79]"
+              }`}
+            >
+              <BatteryCharging className="h-4 w-4" />
+              <span>Kho pin ({batteries.length})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab("stations")}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
                 activeTab === "stations"
@@ -403,6 +444,18 @@ export default function AdminPortalPage() {
             busy={busy}
             onCreateVehicle={handleCreateVehicle}
             onUpdateVehicle={handleUpdateVehicle}
+          />
+        )}
+
+        {activeTab === "batteries" && (
+          <BatteryCabinetPanel
+            batteries={batteries}
+            stations={stations}
+            showStationSelect={true}
+            busy={busy}
+            onCreateBattery={handleCreateBattery}
+            onChargeFull={handleChargeBattery}
+            onToggleMaintenance={handleToggleBatteryMaintenance}
           />
         )}
 

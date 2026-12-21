@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import type {
+  BatteryItem,
   CardStatus,
   ChipTxLogItem,
   RentalReceipt,
@@ -30,6 +31,7 @@ export interface RentalPanelProps {
   card: CardStatus | null;
   rental: RentalState | null;
   fleet: VehicleItem[];
+  availableBatteries?: BatteryItem[];
   chipTxLogs?: ChipTxLogItem[];
   receipt: RentalReceipt | null;
   busy?: boolean;
@@ -107,6 +109,7 @@ export function RentalPanel({
   card,
   rental,
   fleet,
+  availableBatteries = [],
   chipTxLogs = [],
   receipt,
   busy = false,
@@ -147,6 +150,12 @@ export function RentalPanel({
       setActionError(null);
     }
   }, [rental?.renting, rental?.batterySerial, rental?.vehicleId]);
+
+  useEffect(() => {
+    if (availableBatteries.length > 0 && !availableBatteries.some((b) => b.batterySerial === swapNewBattery)) {
+      setSwapNewBattery(availableBatteries[0].batterySerial);
+    }
+  }, [availableBatteries, swapNewBattery]);
 
   useEffect(() => {
     if (!isRenting) return;
@@ -540,22 +549,10 @@ export function RentalPanel({
                     Đổi pin nhanh tại trạm
                   </h3>
                   <p className="text-xs text-[#64748B]">
-                    Đối chiếu mã seri pin trên chip • Pin trả ≥ 15% nhận ngay +10 Eco-Points
+                    Đối chiếu mã seri pin trên chip • Pin trả ≥ 15% nhận ngay +10 Eco-Points • Tủ sạc hiện có {availableBatteries.length} pin sẵn sàng
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={isDisabled}
-                onClick={() =>
-                  setSwapNewBattery(
-                    `BAT-2026-${Math.floor(1000 + Math.random() * 9000)}`
-                  )
-                }
-                className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#0F172A] transition hover:border-[#00B5AD] hover:text-[#007F79] disabled:opacity-50"
-              >
-                Tạo mã pin mới
-              </button>
             </div>
 
             <form
@@ -588,21 +585,40 @@ export function RentalPanel({
                   htmlFor="swap-new-battery"
                   className="mb-1 block text-xs font-semibold text-[#0F172A]"
                 >
-                  Mã seri pin mới (tại tủ sạc)
+                  Chọn pin mới đầy trong tủ sạc
                 </label>
-                <input
-                  id="swap-new-battery"
-                  type="text"
-                  required
-                  placeholder="VD: BAT-2026-8801"
-                  value={swapNewBattery}
-                  disabled={isDisabled}
-                  onChange={(e) => {
-                    setSwapNewBattery(e.target.value);
-                    setActionError(null);
-                  }}
-                  className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
-                />
+                {availableBatteries.length > 0 ? (
+                  <select
+                    id="swap-new-battery"
+                    value={swapNewBattery}
+                    disabled={isDisabled}
+                    onChange={(e) => {
+                      setSwapNewBattery(e.target.value);
+                      setActionError(null);
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  >
+                    {availableBatteries.map((b) => (
+                      <option key={b.batterySerial} value={b.batterySerial}>
+                        {b.batterySerial} ({b.soc}% · {b.cycleCount} chu kỳ)
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="swap-new-battery"
+                    type="text"
+                    required
+                    placeholder="Tủ sạc đang hết pin đầy (≥90%)"
+                    value={swapNewBattery}
+                    disabled={isDisabled}
+                    onChange={(e) => {
+                      setSwapNewBattery(e.target.value);
+                      setActionError(null);
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                  />
+                )}
               </div>
 
               <div>

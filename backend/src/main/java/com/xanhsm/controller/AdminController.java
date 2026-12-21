@@ -3,10 +3,12 @@ package com.xanhsm.controller;
 import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.CreateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
+import com.xanhsm.dto.UpsertBatteryRequest;
 import com.xanhsm.dto.UpsertStationRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
 import com.xanhsm.security.StaffPrincipal;
 import com.xanhsm.service.AdminService;
+import com.xanhsm.service.BatteryService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -26,9 +28,11 @@ import java.util.Map;
 public class AdminController {
 
     private final AdminService adminService;
+    private final BatteryService batteryService;
 
-    public AdminController(AdminService adminService) {
+    public AdminController(AdminService adminService, BatteryService batteryService) {
         this.adminService = adminService;
+        this.batteryService = batteryService;
     }
 
     @GetMapping("/stations")
@@ -108,5 +112,38 @@ public class AdminController {
     @GetMapping("/audit-logs")
     public ApiResponse<List<Map<String, Object>>> getAuditLogs() {
         return ApiResponse.ok(adminService.getAuditLogs());
+    }
+
+    @GetMapping("/batteries")
+    public ApiResponse<List<Map<String, Object>>> listBatteries(
+            @AuthenticationPrincipal StaffPrincipal principal
+    ) {
+        return ApiResponse.ok(batteryService.listForStaff(principal));
+    }
+
+    @PostMapping("/batteries")
+    public ApiResponse<Map<String, Object>> createBattery(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) UpsertBatteryRequest request
+    ) {
+        return ApiResponse.ok(batteryService.createBattery(principal, request));
+    }
+
+    @PostMapping("/batteries/{serial}/charge")
+    public ApiResponse<Map<String, Object>> chargeBattery(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String serial
+    ) {
+        return ApiResponse.ok(batteryService.chargeFull(principal, serial));
+    }
+
+    @PatchMapping("/batteries/{serial}/maintenance")
+    public ApiResponse<Map<String, Object>> toggleBatteryMaintenance(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String serial,
+            @RequestBody(required = false) Map<String, Boolean> body
+    ) {
+        boolean maintenance = body != null && Boolean.TRUE.equals(body.get("maintenance"));
+        return ApiResponse.ok(batteryService.setMaintenance(principal, serial, maintenance));
     }
 }
