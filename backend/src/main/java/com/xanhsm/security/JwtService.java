@@ -6,6 +6,7 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
@@ -21,9 +22,24 @@ public class JwtService {
     public static final Duration EXPIRATION = Duration.ofHours(12);
 
     private final SecretKey signingKey;
+    private final boolean cookieSecure;
 
-    public JwtService(@Value("${xanhsm.jwt.secret}") String secret) {
+    public JwtService(
+            @Value("${xanhsm.jwt.secret}") String secret,
+            @Value("${xanhsm.cookie.secure:false}") boolean cookieSecure
+    ) {
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.cookieSecure = cookieSecure;
+    }
+
+    public ResponseCookie buildCookie(String name, String value, Duration maxAge) {
+        return ResponseCookie.from(name, value)
+                .httpOnly(true)
+                .secure(cookieSecure)
+                .path("/")
+                .sameSite("Lax")
+                .maxAge(maxAge)
+                .build();
     }
 
     public String generateToken(StaffPrincipal principal) {

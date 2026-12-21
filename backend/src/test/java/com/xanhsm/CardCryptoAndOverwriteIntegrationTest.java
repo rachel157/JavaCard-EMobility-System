@@ -8,7 +8,6 @@ import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.service.CardGatewayService;
-import com.xanhsm.service.PukCryptoService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,7 +25,6 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -45,9 +43,6 @@ class CardCryptoAndOverwriteIntegrationTest {
 
     @Autowired
     private CardGatewayService cardGatewayService;
-
-    @Autowired
-    private PukCryptoService pukCryptoService;
 
     @Autowired
     private CardRepository cardRepository;
@@ -287,7 +282,6 @@ class CardCryptoAndOverwriteIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "oldPuk": "44556677",
                                   "customerId": "KH-NEW1",
                                   "fullName": "Phạm Ngọc Mai",
                                   "dob": "12/12/2000",

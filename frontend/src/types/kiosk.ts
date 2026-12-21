@@ -23,8 +23,6 @@ export interface CardStatus {
   pinTries: number;
   pinLocked: boolean;
   hasIssuerKey?: boolean;
-  pukTries: number;
-  pukLocked: boolean;
   authenticated: boolean;
   hasInfo: boolean;
   hasAvatar: boolean;

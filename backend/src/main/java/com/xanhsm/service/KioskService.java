@@ -585,6 +585,15 @@ public class KioskService {
         }
 
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
+        vehicleRepository.findByBatterySerial(newBat)
+                .filter(other -> !other.getVehicleId().equals(vehicleId))
+                .ifPresent(other -> {
+                    throw new FieldValidationException(
+                            "newBatterySerial",
+                            "Mã seri pin mới này đã được gắn cho xe " + other.getVehicleId() + "."
+                    );
+                });
+
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
 

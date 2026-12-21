@@ -80,12 +80,7 @@ public class AuthController {
         );
 
         String token = jwtService.generateToken(principal);
-        ResponseCookie cookie = ResponseCookie.from(JwtCookieFilter.COOKIE_NAME, token)
-                .httpOnly(true)
-                .path("/")
-                .sameSite("Lax")
-                .maxAge(JwtService.EXPIRATION)
-                .build();
+        ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.COOKIE_NAME, token, JwtService.EXPIRATION);
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
 
         return ResponseEntity.ok(ApiResponse.ok(staffProfileService.mapProfile(account)));
@@ -93,12 +88,7 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<ApiResponse<Boolean>> logout(HttpServletResponse response) {
-        ResponseCookie cookie = ResponseCookie.from(JwtCookieFilter.COOKIE_NAME, "")
-                .httpOnly(true)
-                .path("/")
-                .sameSite("Lax")
-                .maxAge(0)
-                .build();
+        ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.COOKIE_NAME, "", java.time.Duration.ZERO);
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
 
         return ResponseEntity.ok(ApiResponse.ok(true));

@@ -48,12 +48,7 @@ public class CustomerAuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<ApiResponse<Boolean>> logout() {
-        ResponseCookie clear = ResponseCookie.from(JwtCookieFilter.CUSTOMER_COOKIE_NAME, "")
-                .httpOnly(true)
-                .path("/")
-                .sameSite("Lax")
-                .maxAge(0)
-                .build();
+        ResponseCookie clear = jwtService.buildCookie(JwtCookieFilter.CUSTOMER_COOKIE_NAME, "", java.time.Duration.ZERO);
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, clear.toString())
                 .body(ApiResponse.ok(Boolean.TRUE));
@@ -61,12 +56,7 @@ public class CustomerAuthController {
 
     private ResponseEntity<ApiResponse<CustomerPrincipal>> withCustomerCookie(CustomerPrincipal principal) {
         String token = jwtService.generateCustomerToken(principal);
-        ResponseCookie cookie = ResponseCookie.from(JwtCookieFilter.CUSTOMER_COOKIE_NAME, token)
-                .httpOnly(true)
-                .path("/")
-                .sameSite("Lax")
-                .maxAge(JwtService.EXPIRATION)
-                .build();
+        ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.CUSTOMER_COOKIE_NAME, token, JwtService.EXPIRATION);
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
                 .body(ApiResponse.ok(principal));

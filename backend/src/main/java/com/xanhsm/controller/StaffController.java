@@ -69,12 +69,7 @@ public class StaffController {
         StaffProfileService.UpdatedStaffProfile updated = staffProfileService.updateProfile(principal, request);
         if (updated.refreshedPrincipal() != null) {
             String token = jwtService.generateToken(updated.refreshedPrincipal());
-            ResponseCookie cookie = ResponseCookie.from(JwtCookieFilter.COOKIE_NAME, token)
-                    .httpOnly(true)
-                    .path("/")
-                    .sameSite("Lax")
-                    .maxAge(JwtService.EXPIRATION)
-                    .build();
+            ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.COOKIE_NAME, token, JwtService.EXPIRATION);
             response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
         }
         return ApiResponse.ok(updated.profile());

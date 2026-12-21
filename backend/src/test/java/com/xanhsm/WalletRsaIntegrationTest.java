@@ -279,6 +279,14 @@ class WalletRsaIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.oldBatterySerial").isNotEmpty());
 
+        // 1b. Duplicate new battery serial already assigned to EV-HN-002 -> 400 BEFORE mutating chip
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-0001\",\"newBatterySerial\":\"BAT-2026-0002\",\"returnedSoc\":25}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.newBatterySerial").isNotEmpty());
+
         // 2. SoC 14% (<15%) -> swap succeeds, 0 Eco-Points
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")

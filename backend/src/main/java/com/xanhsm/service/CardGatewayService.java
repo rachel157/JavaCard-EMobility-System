@@ -88,6 +88,7 @@ public class CardGatewayService {
     private final AID simAid = AIDUtil.create(APPLET_AID_HEX);
     private final Class<? extends Applet> appletClass = loadAppletClass();
     private final IssuerKeyService issuerKeyService;
+    // shortcut: single shared customer/admin ReaderContext per JVM (1 Kiosk + 1 Staff counter); multi-user cloud demos need session-keyed contexts
     private final Map<String, VirtualCardSlot> virtualSlots = new LinkedHashMap<>();
     private final Map<String, ReaderContext> contexts = new LinkedHashMap<>();
     private int nextSlotSeq = 1;
@@ -521,8 +522,6 @@ public class CardGatewayService {
         m.put("pinTries", pinTries);
         m.put("pinLocked", isIssued && hasPin && pinTries == 0);
         m.put("hasIssuerKey", hasIssuerKey);
-        m.put("pukTries", 0);
-        m.put("pukLocked", false);
         m.put("authenticated", validated);
         m.put("hasInfo", hasInfo);
         m.put("hasAvatar", hasAvatar);

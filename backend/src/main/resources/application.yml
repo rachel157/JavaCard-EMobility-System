@@ -29,6 +29,8 @@ xanhsm:
     code: ST-HN-01
   jwt:
     secret: ${JWT_SECRET}
+  cookie:
+    secure: ${COOKIE_SECURE:false}
   storage:
     r2:
       enabled: ${R2_ENABLED:true}
