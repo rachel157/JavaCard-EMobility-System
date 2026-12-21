@@ -49,9 +49,11 @@ public class EMobilityApplet extends Applet {
     public static final byte INS_GET_AVATAR       = (byte) 0x24;
     public static final byte INS_GET_RENTAL_STATE = (byte) 0x30;
     public static final byte INS_RENT_VEHICLE     = (byte) 0x31;
+    public static final byte INS_SWAP_BATTERY     = (byte) 0x32;
     public static final byte INS_RETURN_VEHICLE   = (byte) 0x33;
     public static final byte INS_GET_BALANCE      = (byte) 0x40;
     public static final byte INS_TOPUP            = (byte) 0x41;
+    public static final byte INS_REDEEM_POINTS    = (byte) 0x42;
 
     // Cấu hình giới hạn PIN, PUK & UID
     public static final byte  PIN_TRY_LIMIT = (byte) 3;
@@ -90,13 +92,18 @@ public class EMobilityApplet extends Applet {
     public static final byte  DISCOUNT_MONTHLY  = (byte) 20;
     public static final byte  DISCOUNT_VIP      = (byte) 40;
 
-    // Cấu hình Ví điện tử & Ký số giao dịch RSA-1024
+    // Cấu hình Ví điện tử, Eco-Points & Ký số giao dịch RSA-1024
     public static final byte  TX_TYPE_TOPUP         = (byte) 0x01;
     public static final byte  TX_TYPE_PAY_RENTAL    = (byte) 0x02;
+    public static final byte  TX_TYPE_REDEEM_ECO    = (byte) 0x03;
+    public static final byte  ECO_MIN_SOC_PERCENT   = (byte) 15;
+    public static final short ECO_REWARD_POINTS     = (short) 10;
+    public static final short ECO_POINT_VALUE_VND   = (short) 500;
     public static final short NONCE_LEN             = (short) 8;
     public static final short TX_SIGN_PAYLOAD_LEN   = (short) 41;
     private static final byte[] MIN_RENT_BALANCE_U32 = { (byte) 0x00, (byte) 0x00, (byte) 0x27, (byte) 0x10 }; // 10,000 VND
     private static final byte[] MAX_WALLET_BALANCE_U32 = { (byte) 0x05, (byte) 0xF5, (byte) 0xE1, (byte) 0x00 }; // 100,000,000 VND
+    private static final byte[] MAX_REDEEM_POINTS_U32  = { (byte) 0x00, (byte) 0x03, (byte) 0x0D, (byte) 0x40 }; // 200,000 pts = 100M VND
 
     // Mã lỗi chuẩn ISO 7816-4
     public static final short SW_AUTH_REQUIRED            = (short) 0x6982;
@@ -163,9 +170,10 @@ public class EMobilityApplet extends Applet {
     private final byte[] batterySerialBuf;
     private short batterySerialLen;
 
-    // Ví điện tử & bộ đếm giao dịch lưu bền vững trên EEPROM
+    // Ví điện tử, Eco-Points & bộ đếm giao dịch lưu bền vững trên EEPROM
     private final byte[] walletBalance;
     private final byte[] txCounter;
+    private final byte[] ecoPoints;
     private final byte[] txSignBuf;
 
     // Bộ đệm tạm trong RAM cho phép toán 32-bit tính cước trên chip
@@ -224,6 +232,7 @@ public class EMobilityApplet extends Applet {
         this.batterySerialLen = (short) 0;
         this.walletBalance = new byte[4];
         this.txCounter = new byte[4];
+        this.ecoPoints = new byte[4];
         this.txSignBuf = JCSystem.makeTransientByteArray((short) 48, JCSystem.CLEAR_ON_DESELECT);
         this.ramScratch = JCSystem.makeTransientByteArray((short) 32, JCSystem.CLEAR_ON_DESELECT);
     }
@@ -304,6 +313,9 @@ public class EMobilityApplet extends Applet {
             case INS_RENT_VEHICLE:
                 handleRentVehicle(apdu, buf);
                 break;
+            case INS_SWAP_BATTERY:
+                handleSwapBattery(apdu, buf);
+                break;
             case INS_RETURN_VEHICLE:
                 handleReturnVehicle(apdu, buf);
                 break;
@@ -312,6 +324,9 @@ public class EMobilityApplet extends Applet {
                 break;
             case INS_TOPUP:
                 handleTopUp(apdu, buf);
+                break;
+            case INS_REDEEM_POINTS:
+                handleRedeemPoints(apdu, buf);
                 break;
             default:
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
@@ -598,6 +613,7 @@ public class EMobilityApplet extends Applet {
         cardTier = tier;
         UInt32Util.setZero(walletBalance, (short) 0);
         UInt32Util.setZero(txCounter, (short) 0);
+        UInt32Util.setZero(ecoPoints, (short) 0);
         isIssued = true;
         hasPin = false;
         JCSystem.commitTransaction();
@@ -1074,6 +1090,73 @@ public class EMobilityApplet extends Applet {
         JCSystem.commitTransaction();
     }
 
+    // INS 0x32: Đổi pin nhanh tại trạm (đối chiếu seri pin cũ, kiểm tra SoC >= 15% cộng +10 Eco-Points)
+    // Input: [1B oldBatLen][oldBat][1B newBatLen][newBat][1B returnedSoc (0..100)]
+    // Output (8B): [4B earnedPoints][4B totalEcoPoints]
+    private void handleSwapBattery(APDU apdu, byte[] buf) {
+        if (!isIssued || !hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        if (rentalStatus != RENTAL_ACTIVE) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        short lc = receiveFull(apdu, buf);
+        short pos = ISO7816.OFFSET_CDATA;
+        short end = (short) (pos + lc);
+        if (lc < (short) 5) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        short oldLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (oldLen == (short) 0 || oldLen > MAX_BAT_LEN || (short) (pos + oldLen + 2) > end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short oldOff = pos;
+        pos = (short) (pos + oldLen);
+
+        short newLen = (short) (buf[pos++] & (short) 0x00FF);
+        if (newLen == (short) 0 || newLen > MAX_BAT_LEN || (short) (pos + newLen + 1) != end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short newOff = pos;
+        pos = (short) (pos + newLen);
+
+        short returnedSoc = (short) (buf[pos] & (short) 0x00FF);
+        if (returnedSoc > (short) 100) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+
+        // Đối chiếu mã seri pin cũ khớp với pin đang lưu trên chip
+        if (oldLen != batterySerialLen
+                || Util.arrayCompare(buf, oldOff, batterySerialBuf, (short) 0, oldLen) != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        // Không cho phép đổi sang cùng mã pin cũ
+        if (newLen == oldLen && Util.arrayCompare(buf, newOff, buf, oldOff, newLen) == (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+
+        short earned = (returnedSoc >= (short) ECO_MIN_SOC_PERCENT) ? ECO_REWARD_POINTS : (short) 0;
+        UInt32Util.setShort(ramScratch, (short) 0, earned);
+        if (earned > (short) 0) {
+            UInt32Util.addShort(ecoPoints, (short) 0, earned, ramScratch, (short) 4);
+        } else {
+            UInt32Util.copy(ecoPoints, (short) 0, ramScratch, (short) 4);
+        }
+
+        JCSystem.beginTransaction();
+        Util.arrayCopy(buf, newOff, batterySerialBuf, (short) 0, newLen);
+        batterySerialLen = newLen;
+        if (earned > (short) 0) {
+            UInt32Util.copy(ramScratch, (short) 4, ecoPoints, (short) 0);
+        }
+        JCSystem.commitTransaction();
+
+        UInt32Util.copy(ramScratch, (short) 0, buf, (short) 0);
+        UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 4);
+        apdu.setOutgoingAndSend((short) 0, (short) 8);
+    }
+
     // INS 0x33: Trả xe điện, trừ ví điện tử nguyên tử & ký số RSA-1024 biên lai thanh toán
     // Input (12B): [4B returnTs][8B serverNonce]
     // Output (158B): [22B receipt][4B newBalance][4B txCounter][128B rsaSignature]
@@ -1166,14 +1249,15 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, (short) (pos + sigLen));
     }
 
-    // INS 0x40: Đọc số dư ví & bộ đếm giao dịch [4B walletBalance][4B txCounter]
+    // INS 0x40: Đọc số dư ví, bộ đếm giao dịch & điểm Eco-Points [4B walletBalance][4B txCounter][4B ecoPoints]
     private void handleGetBalance(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         UInt32Util.copy(walletBalance, (short) 0, buf, (short) 0);
         UInt32Util.copy(txCounter, (short) 0, buf, (short) 4);
-        apdu.setOutgoingAndSend((short) 0, (short) 8);
+        UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 8);
+        apdu.setOutgoingAndSend((short) 0, (short) 12);
     }
 
     // INS 0x41: Quầy nhân viên nạp tiền vào ví (xác thực PUK + Atomic Transaction + Ký số RSA-1024)
@@ -1227,6 +1311,67 @@ public class EMobilityApplet extends Applet {
         short sigLen = rsaSigner.sign(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, buf, (short) 8);
         Util.arrayFillNonAtomic(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, (byte) 0);
         apdu.setOutgoingAndSend((short) 0, (short) (8 + sigLen));
+    }
+
+    // INS 0x42: Đổi Eco-Points sang tiền trong ví (1 điểm = 500 VND, Atomic Transaction + Ký số RSA-1024)
+    // Input (16B): [4B pointsToRedeem][4B timestamp][8B serverNonce]
+    // Output (140B): [4B txCounter][4B newBalance][4B remainingPoints][128B rsaSignature]
+    private void handleRedeemPoints(APDU apdu, byte[] buf) {
+        if (!isIssued || !hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        short lc = receiveFull(apdu, buf);
+        if (lc != (short) (4 + 4 + NONCE_LEN)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        short ptsOff = ISO7816.OFFSET_CDATA;
+        short tsOff = (short) (ptsOff + 4);
+        short nonceOff = (short) (tsOff + 4);
+
+        if (UInt32Util.isZero(buf, ptsOff)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        if (UInt32Util.compare(ecoPoints, (short) 0, buf, ptsOff) < (byte) 0) {
+            ISOException.throwIt(SW_INSUFFICIENT_BALANCE);
+        }
+        if (UInt32Util.compare(buf, ptsOff, MAX_REDEEM_POINTS_U32, (short) 0) > (byte) 0) {
+            ISOException.throwIt(SW_WALLET_LIMIT_EXCEEDED);
+        }
+
+        // ramScratch[0..3] = creditedVnd = points * 500
+        UInt32Util.mulShort(buf, ptsOff, ECO_POINT_VALUE_VND, ramScratch, (short) 0, ramScratch, (short) 20);
+        // ramScratch[4..7] = newBalance = walletBalance + creditedVnd
+        byte carry = UInt32Util.add(walletBalance, (short) 0, ramScratch, (short) 0, ramScratch, (short) 4);
+        if (carry != (byte) 0 || UInt32Util.compare(ramScratch, (short) 4, MAX_WALLET_BALANCE_U32, (short) 0) > (byte) 0) {
+            ISOException.throwIt(SW_WALLET_LIMIT_EXCEEDED);
+        }
+        // ramScratch[8..11] = remainingPoints = ecoPoints - points
+        UInt32Util.sub(ecoPoints, (short) 0, buf, ptsOff, ramScratch, (short) 8);
+        // ramScratch[12..15] = nextTxCounter = txCounter + 1
+        UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 12);
+
+        buildCanonicalTxPayload(
+                TX_TYPE_REDEEM_ECO,
+                ramScratch, (short) 12,
+                ramScratch, (short) 0,
+                ramScratch, (short) 4,
+                buf, tsOff,
+                buf, nonceOff
+        );
+
+        JCSystem.beginTransaction();
+        UInt32Util.copy(ramScratch, (short) 4, walletBalance, (short) 0);
+        UInt32Util.copy(ramScratch, (short) 8, ecoPoints, (short) 0);
+        UInt32Util.copy(ramScratch, (short) 12, txCounter, (short) 0);
+        JCSystem.commitTransaction();
+
+        UInt32Util.copy(txCounter, (short) 0, buf, (short) 0);
+        UInt32Util.copy(walletBalance, (short) 0, buf, (short) 4);
+        UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 8);
+        rsaSigner.init(rsaKeyPair.getPrivate(), Signature.MODE_SIGN);
+        short sigLen = rsaSigner.sign(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, buf, (short) 12);
+        Util.arrayFillNonAtomic(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, (byte) 0);
+        apdu.setOutgoingAndSend((short) 0, (short) (12 + sigLen));
     }
 
     private void buildCanonicalTxPayload(

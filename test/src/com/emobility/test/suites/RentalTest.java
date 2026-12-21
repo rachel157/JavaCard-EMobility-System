@@ -301,5 +301,84 @@ public class RentalTest {
                 }
             }
         });
+
+        ctx.run("Battery swap verifies serial, awards +10 Eco-Points when SoC>=15% (0 when <15%) & redeems points to wallet with RSA sig", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    CardSimulator sim = Milestone1AppletTest.newSim();
+                    String puk = "44556677";
+                    ResponseAPDU issueResp = sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x02, 0, 0,
+                            Milestone1AppletTest.packIssue(puk, 0, "KH-SW1", "Swap User", "01/01/1998", "333"), 256));
+                    ctx.assertSw(0x9000, issueResp, "ISSUE_CARD");
+                    byte[] cardUid = issueResp.getData();
+                    PublicKey pubKey = readPublicKey(sim, ctx);
+
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp(puk, 20000L, 1796200000L, nonce1), 256)), "TOPUP 20k");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x31, 0, 0, packRent(1796200000L, "EV-HN-001", "BAT-OLD-01"))), "RENT");
+
+                    // Wrong old battery serial -> 0x6A80
+                    ByteArrayOutputStream badSwap = new ByteArrayOutputStream();
+                    badSwap.write(9); badSwap.write("BAT-WRONG".getBytes(StandardCharsets.UTF_8));
+                    badSwap.write(10); badSwap.write("BAT-NEW-02".getBytes(StandardCharsets.UTF_8));
+                    badSwap.write(20);
+                    ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(0x80, 0x32, 0, 0, badSwap.toByteArray(), 256)), "wrong old bat rejected");
+
+                    // Swap with SoC = 14% (< 15%) -> succeeds, updates serial, awards 0 Eco-Points
+                    ByteArrayOutputStream lowSoc = new ByteArrayOutputStream();
+                    lowSoc.write(10); lowSoc.write("BAT-OLD-01".getBytes(StandardCharsets.UTF_8));
+                    lowSoc.write(10); lowSoc.write("BAT-NEW-02".getBytes(StandardCharsets.UTF_8));
+                    lowSoc.write(14);
+                    ResponseAPDU rLow = sim.transmitCommand(new CommandAPDU(0x80, 0x32, 0, 0, lowSoc.toByteArray(), 256));
+                    ctx.assertSw(0x9000, rLow, "swap SoC 14% ok");
+                    ctx.assertEquals(0L, readU32(rLow.getData(), 0), "earned 0 pts at 14%");
+                    ctx.assertEquals(0L, readU32(rLow.getData(), 4), "total 0 pts");
+
+                    // Swap with SoC = 15% (>= 15%) -> awards +10 Eco-Points & updates batterySerial to BAT-NEW-03
+                    ByteArrayOutputStream okSoc = new ByteArrayOutputStream();
+                    okSoc.write(10); okSoc.write("BAT-NEW-02".getBytes(StandardCharsets.UTF_8));
+                    okSoc.write(10); okSoc.write("BAT-NEW-03".getBytes(StandardCharsets.UTF_8));
+                    okSoc.write(15);
+                    ResponseAPDU rOk = sim.transmitCommand(new CommandAPDU(0x80, 0x32, 0, 0, okSoc.toByteArray(), 256));
+                    ctx.assertSw(0x9000, rOk, "swap SoC 15% ok");
+                    ctx.assertEquals(10L, readU32(rOk.getData(), 0), "earned 10 pts at 15%");
+                    ctx.assertEquals(10L, readU32(rOk.getData(), 4), "total 10 pts");
+
+                    // Verify rental state now holds BAT-NEW-03
+                    ResponseAPDU st = sim.transmitCommand(new CommandAPDU(0x80, 0x30, 0, 0, 256));
+                    byte[] sd = st.getData();
+                    int vLen = sd[5] & 0xFF;
+                    int bLen = sd[6 + vLen] & 0xFF;
+                    ctx.assertEquals("BAT-NEW-03", new String(sd, 7 + vLen, bLen, StandardCharsets.UTF_8), "battery updated on chip");
+
+                    // Redeem 11 pts (> 10) -> 0x6988
+                    ByteArrayOutputStream overRedeem = new ByteArrayOutputStream();
+                    overRedeem.write(u32(11L)); overRedeem.write(u32(1796200100L)); overRedeem.write(nonce2);
+                    ctx.assertSw(0x6988, sim.transmitCommand(new CommandAPDU(0x80, 0x42, 0, 0, overRedeem.toByteArray(), 256)), "over redeem rejected");
+
+                    // Redeem 10 pts -> +5,000 VND (bal 25,000, rem 0 pts, txCounter 2, valid RSA sig)
+                    ByteArrayOutputStream redeem = new ByteArrayOutputStream();
+                    redeem.write(u32(10L)); redeem.write(u32(1796200100L)); redeem.write(nonce2);
+                    ResponseAPDU rr = sim.transmitCommand(new CommandAPDU(0x80, 0x42, 0, 0, redeem.toByteArray(), 256));
+                    ctx.assertSw(0x9000, rr, "redeem 10 pts ok");
+                    byte[] rd = rr.getData();
+                    ctx.assertEquals(140, rd.length, "redeem resp 140B");
+                    ctx.assertEquals(2L, readU32(rd, 0), "txCounter 2");
+                    ctx.assertEquals(25000L, readU32(rd, 4), "newBalance 25000");
+                    ctx.assertEquals(0L, readU32(rd, 8), "remainingPoints 0");
+                    ctx.assertTrue(verifyTxSig(pubKey, cardUid, (byte) 0x03, 2L, 5000L, 25000L, 1796200100L, nonce2,
+                            Arrays.copyOfRange(rd, 12, 140)), "redeem RSA sig valid");
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
+            }
+        });
     }
 }
