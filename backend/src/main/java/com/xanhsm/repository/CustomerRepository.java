@@ -24,4 +24,7 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     @Query("SELECT c.id, c.customerCode, c.fullName FROM Customer c WHERE c.id IN :ids")
     List<Object[]> findSummariesByIds(@Param("ids") Collection<Long> ids);
+
+    @Query("SELECT c.id FROM Customer c WHERE LOWER(c.fullName) LIKE :pattern OR LOWER(c.customerCode) LIKE :pattern")
+    List<Long> findIdsMatchingQuery(@Param("pattern") String pattern);
 }

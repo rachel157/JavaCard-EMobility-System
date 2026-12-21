@@ -2,10 +2,11 @@ package com.xanhsm.repository;
 
 import com.xanhsm.entity.CardAuditLog;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 import java.util.List;
 
-public interface CardAuditLogRepository extends JpaRepository<CardAuditLog, Long> {
+public interface CardAuditLogRepository extends JpaRepository<CardAuditLog, Long>, JpaSpecificationExecutor<CardAuditLog> {
 
     List<CardAuditLog> findTop100ByOrderByCreatedAtDesc();
 }

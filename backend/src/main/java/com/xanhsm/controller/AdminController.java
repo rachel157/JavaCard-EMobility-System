@@ -104,14 +104,24 @@ public class AdminController {
     @GetMapping("/trips")
     public ApiResponse<Map<String, Object>> getTrips(
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to
     ) {
-        return ApiResponse.ok(adminService.getTripsReport(page, size));
+        return ApiResponse.ok(adminService.getTripsReport(page, size, q, status, from, to));
     }
 
     @GetMapping("/audit-logs")
-    public ApiResponse<List<Map<String, Object>>> getAuditLogs() {
-        return ApiResponse.ok(adminService.getAuditLogs());
+    public ApiResponse<List<Map<String, Object>>> getAuditLogs(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String action,
+            @RequestParam(required = false) String role,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to
+    ) {
+        return ApiResponse.ok(adminService.getAuditLogs(q, action, role, from, to));
     }
 
     @GetMapping("/batteries")

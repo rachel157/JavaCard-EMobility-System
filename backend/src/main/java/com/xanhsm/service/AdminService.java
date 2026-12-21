@@ -20,9 +20,11 @@ import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.security.StaffPrincipal;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -30,6 +32,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -454,10 +459,57 @@ public class AdminService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> getTripsReport(int page, int size) {
+        return getTripsReport(page, size, null, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getTripsReport(
+            int page,
+            int size,
+            String q,
+            String status,
+            String from,
+            String to
+    ) {
         int safePage = Math.max(0, page);
         int safeSize = Math.min(100, Math.max(1, size));
-        Page<RentalSession> tripPage = rentalSessionRepository.findAllByOrderByCheckoutAtDescIdDesc(
-                PageRequest.of(safePage, safeSize)
+        String normalizedQ = trim(q);
+        String normalizedStatus = trim(status).toUpperCase();
+        Instant fromInstant = parseDateStart(from, "from");
+        Instant toExclusiveInstant = parseDateEndExclusive(to, "to");
+
+        List<Long> matchingCustomerIds = normalizedQ.isEmpty()
+                ? List.of()
+                : customerRepository.findIdsMatchingQuery("%" + normalizedQ.toLowerCase() + "%");
+
+        Specification<RentalSession> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (!normalizedStatus.isEmpty() && !"ALL".equals(normalizedStatus)) {
+                predicates.add(cb.equal(cb.upper(root.get("status")), normalizedStatus));
+            }
+            if (fromInstant != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("checkoutAt"), fromInstant));
+            }
+            if (toExclusiveInstant != null) {
+                predicates.add(cb.lessThan(root.get("checkoutAt"), toExclusiveInstant));
+            }
+            if (!normalizedQ.isEmpty()) {
+                String pattern = "%" + normalizedQ.toLowerCase() + "%";
+                List<Predicate> searchOr = new ArrayList<>();
+                searchOr.add(cb.like(cb.lower(root.get("cardUid")), pattern));
+                searchOr.add(cb.like(cb.lower(root.get("vehicleId")), pattern));
+                searchOr.add(cb.like(cb.lower(root.get("batterySerial")), pattern));
+                if (!matchingCustomerIds.isEmpty()) {
+                    searchOr.add(root.get("customerId").in(matchingCustomerIds));
+                }
+                predicates.add(cb.or(searchOr.toArray(new Predicate[0])));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        Page<RentalSession> tripPage = rentalSessionRepository.findAll(
+                spec,
+                PageRequest.of(safePage, safeSize, Sort.by(Sort.Order.desc("checkoutAt"), Sort.Order.desc("id")))
         );
         List<RentalSession> sessions = tripPage.getContent();
 
@@ -511,7 +563,7 @@ public class AdminService {
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("totalTrips", tripPage.getTotalElements());
+        summary.put("totalTrips", rentalSessionRepository.count());
         summary.put("completedTrips", rentalSessionRepository.countByStatusIgnoreCase("COMPLETED"));
         summary.put("activeTrips", rentalSessionRepository.countByStatusIgnoreCase("ACTIVE"));
         summary.put("totalRevenue", rentalSessionRepository.sumFinalFee());
@@ -532,12 +584,69 @@ public class AdminService {
 
     @Transactional(readOnly = true)
     public List<Map<String, Object>> getAuditLogs() {
-        List<CardAuditLog> logs = auditLogRepository.findTop100ByOrderByCreatedAtDesc();
+        return getAuditLogs(null, null, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> getAuditLogs(
+            String q,
+            String action,
+            String role,
+            String from,
+            String to
+    ) {
+        String normalizedQ = trim(q);
+        String normalizedAction = trim(action).toUpperCase();
+        String normalizedRole = trim(role).toUpperCase();
+        Instant fromInstant = parseDateStart(from, "from");
+        Instant toExclusiveInstant = parseDateEndExclusive(to, "to");
 
         Map<Long, String> staffNameMap = new LinkedHashMap<>();
+        List<Long> matchingStaffIds = new ArrayList<>();
+        String qLower = normalizedQ.toLowerCase();
         for (StaffAccount staff : staffAccountRepository.findAll()) {
             staffNameMap.put(staff.getId(), staff.getFullName());
+            if (!normalizedQ.isEmpty()) {
+                String fn = staff.getFullName() != null ? staff.getFullName().toLowerCase() : "";
+                String un = staff.getUsername() != null ? staff.getUsername().toLowerCase() : "";
+                if (fn.contains(qLower) || un.contains(qLower)) {
+                    matchingStaffIds.add(staff.getId());
+                }
+            }
         }
+
+        Specification<CardAuditLog> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (!normalizedAction.isEmpty() && !"ALL".equals(normalizedAction)) {
+                predicates.add(cb.equal(cb.upper(root.get("action")), normalizedAction));
+            }
+            if (!normalizedRole.isEmpty() && !"ALL".equals(normalizedRole)) {
+                predicates.add(cb.equal(cb.upper(root.get("actorRole")), normalizedRole));
+            }
+            if (fromInstant != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), fromInstant));
+            }
+            if (toExclusiveInstant != null) {
+                predicates.add(cb.lessThan(root.get("createdAt"), toExclusiveInstant));
+            }
+            if (!normalizedQ.isEmpty()) {
+                String pattern = "%" + qLower + "%";
+                List<Predicate> searchOr = new ArrayList<>();
+                searchOr.add(cb.like(cb.lower(cb.coalesce(root.get("cardUid"), "")), pattern));
+                searchOr.add(cb.like(cb.lower(cb.coalesce(root.get("details"), "")), pattern));
+                searchOr.add(cb.like(cb.lower(cb.coalesce(root.get("action"), "")), pattern));
+                if (!matchingStaffIds.isEmpty()) {
+                    searchOr.add(root.get("actorStaffId").in(matchingStaffIds));
+                }
+                predicates.add(cb.or(searchOr.toArray(new Predicate[0])));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        List<CardAuditLog> logs = auditLogRepository.findAll(
+                spec,
+                PageRequest.of(0, 100, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id")))
+        ).getContent();
 
         List<Map<String, Object>> out = new ArrayList<>(logs.size());
         for (CardAuditLog log : logs) {
@@ -603,6 +712,30 @@ public class AdminService {
         log.setAction(action);
         log.setDetails(details);
         auditLogRepository.save(log);
+    }
+
+    private static Instant parseDateStart(String dateStr, String field) {
+        String s = trim(dateStr);
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(s).atStartOfDay(ZoneOffset.UTC).toInstant();
+        } catch (DateTimeParseException ex) {
+            throw new FieldValidationException(field, "Định dạng ngày không hợp lệ (YYYY-MM-DD).");
+        }
+    }
+
+    private static Instant parseDateEndExclusive(String dateStr, String field) {
+        String s = trim(dateStr);
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(s).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        } catch (DateTimeParseException ex) {
+            throw new FieldValidationException(field, "Định dạng ngày không hợp lệ (YYYY-MM-DD).");
+        }
     }
 
     private static String trim(String s) {
