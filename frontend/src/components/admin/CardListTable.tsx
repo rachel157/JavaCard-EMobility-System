@@ -6,15 +6,18 @@ import {
   KeyRound,
   Lock,
   Plug,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   Unlock,
 } from "lucide-react";
-import type { IssuedCardRecord } from "@/types/kiosk";
+import { filterCards, hasActiveFilter } from "@/lib/listFilters";
+import type { IssuedCardRecord, StationItem } from "@/types/kiosk";
 
 export interface CardListTableProps {
   cards: IssuedCardRecord[];
+  stations?: StationItem[];
   currentUid?: string;
   avatarVersion?: number;
   busy?: boolean;
@@ -73,6 +76,7 @@ function CardAvatarThumb({
 
 export function CardListTable({
   cards,
+  stations = [],
   currentUid = "",
   avatarVersion = 1,
   busy = false,
@@ -84,6 +88,10 @@ export function CardListTable({
   onDeleteCard,
 }: CardListTableProps) {
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [tierFilter, setTierFilter] = useState("ALL");
+  const [pinFilter, setPinFilter] = useState("ALL");
+  const [stationFilter, setStationFilter] = useState("ALL");
   const [pendingResetCard, setPendingResetCard] =
     useState<IssuedCardRecord | null>(null);
   const [resetPassword, setResetPassword] = useState("");
@@ -114,17 +122,33 @@ export function CardListTable({
     }
   }
 
-  const filteredCards = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return cards;
-    return cards.filter(
-      (c) =>
-        c.fullName.toLowerCase().includes(q) ||
-        c.customerId.toLowerCase().includes(q) ||
-        c.cardUid.toLowerCase().includes(q) ||
-        (c.stationName ?? "").toLowerCase().includes(q)
-    );
-  }, [cards, query]);
+  const filteredCards = useMemo(
+    () =>
+      filterCards(cards, {
+        query,
+        status: statusFilter,
+        tier: tierFilter,
+        pinState: pinFilter,
+        stationId: stationFilter,
+      }),
+    [cards, query, statusFilter, tierFilter, pinFilter, stationFilter]
+  );
+
+  const filterActive = hasActiveFilter({
+    query,
+    status: statusFilter,
+    tier: tierFilter,
+    pinState: pinFilter,
+    stationId: stationFilter,
+  });
+
+  function clearFilters() {
+    setQuery("");
+    setStatusFilter("ALL");
+    setTierFilter("ALL");
+    setPinFilter("ALL");
+    setStationFilter("ALL");
+  }
 
   async function handleLockToggle(card: IssuedCardRecord) {
     const isLocked = card.status === "LOCKED";
@@ -169,16 +193,85 @@ export function CardListTable({
           </div>
         </div>
 
-        <div className="relative w-full sm:w-72">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-[#64748B]">
+            Hiển thị <strong className="text-[#0F172A]">{filteredCards.length}</strong> / {cards.length}
+          </span>
+          {filterActive && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] transition hover:border-[#00B5AD] hover:text-[#007F79]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Xóa bộ lọc</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+        <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Tìm theo tên, mã KH, mã thẻ..."
-            className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-[#F5F7F9] pr-3 pl-9 text-xs text-[#0F172A] transition placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:bg-white focus:outline-none"
+            className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white pr-3 pl-9 text-xs text-[#0F172A] transition placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none"
           />
         </div>
+
+        {showStationColumn && stations.length > 0 && (
+          <select
+            aria-label="Lọc theo trạm"
+            value={stationFilter}
+            onChange={(e) => setStationFilter(e.target.value)}
+            className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+          >
+            <option value="ALL">Tất cả trạm</option>
+            {stations.map((s) => (
+              <option key={s.id} value={String(s.id)}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <select
+          aria-label="Lọc trạng thái thẻ"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+        >
+          <option value="ALL">Tất cả trạng thái</option>
+          <option value="ACTIVE">Đang hoạt động</option>
+          <option value="LOCKED">Đã khóa thẻ</option>
+        </select>
+
+        <select
+          aria-label="Lọc hạng thẻ"
+          value={tierFilter}
+          onChange={(e) => setTierFilter(e.target.value)}
+          className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+        >
+          <option value="ALL">Tất cả hạng</option>
+          <option value="0">Thường</option>
+          <option value="1">Vé tháng</option>
+          <option value="2">VIP</option>
+        </select>
+
+        <select
+          aria-label="Lọc trạng thái PIN"
+          value={pinFilter}
+          onChange={(e) => setPinFilter(e.target.value)}
+          className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+        >
+          <option value="ALL">Tất cả PIN</option>
+          <option value="SET">Đã đặt PIN</option>
+          <option value="UNSET">Chưa đặt PIN</option>
+          <option value="LOCKED">Bị khóa PIN</option>
+        </select>
       </div>
 
       {pendingResetCard && (

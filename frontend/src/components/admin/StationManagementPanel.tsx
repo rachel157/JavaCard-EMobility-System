@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   CheckCircle2,
   ExternalLink,
@@ -8,9 +8,12 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RotateCcw,
+  Search,
   X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { filterStations, hasActiveFilter } from "@/lib/listFilters";
 import type { StationItem } from "@/types/kiosk";
 
 export interface StationUpsertPayload {
@@ -55,6 +58,21 @@ export function StationManagementPanel({
   const [editErrors, setEditErrors] = useState<Record<string, string>>({});
   const [editFormError, setEditFormError] = useState<string | null>(null);
   const [submittingEdit, setSubmittingEdit] = useState(false);
+
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+
+  const filteredStations = useMemo(
+    () => filterStations(stations, { query, status: statusFilter }),
+    [stations, query, statusFilter]
+  );
+
+  const filterActive = hasActiveFilter({ query, status: statusFilter });
+
+  function clearFilters() {
+    setQuery("");
+    setStatusFilter("ALL");
+  }
 
   function parseOptionalCoord(
     raw: string,
@@ -447,6 +465,53 @@ export function StationManagementPanel({
       )}
 
       <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] sm:w-72">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Tìm mã trạm, tên trạm, địa chỉ..."
+                className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white pr-3 pl-9 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none"
+              />
+            </div>
+
+            <select
+              aria-label="Lọc trạng thái trạm"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            >
+              <option value="ALL">Tất cả trạng thái</option>
+              <option value="ACTIVE">Hoạt động</option>
+              <option value="INACTIVE">Tạm ngưng</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-[#64748B]">
+              Hiển thị <strong className="text-[#0F172A]">{filteredStations.length}</strong> / {stations.length}
+            </span>
+            {filterActive && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] transition hover:border-[#00B5AD] hover:text-[#007F79]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Xóa bộ lọc</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {filteredStations.length === 0 ? (
+          <div className="px-6 py-10 text-center text-sm text-[#64748B]">
+            Không tìm thấy trạm nào khớp với bộ lọc hiện tại.
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-[#E2E8F0] text-left text-xs">
             <thead className="bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
@@ -459,7 +524,7 @@ export function StationManagementPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
-              {stations.map((st) => {
+              {filteredStations.map((st) => {
                 const isActive = st.status === "ACTIVE";
                 const hasCoords = st.latitude != null && st.longitude != null;
                 return (
@@ -517,6 +582,7 @@ export function StationManagementPanel({
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </div>
   );

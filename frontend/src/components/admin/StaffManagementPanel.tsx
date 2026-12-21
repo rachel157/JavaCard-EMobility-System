@@ -1,16 +1,19 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
   Loader2,
   Lock,
+  RotateCcw,
+  Search,
   ShieldCheck,
   Unlock,
   UserPlus,
   Users,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { filterStaff, hasActiveFilter } from "@/lib/listFilters";
 import {
   validateFullName,
   validatePassword,
@@ -55,6 +58,36 @@ export function StaffManagementPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+
+  const [query, setQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState("ALL");
+  const [stationFilter, setStationFilter] = useState("ALL");
+  const [activeFilter, setActiveFilter] = useState("ALL");
+
+  const filteredStaff = useMemo(
+    () =>
+      filterStaff(staffList, {
+        query,
+        role: roleFilter,
+        stationId: stationFilter,
+        active: activeFilter,
+      }),
+    [staffList, query, roleFilter, stationFilter, activeFilter]
+  );
+
+  const filterActive = hasActiveFilter({
+    query,
+    role: roleFilter,
+    stationId: stationFilter,
+    active: activeFilter,
+  });
+
+  function clearFilters() {
+    setQuery("");
+    setRoleFilter("ALL");
+    setStationFilter("ALL");
+    setActiveFilter("ALL");
+  }
 
   function clearError(field: string) {
     setFieldErrors((prev) => {
@@ -335,20 +368,94 @@ export function StaffManagementPanel({
 
       {/* Staff list table */}
       <section className="rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
-        <div className="flex items-center gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
-            <Users className="h-4 w-4" />
-          </span>
-          <div>
-            <h2 className="text-sm font-bold text-[#0F172A]">
-              Danh sách tài khoản nhân sự ({staffList.length})
-            </h2>
-            <p className="text-xs text-[#64748B]">
-              Quản lý trạng thái hoạt động và phân quyền các tài khoản vận hành.
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
+              <Users className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-[#0F172A]">
+                Danh sách tài khoản nhân sự ({staffList.length})
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Quản lý trạng thái hoạt động và phân quyền các tài khoản vận hành.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-[#64748B]">
+              Hiển thị <strong className="text-[#0F172A]">{filteredStaff.length}</strong> / {staffList.length}
+            </span>
+            {filterActive && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] transition hover:border-[#00B5AD] hover:text-[#007F79]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Xóa bộ lọc</span>
+              </button>
+            )}
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+          <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm tài khoản, mã NV, họ tên..."
+              className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white pr-3 pl-9 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none"
+            />
+          </div>
+
+          <select
+            aria-label="Lọc vai trò nhân sự"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+          >
+            <option value="ALL">Tất cả vai trò</option>
+            <option value="ADMIN">Quản trị viên</option>
+            <option value="STAFF">Nhân viên</option>
+          </select>
+
+          {stations.length > 0 && (
+            <select
+              aria-label="Lọc nhân sự theo trạm"
+              value={stationFilter}
+              onChange={(e) => setStationFilter(e.target.value)}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            >
+              <option value="ALL">Tất cả trạm</option>
+              {stations.map((s) => (
+                <option key={s.id} value={String(s.id)}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <select
+            aria-label="Lọc trạng thái tài khoản"
+            value={activeFilter}
+            onChange={(e) => setActiveFilter(e.target.value)}
+            className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+          >
+            <option value="ALL">Tất cả trạng thái</option>
+            <option value="ACTIVE">Đang hoạt động</option>
+            <option value="LOCKED">Đã khóa</option>
+          </select>
+        </div>
+
+        {filteredStaff.length === 0 ? (
+          <div className="px-6 py-10 text-center text-sm text-[#64748B]">
+            Không tìm thấy tài khoản nào khớp với bộ lọc hiện tại.
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[700px] text-left text-xs">
             <thead>
@@ -362,7 +469,7 @@ export function StaffManagementPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
-              {staffList.map((item) => {
+              {filteredStaff.map((item) => {
                 const isSelf = item.id === currentUserId;
                 return (
                   <tr
@@ -461,6 +568,7 @@ export function StaffManagementPanel({
             </tbody>
           </table>
         </div>
+        )}
       </section>
     </div>
   );
