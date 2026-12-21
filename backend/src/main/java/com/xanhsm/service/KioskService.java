@@ -97,6 +97,7 @@ public class KioskService {
         Map<String, Object> cardStatus = null;
         Map<String, Object> info = null;
         Map<String, Object> rental = null;
+        List<Map<String, Object>> chipTxLogs = List.of();
 
         if (connected) {
             Map<String, Object> fetchedStatus = cardGateway.getCardStatus(resolvedSide);
@@ -122,12 +123,14 @@ public class KioskService {
             }
             if (authenticated) {
                 rental = cardGateway.getRentalState(resolvedSide);
+                chipTxLogs = cardGateway.getOnCardTxLogs(resolvedSide);
             }
         }
 
         state.put("card", cardStatus);
         state.put("info", info);
         state.put("rental", rental);
+        state.put("chipTxLogs", chipTxLogs);
         return state;
     }
 

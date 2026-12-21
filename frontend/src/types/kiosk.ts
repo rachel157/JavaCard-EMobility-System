@@ -74,6 +74,14 @@ export interface VehicleItem {
   rentedAt: string | null;
 }
 
+export interface ChipTxLogItem {
+  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | string;
+  txCounter: number;
+  amount: number;
+  balanceAfter: number;
+  timestamp: number;
+}
+
 export interface KioskState {
   side: KioskSide;
   mode: "sim" | "pcsc";
@@ -86,6 +94,7 @@ export interface KioskState {
   card: CardStatus | null;
   info: CustomerInfo | null;
   rental: RentalState | null;
+  chipTxLogs?: ChipTxLogItem[];
 }
 
 export interface RentalReceipt {

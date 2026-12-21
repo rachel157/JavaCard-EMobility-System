@@ -380,5 +380,56 @@ public class RentalTest {
                 }
             }
         });
+
+        ctx.run("On-card circular EEPROM tx log stores 5 latest transactions (newest first), wraps on 6th & survives UNBLOCK_PIN", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    CardSimulator sim = Milestone1AppletTest.newSim();
+                    String puk = "77889900";
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x02, 0, 0,
+                            Milestone1AppletTest.packIssue(puk, 0, "KH-LG1", "Log User", "01/01/1997", "444"), 256)), "ISSUE_CARD");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
+                    // Unauthenticated GET_TX_LOGS must fail 6982
+                    ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x43, 0, 0, 256)), "unauth logs rejected");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
+
+                    // 6 top-ups of 10k, 20k, 30k, 40k, 50k, 60k -> txCounter 1..6, ring buffer holds #6..#2
+                    for (int i = 1; i <= 6; i++) {
+                        ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                                0x80, 0x41, 0, 0, packTopUp(puk, i * 10000L, 1796300000L + i * 10L, nonce1), 256)), "TOPUP #" + i);
+                    }
+
+                    ResponseAPDU logsResp = sim.transmitCommand(new CommandAPDU(0x80, 0x43, 0, 0, 256));
+                    ctx.assertSw(0x9000, logsResp, "GET_TX_LOGS");
+                    byte[] ld = logsResp.getData();
+                    ctx.assertEquals(1 + 5 * 17, ld.length, "5 records = 86B");
+                    ctx.assertEquals(5, ld[0] & 0xFF, "count == 5");
+                    // Index 0 = TX #6 (60k, bal 210k), Index 4 = TX #2 (20k, bal 30k)
+                    ctx.assertEquals(0x01, ld[1] & 0xFF, "latest type TOPUP");
+                    ctx.assertEquals(6L, readU32(ld, 2), "latest txCounter == 6");
+                    ctx.assertEquals(60000L, readU32(ld, 6), "latest amount == 60000");
+                    ctx.assertEquals(210000L, readU32(ld, 10), "latest balance == 210000");
+                    ctx.assertEquals(1796300060L, readU32(ld, 14), "latest ts");
+
+                    int oldestOff = 1 + 4 * 17;
+                    ctx.assertEquals(2L, readU32(ld, oldestOff + 1), "oldest kept txCounter == 2 (#1 overwritten)");
+                    ctx.assertEquals(20000L, readU32(ld, oldestOff + 5), "oldest kept amount == 20000");
+
+                    // UNBLOCK_PIN preserves EEPROM tx logs
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x13, 0, 0, puk.getBytes(StandardCharsets.US_ASCII))), "UNBLOCK_PIN");
+                    ResponseAPDU logsAfterUnblock = sim.transmitCommand(new CommandAPDU(0x80, 0x43, 0, 0, 256));
+                    ctx.assertSw(0x9000, logsAfterUnblock, "GET_TX_LOGS after unblock");
+                    ctx.assertEquals(5, logsAfterUnblock.getData()[0] & 0xFF, "5 logs preserved after unblock");
+                    ctx.assertEquals(6L, readU32(logsAfterUnblock.getData(), 2), "latest still TX #6");
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
+            }
+        });
     }
 }

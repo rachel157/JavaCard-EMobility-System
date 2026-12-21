@@ -667,6 +667,7 @@ export default function CustomerKioskPage() {
             card={card}
             rental={rental}
             fleet={fleet}
+            chipTxLogs={state?.chipTxLogs ?? []}
             receipt={receipt}
             busy={busy}
             onGoToAccount={() => setMainTab("account")}

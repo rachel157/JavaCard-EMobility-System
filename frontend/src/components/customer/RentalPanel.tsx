@@ -8,6 +8,7 @@ import {
   Bike,
   CheckCircle2,
   Clock,
+  Cpu,
   Leaf,
   Loader2,
   Lock,
@@ -19,6 +20,7 @@ import {
 import { ApiError } from "@/lib/api";
 import type {
   CardStatus,
+  ChipTxLogItem,
   RentalReceipt,
   RentalState,
   VehicleItem,
@@ -28,6 +30,7 @@ export interface RentalPanelProps {
   card: CardStatus | null;
   rental: RentalState | null;
   fleet: VehicleItem[];
+  chipTxLogs?: ChipTxLogItem[];
   receipt: RentalReceipt | null;
   busy?: boolean;
   onGoToAccount: () => void;
@@ -104,6 +107,7 @@ export function RentalPanel({
   card,
   rental,
   fleet,
+  chipTxLogs = [],
   receipt,
   busy = false,
   onGoToAccount,
@@ -833,6 +837,83 @@ export function RentalPanel({
           )}
         </div>
       )}
+
+      {/* On-Card EEPROM 5-Transaction Circular Log */}
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
+              <Cpu className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-[#0F172A]">
+                5 giao dịch gần nhất trên chip (EEPROM)
+              </h3>
+              <p className="text-xs text-[#64748B]">
+                Lưu vết xoay vòng trực tiếp trong bộ nhớ thẻ JavaCard — không phụ thuộc CSDL
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center rounded-full border border-[#00B5AD]/35 bg-[#E6F8F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#007F79]">
+            On-Card Log ({chipTxLogs.length}/5)
+          </span>
+        </div>
+
+        {chipTxLogs.length === 0 ? (
+          <p className="mt-4 rounded-xl bg-[#F5F7F9] px-4 py-3 text-xs text-[#64748B]">
+            Chưa có giao dịch ví điện tử nào được ghi trên EEPROM của thẻ.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] text-[#64748B]">
+                  <th className="pb-2 pr-3 font-semibold">#TX</th>
+                  <th className="pb-2 pr-3 font-semibold">Loại giao dịch</th>
+                  <th className="pb-2 pr-3 text-right font-semibold">Số tiền</th>
+                  <th className="pb-2 pr-3 text-right font-semibold">Số dư sau GD</th>
+                  <th className="pb-2 text-right font-semibold">Thời gian</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F5F9]">
+                {chipTxLogs.map((log) => {
+                  const isDebit = log.txType === "PAY_RENTAL";
+                  const label =
+                    log.txType === "TOPUP"
+                      ? "Nạp tiền tại quầy"
+                      : log.txType === "PAY_RENTAL"
+                        ? "Thanh toán thuê xe"
+                        : log.txType === "REDEEM_ECO"
+                          ? "Đổi Eco-Points sang ví"
+                          : log.txType;
+                  return (
+                    <tr key={log.txCounter} className="text-[#0F172A]">
+                      <td className="py-2.5 pr-3 font-mono font-semibold text-[#475569]">
+                        #{log.txCounter}
+                      </td>
+                      <td className="py-2.5 pr-3 font-medium">{label}</td>
+                      <td
+                        className={`py-2.5 pr-3 text-right font-bold ${
+                          isDebit ? "text-[#DC2626]" : "text-[#059669]"
+                        }`}
+                      >
+                        {isDebit ? "-" : "+"}
+                        {formatVnd(log.amount)}
+                      </td>
+                      <td className="py-2.5 pr-3 text-right font-semibold">
+                        {formatVnd(log.balanceAfter)}
+                      </td>
+                      <td className="py-2.5 text-right text-[#64748B]">
+                        {formatCheckoutTime(log.timestamp)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

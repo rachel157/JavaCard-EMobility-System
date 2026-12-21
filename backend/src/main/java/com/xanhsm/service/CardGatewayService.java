@@ -1005,6 +1005,41 @@ public class CardGatewayService {
         return m;
     }
 
+    public synchronized List<Map<String, Object>> getOnCardTxLogs(String side) {
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x43, 0, 0, 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        if (d.length < 1) {
+            return Collections.emptyList();
+        }
+        int count = d[0] & 0xFF;
+        List<Map<String, Object>> out = new ArrayList<>(count);
+        int off = 1;
+        for (int i = 0; i < count && off + 17 <= d.length; i++) {
+            int typeCode = d[off] & 0xFF;
+            long txCounter = readUint32(d, off + 1);
+            long amount = readUint32(d, off + 5);
+            long balanceAfter = readUint32(d, off + 9);
+            long timestamp = readUint32(d, off + 13);
+            off += 17;
+
+            String txType = switch (typeCode) {
+                case 0x01 -> "TOPUP";
+                case 0x02 -> "PAY_RENTAL";
+                case 0x03 -> "REDEEM_ECO";
+                default -> "UNKNOWN";
+            };
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("txType", txType);
+            row.put("txCounter", txCounter);
+            row.put("amount", amount);
+            row.put("balanceAfter", balanceAfter);
+            row.put("timestamp", timestamp);
+            out.add(row);
+        }
+        return out;
+    }
+
     public static byte[] generateNonce8() {
         byte[] nonce = new byte[8];
         SECURE_RANDOM.nextBytes(nonce);

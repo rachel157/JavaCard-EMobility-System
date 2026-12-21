@@ -316,13 +316,22 @@ class WalletRsaIntegrationTest {
                 .andExpect(jsonPath("$.data.state.card.ecoPoints").value(0));
 
         // 5. Return vehicle with the NEW battery serial BAT-2026-9002 -> succeeds (25,000 - 400 = 24,600)
+        // Also verify on-card EEPROM circular tx logs (3 entries, newest first: PAY_RENTAL #3, REDEEM_ECO #2, TOPUP #1)
         mockMvc.perform(post("/api/rental/return")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-9002\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.receipt.newBalance").value(24600))
-                .andExpect(jsonPath("$.data.receipt.txCounter").value(3));
+                .andExpect(jsonPath("$.data.receipt.txCounter").value(3))
+                .andExpect(jsonPath("$.data.state.chipTxLogs.length()").value(3))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[0].txType").value("PAY_RENTAL"))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[0].txCounter").value(3))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[0].balanceAfter").value(24600))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[1].txType").value("REDEEM_ECO"))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[1].txCounter").value(2))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[2].txType").value("TOPUP"))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[2].txCounter").value(1));
 
         Card reloaded = cardRepository.findByCardUid(cardUid).orElseThrow();
         assertThat(reloaded.getWalletBalance()).isEqualTo(24600L);

@@ -54,6 +54,7 @@ public class EMobilityApplet extends Applet {
     public static final byte INS_GET_BALANCE      = (byte) 0x40;
     public static final byte INS_TOPUP            = (byte) 0x41;
     public static final byte INS_REDEEM_POINTS    = (byte) 0x42;
+    public static final byte INS_GET_TX_LOGS      = (byte) 0x43;
 
     // Cấu hình giới hạn PIN, PUK & UID
     public static final byte  PIN_TRY_LIMIT = (byte) 3;
@@ -101,6 +102,9 @@ public class EMobilityApplet extends Applet {
     public static final short ECO_POINT_VALUE_VND   = (short) 500;
     public static final short NONCE_LEN             = (short) 8;
     public static final short TX_SIGN_PAYLOAD_LEN   = (short) 41;
+    public static final short TX_LOG_CAPACITY       = (short) 5;
+    public static final short TX_LOG_RECORD_LEN     = (short) 17;
+    private static final short TX_LOG_BUF_LEN       = (short) 85; // 5 * 17B
     private static final byte[] MIN_RENT_BALANCE_U32 = { (byte) 0x00, (byte) 0x00, (byte) 0x27, (byte) 0x10 }; // 10,000 VND
     private static final byte[] MAX_WALLET_BALANCE_U32 = { (byte) 0x05, (byte) 0xF5, (byte) 0xE1, (byte) 0x00 }; // 100,000,000 VND
     private static final byte[] MAX_REDEEM_POINTS_U32  = { (byte) 0x00, (byte) 0x03, (byte) 0x0D, (byte) 0x40 }; // 200,000 pts = 100M VND
@@ -170,10 +174,13 @@ public class EMobilityApplet extends Applet {
     private final byte[] batterySerialBuf;
     private short batterySerialLen;
 
-    // Ví điện tử, Eco-Points & bộ đếm giao dịch lưu bền vững trên EEPROM
+    // Ví điện tử, Eco-Points, Nhật ký xoay vòng 5 GD (EEPROM) & bộ đếm giao dịch
     private final byte[] walletBalance;
     private final byte[] txCounter;
     private final byte[] ecoPoints;
+    private final byte[] txLogBuf;
+    private byte txLogHead;
+    private byte txLogCount;
     private final byte[] txSignBuf;
 
     // Bộ đệm tạm trong RAM cho phép toán 32-bit tính cước trên chip
@@ -233,6 +240,9 @@ public class EMobilityApplet extends Applet {
         this.walletBalance = new byte[4];
         this.txCounter = new byte[4];
         this.ecoPoints = new byte[4];
+        this.txLogBuf = new byte[TX_LOG_BUF_LEN];
+        this.txLogHead = (byte) 0;
+        this.txLogCount = (byte) 0;
         this.txSignBuf = JCSystem.makeTransientByteArray((short) 48, JCSystem.CLEAR_ON_DESELECT);
         this.ramScratch = JCSystem.makeTransientByteArray((short) 32, JCSystem.CLEAR_ON_DESELECT);
     }
@@ -327,6 +337,9 @@ public class EMobilityApplet extends Applet {
                 break;
             case INS_REDEEM_POINTS:
                 handleRedeemPoints(apdu, buf);
+                break;
+            case INS_GET_TX_LOGS:
+                handleGetTxLogs(apdu, buf);
                 break;
             default:
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
@@ -614,6 +627,9 @@ public class EMobilityApplet extends Applet {
         UInt32Util.setZero(walletBalance, (short) 0);
         UInt32Util.setZero(txCounter, (short) 0);
         UInt32Util.setZero(ecoPoints, (short) 0);
+        Util.arrayFillNonAtomic(txLogBuf, (short) 0, TX_LOG_BUF_LEN, (byte) 0);
+        txLogHead = (byte) 0;
+        txLogCount = (byte) 0;
         isIssued = true;
         hasPin = false;
         JCSystem.commitTransaction();
@@ -1226,6 +1242,7 @@ public class EMobilityApplet extends Applet {
         JCSystem.beginTransaction();
         UInt32Util.copy(ramScratch, (short) 20, walletBalance, (short) 0);
         UInt32Util.copy(ramScratch, (short) 24, txCounter, (short) 0);
+        appendTxLogAtomic();
         rentalStatus = RENTAL_IDLE;
         UInt32Util.setZero(checkoutTs, (short) 0);
         vehicleIdLen = (short) 0;
@@ -1301,6 +1318,7 @@ public class EMobilityApplet extends Applet {
         JCSystem.beginTransaction();
         UInt32Util.copy(ramScratch, (short) 0, walletBalance, (short) 0);
         UInt32Util.copy(ramScratch, (short) 4, txCounter, (short) 0);
+        appendTxLogAtomic();
         JCSystem.commitTransaction();
 
         adminPuk.reset();
@@ -1363,6 +1381,7 @@ public class EMobilityApplet extends Applet {
         UInt32Util.copy(ramScratch, (short) 4, walletBalance, (short) 0);
         UInt32Util.copy(ramScratch, (short) 8, ecoPoints, (short) 0);
         UInt32Util.copy(ramScratch, (short) 12, txCounter, (short) 0);
+        appendTxLogAtomic();
         JCSystem.commitTransaction();
 
         UInt32Util.copy(txCounter, (short) 0, buf, (short) 0);
@@ -1389,5 +1408,38 @@ public class EMobilityApplet extends Applet {
         UInt32Util.copy(newBalBuf, newBalOff, txSignBuf, (short) 25);
         UInt32Util.copy(tsBuf, tsOff, txSignBuf, (short) 29);
         Util.arrayCopyNonAtomic(nonceBuf, nonceOff, txSignBuf, (short) 33, NONCE_LEN);
+    }
+
+    // Ghi 17B [txType(1B)|txCounter(4B)|amount(4B)|balanceAfter(4B)|timestamp(4B)] vào ring buffer EEPROM
+    private void appendTxLogAtomic() {
+        short destOff = (short) (txLogHead * TX_LOG_RECORD_LEN);
+        Util.arrayCopy(txSignBuf, (short) 16, txLogBuf, destOff, TX_LOG_RECORD_LEN);
+        short nextHead = (short) (txLogHead + (short) 1);
+        txLogHead = (nextHead >= TX_LOG_CAPACITY) ? (byte) 0 : (byte) nextHead;
+        if (txLogCount < (byte) TX_LOG_CAPACITY) {
+            txLogCount++;
+        }
+    }
+
+    // INS 0x43: Đọc tối đa 5 giao dịch gần nhất trên EEPROM (mới nhất trước): [1B count][count * 17B]
+    private void handleGetTxLogs(APDU apdu, byte[] buf) {
+        if (!isIssued) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (hasPin && !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        short count = (short) (txLogCount & (short) 0x00FF);
+        buf[0] = (byte) count;
+        short outOff = (short) 1;
+        for (short i = (short) 0; i < count; i++) {
+            short slot = (short) ((short) (txLogHead - (short) 1) - i);
+            if (slot < (short) 0) {
+                slot = (short) (slot + TX_LOG_CAPACITY);
+            }
+            Util.arrayCopyNonAtomic(txLogBuf, (short) (slot * TX_LOG_RECORD_LEN), buf, outOff, TX_LOG_RECORD_LEN);
+            outOff = (short) (outOff + TX_LOG_RECORD_LEN);
+        }
+        apdu.setOutgoingAndSend((short) 0, outOff);
     }
 }
