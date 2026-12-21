@@ -6,9 +6,11 @@ import com.xanhsm.dto.CardConnectRequest;
 import com.xanhsm.dto.CardModeRequest;
 import com.xanhsm.dto.ChangePinRequest;
 import com.xanhsm.dto.PinRequest;
+import com.xanhsm.dto.RedeemPointsRequest;
 import com.xanhsm.dto.RentRequest;
 import com.xanhsm.dto.ReturnRequest;
 import com.xanhsm.dto.SelectSimRequest;
+import com.xanhsm.dto.SwapBatteryRequest;
 import com.xanhsm.dto.UpdateInfoRequest;
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.CardAuditLog;
@@ -544,6 +546,160 @@ public class KioskService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("receipt", receipt);
+        result.put("state", buildState(side));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> swapBattery(String side, SwapBatteryRequest req) {
+        assertCardActiveAndAuthentic(side);
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập thông tin đổi pin.");
+        }
+        String oldBat = req.oldBatterySerial() != null ? req.oldBatterySerial().trim() : "";
+        String newBat = req.newBatterySerial() != null ? req.newBatterySerial().trim() : "";
+        if (oldBat.isEmpty() || oldBat.length() > 20) {
+            throw new FieldValidationException("oldBatterySerial", "Mã seri pin cũ không hợp lệ (1–20 ký tự).");
+        }
+        if (newBat.isEmpty() || newBat.length() > 20) {
+            throw new FieldValidationException("newBatterySerial", "Mã seri pin mới không hợp lệ (1–20 ký tự).");
+        }
+        if (oldBat.equals(newBat)) {
+            throw new FieldValidationException("newBatterySerial", "Mã seri pin mới không được trùng với pin cũ.");
+        }
+        if (req.returnedSoc() == null || req.returnedSoc() < 0 || req.returnedSoc() > 100) {
+            throw new FieldValidationException("returnedSoc", "Dung lượng pin trả lại phải từ 0% đến 100%.");
+        }
+        int returnedSoc = req.returnedSoc();
+
+        Map<String, Object> rental = cardGateway.getRentalState(side);
+        if (!Boolean.TRUE.equals(rental.get("renting"))) {
+            throw new IllegalStateException("Thẻ hiện không có giao dịch thuê xe nào đang hoạt động để đổi pin.");
+        }
+        String chipBat = String.valueOf(rental.getOrDefault("batterySerial", ""));
+        if (!chipBat.equals(oldBat)) {
+            throw new FieldValidationException("oldBatterySerial", "Mã seri pin cũ không khớp với pin đang gắn trên xe.");
+        }
+
+        String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+
+        Map<String, Object> swapRes = cardGateway.swapBattery(side, oldBat, newBat, returnedSoc);
+        long earnedPoints = ((Number) swapRes.get("earnedPoints")).longValue();
+        long ecoPoints = ((Number) swapRes.get("ecoPoints")).longValue();
+
+        vehicleRepository.findById(vehicleId).ifPresent(vehicle -> {
+            vehicle.setBatterySerial(newBat);
+            vehicle.setBatterySoc((short) 100);
+            vehicleRepository.save(vehicle);
+        });
+        rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")
+                .ifPresent(session -> {
+                    session.setBatterySerial(newBat);
+                    rentalSessionRepository.save(session);
+                });
+        if (!cardUid.isEmpty()) {
+            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
+                card.setEcoPoints(ecoPoints);
+                cardRepository.save(card);
+            });
+        }
+
+        logCustomerAction(cardUid, "SWAP_BATTERY",
+                "Đổi pin xe " + vehicleId + " (" + oldBat + " -> " + newBat
+                        + ", SoC trả: " + returnedSoc + "%, +" + earnedPoints + " Eco-Points)");
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("earnedPoints", earnedPoints);
+        result.put("ecoPoints", ecoPoints);
+        result.put("oldBatterySerial", oldBat);
+        result.put("newBatterySerial", newBat);
+        result.put("returnedSoc", returnedSoc);
+        result.put("state", buildState(side));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> redeemEcoPoints(String side, RedeemPointsRequest req) {
+        assertCardActiveAndAuthentic(side);
+        if (req == null || req.points() == null || req.points() <= 0 || req.points() > 200_000L) {
+            throw new FieldValidationException("points", "Số Eco-Points quy đổi phải lớn hơn 0.");
+        }
+        long points = req.points();
+
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
+        long currentEcoPoints = ((Number) status.getOrDefault("ecoPoints", 0L)).longValue();
+        if (points > currentEcoPoints) {
+            throw new FieldValidationException(
+                    "points",
+                    "Số Eco-Points trên thẻ không đủ (hiện có " + currentEcoPoints + " điểm)."
+            );
+        }
+
+        byte[] nonce = CardGatewayService.generateNonce8();
+        long tsSec = Instant.now().getEpochSecond();
+        Map<String, Object> res = cardGateway.redeemEcoPoints(side, points, tsSec, nonce);
+        byte[] sigBytes = (byte[]) res.remove("signatureBytes");
+        String sigBase64 = String.valueOf(res.getOrDefault("signatureBase64", ""));
+        long txCounter = ((Number) res.get("txCounter")).longValue();
+        long newBalance = ((Number) res.get("newBalance")).longValue();
+        long remainingPoints = ((Number) res.get("remainingPoints")).longValue();
+        long creditedVnd = ((Number) res.get("creditedVnd")).longValue();
+
+        Card cardEntity = cardUid.isEmpty() ? null : cardRepository.findByCardUid(cardUid).orElse(null);
+        boolean verified = true;
+        if (cardEntity != null && cardEntity.getPublicKey() != null && !cardEntity.getPublicKey().isBlank()) {
+            verified = cardGateway.verifyTransactionSignature(
+                    cardEntity.getPublicKey(), cardUid, (byte) 0x03, txCounter, creditedVnd, newBalance, tsSec, nonce, sigBytes
+            );
+            if (!verified) {
+                throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch quy đổi Eco-Points không hợp lệ!");
+            }
+        }
+
+        Station station = getDefaultStation();
+        if (cardEntity != null) {
+            cardEntity.setWalletBalance(newBalance);
+            cardEntity.setTxCounter(txCounter);
+            cardEntity.setEcoPoints(remainingPoints);
+            cardRepository.save(cardEntity);
+
+            WalletTransaction tx = new WalletTransaction();
+            tx.setCardUid(cardUid);
+            tx.setCustomerId(cardEntity.getCustomer().getId());
+            tx.setStationId(station.getId());
+            tx.setTxType("REDEEM_ECO");
+            tx.setTxCounter(txCounter);
+            tx.setAmount((int) creditedVnd);
+            tx.setBalanceBefore(balanceBefore);
+            tx.setBalanceAfter(newBalance);
+            tx.setTxTimestamp(Instant.ofEpochSecond(tsSec));
+            tx.setServerNonceHex(CardGatewayService.toHex(nonce));
+            tx.setRsaSignatureBase64(sigBase64);
+            tx.setSignatureVerified(verified);
+            walletTransactionRepository.save(tx);
+        }
+
+        logCustomerAction(cardUid, "REDEEM_ECO",
+                "Đổi " + points + " Eco-Points sang +" + creditedVnd + " VND (Số dư mới: "
+                        + newBalance + " VND, còn " + remainingPoints + " điểm, TX #" + txCounter + ")");
+
+        Map<String, Object> txDto = new LinkedHashMap<>();
+        txDto.put("txType", "REDEEM_ECO");
+        txDto.put("pointsRedeemed", points);
+        txDto.put("creditedVnd", creditedVnd);
+        txDto.put("balanceBefore", balanceBefore);
+        txDto.put("newBalance", newBalance);
+        txDto.put("remainingPoints", remainingPoints);
+        txDto.put("txCounter", txCounter);
+        txDto.put("rsaSignature", sigBase64);
+        txDto.put("signatureVerified", verified);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("transaction", txDto);
         result.put("state", buildState(side));
         return result;
     }

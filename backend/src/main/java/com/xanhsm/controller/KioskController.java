@@ -5,9 +5,11 @@ import com.xanhsm.dto.CardConnectRequest;
 import com.xanhsm.dto.CardModeRequest;
 import com.xanhsm.dto.ChangePinRequest;
 import com.xanhsm.dto.PinRequest;
+import com.xanhsm.dto.RedeemPointsRequest;
 import com.xanhsm.dto.RentRequest;
 import com.xanhsm.dto.ReturnRequest;
 import com.xanhsm.dto.SelectSimRequest;
+import com.xanhsm.dto.SwapBatteryRequest;
 import com.xanhsm.dto.UpdateInfoRequest;
 import com.xanhsm.service.CardGatewayService;
 import com.xanhsm.service.KioskService;
@@ -226,5 +228,25 @@ public class KioskController {
     ) {
         assertSideAuthorized(side, authentication);
         return ApiResponse.ok(kioskService.returnVehicle(side, request));
+    }
+
+    @PostMapping("/rental/swap-battery")
+    public ApiResponse<Map<String, Object>> swapBattery(
+            @RequestHeader(value = HEADER_SIDE, defaultValue = "customer") String side,
+            @RequestBody(required = false) SwapBatteryRequest request,
+            Authentication authentication
+    ) {
+        assertSideAuthorized(side, authentication);
+        return ApiResponse.ok(kioskService.swapBattery(side, request));
+    }
+
+    @PostMapping("/rental/redeem-points")
+    public ApiResponse<Map<String, Object>> redeemEcoPoints(
+            @RequestHeader(value = HEADER_SIDE, defaultValue = "customer") String side,
+            @RequestBody(required = false) RedeemPointsRequest request,
+            Authentication authentication
+    ) {
+        assertSideAuthorized(side, authentication);
+        return ApiResponse.ok(kioskService.redeemEcoPoints(side, request));
     }
 }

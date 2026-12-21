@@ -866,6 +866,7 @@ public class StaffCardService {
         m.put("avatarUrl", customer.getAvatarUrl());
         m.put("walletBalance", card.getWalletBalance());
         m.put("txCounter", card.getTxCounter());
+        m.put("ecoPoints", card.getEcoPoints());
         m.put("status", card.getStatus());
         m.put("stationId", station != null ? station.getId() : null);
         m.put("stationName", station != null ? station.getName() : null);

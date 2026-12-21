@@ -70,6 +70,9 @@ class WalletRsaIntegrationTest {
             v.setStatus("AVAILABLE");
             v.setCurrentCardUid(null);
             v.setRentedAt(null);
+            if ("EV-HN-001".equals(v.getVehicleId())) {
+                v.setBatterySerial("BAT-2026-0001");
+            }
             vehicleRepository.save(v);
         }
         walletTransactionRepository.deleteAll();
@@ -208,6 +211,126 @@ class WalletRsaIntegrationTest {
         List<WalletTransaction> txs = walletTransactionRepository.findTop20ByCardUidOrderByCreatedAtDesc(cardUid);
         assertThat(txs).hasSize(2);
         assertThat(txs).allMatch(WalletTransaction::isSignatureVerified);
+    }
+
+    @Test
+    void batterySwapVerifiesSerialAwardsEcoPointsAndRedeemsToWalletWithRsaSignature() throws Exception {
+        Cookie staffCookie = login("nhanvien", "Staff@123");
+
+        mockMvc.perform(post("/api/card/reset").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+
+        MvcResult issueRes = mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Trần Đổi Pin",
+                                  "dob": "20/08/1999",
+                                  "idNumber": "001099777888",
+                                  "tier": 0,
+                                  "puk": "12345678"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String cardUid = objectMapper.readTree(issueRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("issued").path("cardUid").asText();
+
+        // Top up 20,000 VND so card can rent
+        mockMvc.perform(post("/api/staff/topup")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":20000}"))
+                .andExpect(status().isOk());
+
+        // Move card to Kiosk, create PIN, verify PIN, rent EV-HN-001
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/select-sim")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardUid\":\"" + cardUid + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "customer"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/create")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/verify")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/rental/rent")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}"))
+                .andExpect(status().isOk());
+
+        // 1. Wrong old battery serial -> 400 field error
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-WRONG\",\"newBatterySerial\":\"BAT-2026-9001\",\"returnedSoc\":25}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.oldBatterySerial").isNotEmpty());
+
+        // 2. SoC 14% (<15%) -> swap succeeds, 0 Eco-Points
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-0001\",\"newBatterySerial\":\"BAT-2026-9001\",\"returnedSoc\":14}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(0))
+                .andExpect(jsonPath("$.data.ecoPoints").value(0))
+                .andExpect(jsonPath("$.data.state.rental.batterySerial").value("BAT-2026-9001"));
+
+        // 3. SoC 20% (>=15%) -> swap succeeds, +10 Eco-Points
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-9001\",\"newBatterySerial\":\"BAT-2026-9002\",\"returnedSoc\":20}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(10))
+                .andExpect(jsonPath("$.data.ecoPoints").value(10))
+                .andExpect(jsonPath("$.data.state.card.ecoPoints").value(10))
+                .andExpect(jsonPath("$.data.state.rental.batterySerial").value("BAT-2026-9002"));
+
+        // 4. Redeem 10 Eco-Points -> +5,000 VND (20,000 -> 25,000), RSA verified
+        mockMvc.perform(post("/api/rental/redeem-points")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"points\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.transaction.txType").value("REDEEM_ECO"))
+                .andExpect(jsonPath("$.data.transaction.creditedVnd").value(5000))
+                .andExpect(jsonPath("$.data.transaction.newBalance").value(25000))
+                .andExpect(jsonPath("$.data.transaction.remainingPoints").value(0))
+                .andExpect(jsonPath("$.data.transaction.txCounter").value(2))
+                .andExpect(jsonPath("$.data.transaction.signatureVerified").value(true))
+                .andExpect(jsonPath("$.data.state.card.walletBalance").value(25000))
+                .andExpect(jsonPath("$.data.state.card.ecoPoints").value(0));
+
+        // 5. Return vehicle with the NEW battery serial BAT-2026-9002 -> succeeds (25,000 - 400 = 24,600)
+        mockMvc.perform(post("/api/rental/return")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-9002\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.receipt.newBalance").value(24600))
+                .andExpect(jsonPath("$.data.receipt.txCounter").value(3));
+
+        Card reloaded = cardRepository.findByCardUid(cardUid).orElseThrow();
+        assertThat(reloaded.getWalletBalance()).isEqualTo(24600L);
+        assertThat(reloaded.getEcoPoints()).isEqualTo(0L);
+        assertThat(reloaded.getTxCounter()).isEqualTo(3L);
+
+        Vehicle veh = vehicleRepository.findById("EV-HN-001").orElseThrow();
+        assertThat(veh.getBatterySerial()).isEqualTo("BAT-2026-9002");
     }
 
     private Cookie login(String username, String password) throws Exception {

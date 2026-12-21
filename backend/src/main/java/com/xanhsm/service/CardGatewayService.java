@@ -505,10 +505,12 @@ public class CardGatewayService {
         boolean hasAvatar = isIssued && (!hasPin || validated) && getAvatarLength(side) > 0;
         long walletBalance = 0L;
         long txCounter = 0L;
+        long ecoPoints = 0L;
         if (isIssued) {
             long[] wallet = readWalletRaw(side);
             walletBalance = wallet[0];
             txCounter = wallet[1];
+            ecoPoints = wallet[2];
         }
 
         Map<String, Object> m = new LinkedHashMap<>();
@@ -523,6 +525,7 @@ public class CardGatewayService {
         m.put("hasAvatar", hasAvatar);
         m.put("walletBalance", walletBalance);
         m.put("txCounter", txCounter);
+        m.put("ecoPoints", ecoPoints);
         m.put("tier", tier);
         m.put("tierName", tierName(tier));
         m.put("discountPercent", tierDiscount(tier));
@@ -914,9 +917,92 @@ public class CardGatewayService {
         checkSw(r);
         byte[] d = r.getData();
         if (d.length < 8) {
-            return new long[] { 0L, 0L };
+            return new long[] { 0L, 0L, 0L };
         }
-        return new long[] { readUint32(d, 0), readUint32(d, 4) };
+        long ecoPoints = d.length >= 12 ? readUint32(d, 8) : 0L;
+        return new long[] { readUint32(d, 0), readUint32(d, 4), ecoPoints };
+    }
+
+    public synchronized Map<String, Object> swapBattery(
+            String side,
+            String oldBatterySerial,
+            String newBatterySerial,
+            int returnedSoc
+    ) {
+        byte[] oldB = (oldBatterySerial == null ? "" : oldBatterySerial.trim()).getBytes(StandardCharsets.UTF_8);
+        byte[] newB = (newBatterySerial == null ? "" : newBatterySerial.trim()).getBytes(StandardCharsets.UTF_8);
+        if (oldB.length == 0 || oldB.length > 20) {
+            throw new IllegalArgumentException("Mã seri pin cũ không hợp lệ.");
+        }
+        if (newB.length == 0 || newB.length > 20) {
+            throw new IllegalArgumentException("Mã seri pin mới không hợp lệ.");
+        }
+        if (Arrays.equals(oldB, newB)) {
+            throw new IllegalArgumentException("Mã seri pin mới không được trùng với pin cũ.");
+        }
+        if (returnedSoc < 0 || returnedSoc > 100) {
+            throw new IllegalArgumentException("Dung lượng pin trả lại phải nằm trong khoảng 0% - 100%.");
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(oldB.length);
+        out.write(oldB, 0, oldB.length);
+        out.write(newB.length);
+        out.write(newB, 0, newB.length);
+        out.write(returnedSoc);
+
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x32, 0, 0, out.toByteArray(), 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        if (d.length < 8) {
+            throw new IllegalStateException("Phản hồi đổi pin từ thẻ không hợp lệ.");
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("earnedPoints", readUint32(d, 0));
+        m.put("ecoPoints", readUint32(d, 4));
+        return m;
+    }
+
+    public synchronized Map<String, Object> redeemEcoPoints(
+            String side,
+            long points,
+            long timestampSec,
+            byte[] serverNonce8
+    ) {
+        if (points <= 0 || points > 200_000L) {
+            throw new IllegalArgumentException("Số Eco-Points quy đổi không hợp lệ.");
+        }
+        if (timestampSec < 0 || timestampSec > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Thời gian giao dịch không hợp lệ.");
+        }
+        if (serverNonce8 == null || serverNonce8.length != 8) {
+            throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(16);
+        writeUint32(out, points);
+        writeUint32(out, timestampSec);
+        out.write(serverNonce8, 0, 8);
+
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x42, 0, 0, out.toByteArray(), 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        if (d.length < 140) {
+            throw new IllegalStateException("Phản hồi quy đổi Eco-Points có chữ ký số từ thẻ không hợp lệ.");
+        }
+        long txCounter = readUint32(d, 0);
+        long newBalance = readUint32(d, 4);
+        long remainingPoints = readUint32(d, 8);
+        byte[] sigBytes = Arrays.copyOfRange(d, 12, d.length);
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("txCounter", txCounter);
+        m.put("newBalance", newBalance);
+        m.put("remainingPoints", remainingPoints);
+        m.put("creditedVnd", points * 500L);
+        m.put("signatureBytes", sigBytes);
+        m.put("signatureBase64", Base64.getEncoder().encodeToString(sigBytes));
+        return m;
     }
 
     public static byte[] generateNonce8() {

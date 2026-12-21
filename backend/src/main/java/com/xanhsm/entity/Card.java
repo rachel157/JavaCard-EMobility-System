@@ -51,6 +51,9 @@ public class Card {
     @Column(name = "tx_counter", nullable = false)
     private long txCounter = 0L;
 
+    @Column(name = "eco_points", nullable = false)
+    private long ecoPoints = 0L;
+
     @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
 
@@ -172,6 +175,14 @@ public class Card {
 
     public void setTxCounter(long txCounter) {
         this.txCounter = txCounter;
+    }
+
+    public long getEcoPoints() {
+        return ecoPoints;
+    }
+
+    public void setEcoPoints(long ecoPoints) {
+        this.ecoPoints = ecoPoints;
     }
 
     public String getStatus() {
