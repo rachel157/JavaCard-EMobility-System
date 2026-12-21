@@ -151,7 +151,8 @@ class StaffAdminIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.data.issued.cardUid").isNotEmpty())
-                .andExpect(jsonPath("$.data.issued.puk").isNotEmpty())
+                .andExpect(jsonPath("$.data.issuedPukOnce").isNotEmpty())
+                .andExpect(jsonPath("$.data.issued.puk").doesNotExist())
                 .andReturn();
 
         String uid2 = readData(issue2).path("issued").path("cardUid").asText();

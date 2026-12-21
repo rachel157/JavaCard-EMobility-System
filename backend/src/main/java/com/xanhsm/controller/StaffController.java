@@ -3,6 +3,7 @@ package com.xanhsm.controller;
 import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
+import com.xanhsm.dto.ResetPukRequest;
 import com.xanhsm.dto.StaffChangePasswordRequest;
 import com.xanhsm.dto.StaffProfileUpdateRequest;
 import com.xanhsm.dto.TopUpRequest;
@@ -152,6 +153,15 @@ public class StaffController {
             @RequestBody(required = false) UnblockRequest request
     ) {
         return ApiResponse.ok(staffCardService.unblockPin(principal, request));
+    }
+
+    @PostMapping("/cards/{cardUid}/reset-puk")
+    public ApiResponse<Map<String, Object>> resetCardPuk(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String cardUid,
+            @RequestBody(required = false) ResetPukRequest request
+    ) {
+        return ApiResponse.ok(staffCardService.resetCardPuk(principal, cardUid, request));
     }
 
     @PostMapping("/tier")

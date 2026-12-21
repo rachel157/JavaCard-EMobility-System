@@ -4,6 +4,7 @@ import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
+import com.xanhsm.dto.ResetPukRequest;
 import com.xanhsm.dto.TopUpRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
@@ -11,6 +12,7 @@ import com.xanhsm.dto.UpsertVehicleRequest;
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.StaffAccount;
 import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
 import com.xanhsm.entity.WalletTransaction;
@@ -18,12 +20,14 @@ import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
+import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.security.StaffPrincipal;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -54,7 +58,8 @@ public class StaffCardService {
     private final CardGatewayService cardGateway;
     private final KioskService kioskService;
     private final AdminService adminService;
-    private final PukCryptoService pukCryptoService;
+    private final PasswordEncoder passwordEncoder;
+    private final StaffAccountRepository staffAccountRepository;
     private final StationRepository stationRepository;
     private final CustomerRepository customerRepository;
     private final CardRepository cardRepository;
@@ -67,7 +72,8 @@ public class StaffCardService {
             CardGatewayService cardGateway,
             KioskService kioskService,
             AdminService adminService,
-            PukCryptoService pukCryptoService,
+            PasswordEncoder passwordEncoder,
+            StaffAccountRepository staffAccountRepository,
             StationRepository stationRepository,
             CustomerRepository customerRepository,
             CardRepository cardRepository,
@@ -79,7 +85,8 @@ public class StaffCardService {
         this.cardGateway = cardGateway;
         this.kioskService = kioskService;
         this.adminService = adminService;
-        this.pukCryptoService = pukCryptoService;
+        this.passwordEncoder = passwordEncoder;
+        this.staffAccountRepository = staffAccountRepository;
         this.stationRepository = stationRepository;
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
@@ -224,7 +231,7 @@ public class StaffCardService {
         String resolvedCode = customer.getCustomerCode();
 
         String nextCardUid = generateStructuredCardUid(issuingStation);
-        String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, resolvedCode, fullName, dob, idNumber, nextCardUid);
+        String cardUid = cardGateway.issueCard(ADMIN_SIDE, tier, resolvedCode, fullName, dob, idNumber, nextCardUid);
         String publicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
         Customer savedCustomer = customerRepository.save(customer);
@@ -234,7 +241,7 @@ public class StaffCardService {
         card.setCustomer(savedCustomer);
         card.setStation(issuingStation);
         card.setTier((short) tier);
-        card.setPukCode(pukCryptoService.encryptPuk(cardUid, resolvedPuk));
+        card.setPukCode(passwordEncoder.encode(resolvedPuk));
         card.setPublicKey(publicKeyBase64);
         card.setHasPin(false);
         card.setPinLocked(false);
@@ -248,11 +255,12 @@ public class StaffCardService {
                 cardUid,
                 principal,
                 "ISSUE_CARD",
-                "Phát hành thẻ " + cardUid + " (RSA-1024 + AES-128) cho " + fullName + " (" + resolvedCode + ") - Hạng " + CardGatewayService.tierName(tier)
+                "Phát hành thẻ " + cardUid + " (Issuer RSA-1024 + AES-128, BCrypt PUK) cho " + fullName + " (" + resolvedCode + ") - Hạng " + CardGatewayService.tierName(tier)
         );
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("issued", mapCard(card));
+        result.put("issuedPukOnce", resolvedPuk);
         result.put("state", kioskService.buildState(ADMIN_SIDE));
         result.put("admin", getStaffSnapshot(principal));
         return result;
@@ -290,7 +298,6 @@ public class StaffCardService {
         String fullName = req.fullName() != null ? req.fullName().trim() : null;
         String dob = req.dob() != null ? req.dob().trim() : null;
         String idNumber = req.idNumber() != null ? req.idNumber().trim() : null;
-        String rawOldPuk = req.oldPuk() != null ? req.oldPuk().trim() : "";
         String rawNewPuk = req.puk() != null ? req.puk().trim() : "";
 
         Map<String, String> errors = new LinkedHashMap<>();
@@ -302,17 +309,6 @@ public class StaffCardService {
         ValidationRules.validateIdNumber("idNumber", idNumber, errors);
         if (req.tier() == null || req.tier() < 0 || req.tier() > 2) {
             errors.put("tier", ERR_INVALID_TIER);
-        }
-
-        String resolvedOldPuk;
-        if (!rawOldPuk.isEmpty()) {
-            ValidationRules.validatePuk("oldPuk", rawOldPuk, errors);
-            resolvedOldPuk = rawOldPuk;
-        } else if (oldCardOpt.isPresent()) {
-            resolvedOldPuk = pukCryptoService.decryptPuk(oldCardUid, oldCardOpt.get().getPukCode());
-        } else {
-            errors.put("oldPuk", "Vui lòng nhập mã PUK hiện tại (8 chữ số) của thẻ cũ để xác nhận ghi đè.");
-            resolvedOldPuk = "";
         }
 
         String resolvedNewPuk;
@@ -339,7 +335,7 @@ public class StaffCardService {
 
         String newCardUid = generateStructuredCardUid(issuingStation);
         String writtenUid = cardGateway.overwriteCard(
-                ADMIN_SIDE, resolvedOldPuk, resolvedNewPuk, tier, resolvedCode, fullName, dob, idNumber, newCardUid
+                ADMIN_SIDE, tier, resolvedCode, fullName, dob, idNumber, newCardUid
         );
         String newPublicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
@@ -356,7 +352,7 @@ public class StaffCardService {
         newCard.setCustomer(savedCustomer);
         newCard.setStation(issuingStation);
         newCard.setTier((short) tier);
-        newCard.setPukCode(pukCryptoService.encryptPuk(writtenUid, resolvedNewPuk));
+        newCard.setPukCode(passwordEncoder.encode(resolvedNewPuk));
         newCard.setPublicKey(newPublicKeyBase64);
         newCard.setHasPin(false);
         newCard.setPinLocked(false);
@@ -375,6 +371,7 @@ public class StaffCardService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("issued", mapCard(newCard));
+        result.put("issuedPukOnce", resolvedNewPuk);
         result.put("replacedCardUid", oldCardUid);
         result.put("state", kioskService.buildState(ADMIN_SIDE));
         result.put("admin", getStaffSnapshot(principal));
@@ -386,33 +383,36 @@ public class StaffCardService {
         String puk = (req != null && req.puk() != null) ? req.puk().trim() : null;
         ValidationRules.validatePuk(puk);
 
-        if (cardGateway.isConnected(ADMIN_SIDE)) {
-            Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
-            String preUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
-            if (!preUid.isEmpty()) {
-                cardRepository.findByCardUid(preUid).ifPresent(card -> {
-                    assertCardInStaffScope(principal, card);
-                    if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
-                        throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
-                    }
-                });
-            }
+        if (!cardGateway.isConnected(ADMIN_SIDE)) {
+            throw new IllegalStateException("Vui lòng cắm thẻ cần mở khóa PIN tại Quầy Nhân viên.");
+        }
+        Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
+        String cardUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
+        if (cardUid.isEmpty()) {
+            throw new IllegalStateException("Thẻ hiện tại là phôi trắng, chưa được phát hành.");
         }
 
-        cardGateway.unblockPin(ADMIN_SIDE, puk);
-
-        Map<String, Object> status = cardGateway.getCardStatus(ADMIN_SIDE);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-        if (!cardUid.isEmpty()) {
-            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-                card.setHasPin(false);
-                card.setPinLocked(false);
-                card.setPinTries((short) 3);
-                cardRepository.save(card);
-            });
+        Card card = cardRepository.findByCardUid(cardUid)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ thẻ trong hệ thống."));
+        assertCardInStaffScope(principal, card);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
         }
 
-        writeAuditLog(cardUid, principal, "UNBLOCK_PIN", "Mở khóa mã PIN thẻ bằng mã PUK");
+        // Xác thực PUK qua mã băm một chiều BCrypt trên Server (thẻ không lưu PUK)
+        if (card.getPukCode() == null || !passwordEncoder.matches(puk, card.getPukCode())) {
+            throw new FieldValidationException("puk", "Mã PUK không chính xác. Nếu khách làm mất PUK, vui lòng dùng chức năng Cấp lại PUK.");
+        }
+
+        // PUK hợp lệ -> Server ký lệnh UNBLOCK_PIN bằng Issuer Private Key (kèm cardNonce 16B của chip)
+        cardGateway.unblockPin(ADMIN_SIDE);
+
+        card.setHasPin(false);
+        card.setPinLocked(false);
+        card.setPinTries((short) 3);
+        cardRepository.save(card);
+
+        writeAuditLog(cardUid, principal, "UNBLOCK_PIN", "Mở khóa mã PIN thẻ (xác thực BCrypt PUK + ký RSA Issuer)");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("state", kioskService.buildState(ADMIN_SIDE));
@@ -421,10 +421,42 @@ public class StaffCardService {
     }
 
     @Transactional
+    public Map<String, Object> resetCardPuk(StaffPrincipal principal, String cardUid, ResetPukRequest req) {
+        if (principal == null || principal.id() == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập lại.");
+        }
+        String staffPassword = (req != null && req.staffPassword() != null) ? req.staffPassword() : "";
+        if (staffPassword.isBlank()) {
+            throw new FieldValidationException("staffPassword", "Vui lòng nhập mật khẩu tài khoản để xác nhận cấp lại PUK.");
+        }
+        StaffAccount staff = staffAccountRepository.findById(principal.id())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không tìm thấy tài khoản nhân sự."));
+        if (!passwordEncoder.matches(staffPassword, staff.getPasswordHash())) {
+            throw new FieldValidationException("staffPassword", "Mật khẩu xác nhận không chính xác.");
+        }
+
+        Card card = findCardForStaff(principal, cardUid);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
+        }
+
+        String newPuk = CardGatewayService.generateRandomPuk();
+        card.setPukCode(passwordEncoder.encode(newPuk));
+        cardRepository.save(card);
+
+        writeAuditLog(card.getCardUid(), principal, "RESET_PUK",
+                "Cấp lại mã PUK mới (lưu BCrypt 1 chiều) cho thẻ " + card.getCardUid());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("cardUid", card.getCardUid());
+        result.put("newPukOnce", newPuk);
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
+    @Transactional
     public Map<String, Object> updateTier(StaffPrincipal principal, UpdateTierRequest req) {
-        String puk = (req != null && req.puk() != null) ? req.puk().trim() : null;
         Map<String, String> errors = new LinkedHashMap<>();
-        ValidationRules.validatePuk("puk", puk, errors);
         if (req == null || req.tier() == null || req.tier() < 0 || req.tier() > 2) {
             errors.put("tier", ERR_INVALID_TIER);
         }
@@ -444,7 +476,7 @@ public class StaffCardService {
         }
 
         int tier = req.tier();
-        cardGateway.setTier(ADMIN_SIDE, tier, puk);
+        cardGateway.setTier(ADMIN_SIDE, tier);
 
         Map<String, Object> status = cardGateway.getCardStatus(ADMIN_SIDE);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
@@ -456,7 +488,7 @@ public class StaffCardService {
         }
 
         writeAuditLog(cardUid, principal, "CHANGE_TIER",
-                "Cập nhật hạng thẻ sang " + CardGatewayService.tierName(tier));
+                "Cập nhật hạng thẻ sang " + CardGatewayService.tierName(tier) + " (ký RSA Issuer)");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("state", kioskService.buildState(ADMIN_SIDE));
@@ -624,18 +656,9 @@ public class StaffCardService {
             throw new IllegalStateException("Thẻ đã bị thu hồi/xóa, không thể nạp tiền.");
         }
 
-        String rawPuk = req.puk() != null ? req.puk().trim() : "";
-        String resolvedPuk;
-        if (!rawPuk.isEmpty()) {
-            ValidationRules.validatePuk(rawPuk);
-            resolvedPuk = rawPuk;
-        } else {
-            resolvedPuk = pukCryptoService.decryptPuk(cardUid, card.getPukCode());
-        }
-
         long tsSec = java.time.Instant.now().getEpochSecond();
         byte[] nonce = CardGatewayService.generateNonce8();
-        Map<String, Object> chipResp = cardGateway.topUp(ADMIN_SIDE, resolvedPuk, amount, tsSec, nonce);
+        Map<String, Object> chipResp = cardGateway.topUp(ADMIN_SIDE, amount, tsSec, nonce);
 
         long txCounter = ((Number) chipResp.get("txCounter")).longValue();
         long newBalance = ((Number) chipResp.get("newBalance")).longValue();
@@ -855,7 +878,7 @@ public class StaffCardService {
         m.put("idNumber", customer.getIdNumber());
         m.put("tier", (int) card.getTier());
         m.put("tierName", CardGatewayService.tierName(card.getTier()));
-        m.put("puk", pukCryptoService.decryptPuk(card.getCardUid(), card.getPukCode()));
+        m.put("hasPuk", card.getPukCode() != null && !card.getPukCode().isBlank());
         m.put("hasPublicKey", card.getPublicKey() != null && !card.getPublicKey().isBlank());
         m.put("hasPin", card.isHasPin());
         m.put("pinLocked", card.isPinLocked());

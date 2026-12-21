@@ -87,6 +87,7 @@ public class CardGatewayService {
 
     private final AID simAid = AIDUtil.create(APPLET_AID_HEX);
     private final Class<? extends Applet> appletClass = loadAppletClass();
+    private final IssuerKeyService issuerKeyService;
     private final Map<String, VirtualCardSlot> virtualSlots = new LinkedHashMap<>();
     private final Map<String, ReaderContext> contexts = new LinkedHashMap<>();
     private int nextSlotSeq = 1;
@@ -100,7 +101,8 @@ public class CardGatewayService {
         }
     }
 
-    public CardGatewayService() {
+    public CardGatewayService(IssuerKeyService issuerKeyService) {
+        this.issuerKeyService = issuerKeyService;
         initFreshState();
     }
 
@@ -500,7 +502,7 @@ public class CardGatewayService {
         boolean hasInfo = d[4] != 0;
         int tier = d[5] & 0xFF;
         int rentalStatus = d[6] & 0xFF;
-        int pukTries = d[7] & 0xFF;
+        boolean hasIssuerKey = d[7] != 0;
         String cardUid = isIssued ? decodeCardUid(d, 8, d.length - 8) : "";
         boolean hasAvatar = isIssued && (!hasPin || validated) && getAvatarLength(side) > 0;
         long walletBalance = 0L;
@@ -518,8 +520,9 @@ public class CardGatewayService {
         m.put("hasPin", hasPin);
         m.put("pinTries", pinTries);
         m.put("pinLocked", isIssued && hasPin && pinTries == 0);
-        m.put("pukTries", pukTries);
-        m.put("pukLocked", isIssued && pukTries == 0);
+        m.put("hasIssuerKey", hasIssuerKey);
+        m.put("pukTries", 0);
+        m.put("pukLocked", false);
         m.put("authenticated", validated);
         m.put("hasInfo", hasInfo);
         m.put("hasAvatar", hasAvatar);
@@ -535,21 +538,28 @@ public class CardGatewayService {
         return m;
     }
 
-    public synchronized String issueCard(
-            String side,
-            String puk,
-            int tier,
-            String customerId,
-            String fullName,
-            String dob,
-            String idNumber
-    ) {
-        return issueCard(side, puk, tier, customerId, fullName, dob, idNumber, null);
+    private byte[] getAdminChallenge(String side) {
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x06, 0, 0, 256));
+        checkSw(r);
+        byte[] nonce = r.getData();
+        if (nonce.length != 16) {
+            throw new IllegalStateException("Không thể lấy mã thử thách quản trị từ thẻ.");
+        }
+        return nonce;
+    }
+
+    private byte[] readCurrentCardUidBytes(String side) {
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x01, 0, 0, 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        if (d.length < 24 || d[0] == 0) {
+            throw new IllegalStateException("Thẻ chưa được phát hành.");
+        }
+        return Arrays.copyOfRange(d, 8, 24);
     }
 
     public synchronized String issueCard(
             String side,
-            String puk,
             int tier,
             String customerId,
             String fullName,
@@ -557,13 +567,16 @@ public class CardGatewayService {
             String idNumber,
             String explicitCardUid
     ) {
-        validatePuk(puk);
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
         byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
-        byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
 
+        // Bước 1: Nạp Issuer RSA-1024 Public Key xuống thẻ trắng (INS 0x07) — không lưu PUK trên thẻ
+        ResponseAPDU keyResp = send(side, new CommandAPDU(0x80, 0x07, 0, 0, issuerKeyService.getPublicKeyApduPayload()));
+        checkSw(keyResp);
+
+        // Bước 2: Phát hành thẻ (INS 0x02)
         int p1 = 0;
         byte[] uidOrSeed = new byte[16];
         if (explicitCardUid != null && !explicitCardUid.isBlank()) {
@@ -578,8 +591,6 @@ public class CardGatewayService {
         }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(pukBytes.length);
-        out.write(pukBytes, 0, pukBytes.length);
         out.write(tier);
         out.write(infoBytes, 0, infoBytes.length);
         out.write(uidOrSeed, 0, uidOrSeed.length);
@@ -599,8 +610,6 @@ public class CardGatewayService {
 
     public synchronized String overwriteCard(
             String side,
-            String oldPuk,
-            String newPuk,
             int tier,
             String customerId,
             String fullName,
@@ -608,29 +617,29 @@ public class CardGatewayService {
             String idNumber,
             String explicitCardUid16
     ) {
-        validatePuk(oldPuk);
-        validatePuk(newPuk);
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
         if (explicitCardUid16 == null || explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII).length != 16) {
             throw new IllegalArgumentException("Mã thẻ ghi đè lên chip phải gồm đúng 16 ký tự.");
         }
-        byte[] oldPukBytes = oldPuk.getBytes(StandardCharsets.US_ASCII);
-        byte[] newPukBytes = newPuk.getBytes(StandardCharsets.US_ASCII);
+        byte[] oldUidBytes = readCurrentCardUidBytes(side);
+        byte[] cardNonce = getAdminChallenge(side);
+        byte[] wipeSig = issuerKeyService.signAdminCommand(oldUidBytes, (byte) 0x08, null, cardNonce);
+
+        // Bước 1: Xóa trắng thẻ cũ bằng chữ ký RSA của Issuer (INS 0x08 — giữ nguyên Issuer Public Key)
+        ResponseAPDU wipeResp = send(side, new CommandAPDU(0x80, 0x08, 0, 0, wipeSig));
+        checkSw(wipeResp);
+
+        // Bước 2: Phát hành thẻ mới (INS 0x02, P1=0x01)
         byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
         byte[] uidBytes = explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII);
-
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(oldPukBytes, 0, oldPukBytes.length);
-        out.write(newPukBytes.length);
-        out.write(newPukBytes, 0, newPukBytes.length);
         out.write(tier);
         out.write(infoBytes, 0, infoBytes.length);
         out.write(uidBytes, 0, uidBytes.length);
 
-        // P1 = 0x03 (bit 0x01 explicit 16B UID + bit 0x02 OVERWRITE mode)
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, 0x03, 0, out.toByteArray(), 256));
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, 0x01, 0, out.toByteArray(), 256));
         checkSw(r);
         byte[] d = r.getData();
         String uid = decodeCardUid(d, 0, d.length);
@@ -738,9 +747,11 @@ public class CardGatewayService {
         checkSw(r);
     }
 
-    public synchronized void unblockPin(String side, String puk) {
-        validatePuk(puk);
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x13, 0, 0, puk.getBytes(StandardCharsets.US_ASCII)));
+    public synchronized void unblockPin(String side) {
+        byte[] uidBytes = readCurrentCardUidBytes(side);
+        byte[] cardNonce = getAdminChallenge(side);
+        byte[] sig = issuerKeyService.signAdminCommand(uidBytes, (byte) 0x13, null, cardNonce);
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x13, 0, 0, sig));
         checkSw(r);
     }
 
@@ -788,15 +799,17 @@ public class CardGatewayService {
         return m;
     }
 
-    public synchronized void setTier(String side, int tier, String puk) {
+    public synchronized void setTier(String side, int tier) {
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
-        validatePuk(puk);
-        byte[] pukB = puk.getBytes(StandardCharsets.US_ASCII);
-        byte[] payload = new byte[1 + pukB.length];
+        byte[] uidBytes = readCurrentCardUidBytes(side);
+        byte[] cardNonce = getAdminChallenge(side);
+        byte[] tierByte = new byte[] { (byte) tier };
+        byte[] sig = issuerKeyService.signAdminCommand(uidBytes, (byte) 0x22, tierByte, cardNonce);
+        byte[] payload = new byte[1 + sig.length];
         payload[0] = (byte) tier;
-        System.arraycopy(pukB, 0, payload, 1, pukB.length);
+        System.arraycopy(sig, 0, payload, 1, sig.length);
 
         ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x22, 0, 0, payload));
         checkSw(r);
@@ -1048,24 +1061,29 @@ public class CardGatewayService {
 
     public synchronized Map<String, Object> topUp(
             String side,
-            String puk,
             long amount,
             long timestampSec,
             byte[] serverNonce8
     ) {
-        validatePuk(puk);
         if (amount <= 0 || amount > 100_000_000L) {
             throw new IllegalArgumentException("Số tiền nạp không hợp lệ.");
         }
         if (serverNonce8 == null || serverNonce8.length != 8) {
             throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
         }
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
-        out.write(pukBytes, 0, pukBytes.length);
-        writeUint32(out, amount);
-        writeUint32(out, timestampSec);
-        out.write(serverNonce8, 0, 8);
+        byte[] uidBytes = readCurrentCardUidBytes(side);
+        byte[] cardNonce = getAdminChallenge(side);
+
+        ByteArrayOutputStream cmdData = new ByteArrayOutputStream(16);
+        writeUint32(cmdData, amount);
+        writeUint32(cmdData, timestampSec);
+        cmdData.write(serverNonce8, 0, 8);
+        byte[] cmdDataBytes = cmdData.toByteArray();
+        byte[] issuerSig = issuerKeyService.signAdminCommand(uidBytes, (byte) 0x41, cmdDataBytes, cardNonce);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(144);
+        out.write(cmdDataBytes, 0, 16);
+        out.write(issuerSig, 0, issuerSig.length);
 
         ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x41, 0, 0, out.toByteArray(), 256));
         checkSw(r);

@@ -132,8 +132,8 @@ class KioskIntegrationTest {
     void customerInfoUpdateValidatesVietnameseRulesAndUtf8ByteLimit() throws Exception {
         cardGatewayService.connect("customer", null);
         cardGatewayService.issueCard(
-                "customer", "12345678", 0,
-                "KH-2026-010", "Nguyễn Văn An", "15/07/2000", "001200001234"
+                "customer", 0,
+                "KH-2026-010", "Nguyễn Văn An", "15/07/2000", "001200001234", null
         );
         cardGatewayService.createPin("customer", "123456");
         cardGatewayService.verifyPin("customer", "123456");
@@ -198,8 +198,8 @@ class KioskIntegrationTest {
         // 2. Issue card on chip and seed matching Customer + Card in DB (tier 0 => 400 VND / min)
         String puk = "87654321";
         String cardUid = cardGatewayService.issueCard(
-                "customer", puk, 0,
-                "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234"
+                "customer", 0,
+                "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234", null
         );
 
         Customer customer = new Customer();
@@ -273,7 +273,7 @@ class KioskIntegrationTest {
                 .andExpect(jsonPath("$.data.info.customerId").value("KH-2026-001"))
                 .andExpect(jsonPath("$.data.info.fullName").value("Phạm Viết Hùng Anh"));
 
-        cardGatewayService.topUp("customer", puk, 50_000L, java.time.Instant.now().getEpochSecond(),
+        cardGatewayService.topUp("customer", 50_000L, java.time.Instant.now().getEpochSecond(),
                 CardGatewayService.generateNonce8());
 
         // 6. Rent EV-HN-001
@@ -321,7 +321,7 @@ class KioskIntegrationTest {
     void rentVehicleWithUnregisteredCardRejectsBeforeMutatingChip() throws Exception {
         // Issue card directly on chip without inserting into DB cards table
         cardGatewayService.connect("customer", null);
-        cardGatewayService.issueCard("customer", "11223344", 0, "KH-UNREG", "Khách Lạ", "01/01/1995", "001095009988");
+        cardGatewayService.issueCard("customer", 0, "KH-UNREG", "Khách Lạ", "01/01/1995", "001095009988", null);
         cardGatewayService.createPin("customer", "123456");
         cardGatewayService.verifyPin("customer", "123456");
 

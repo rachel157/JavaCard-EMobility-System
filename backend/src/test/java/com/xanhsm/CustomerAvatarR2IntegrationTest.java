@@ -152,8 +152,8 @@ class CustomerAvatarR2IntegrationTest {
 
         String puk = "87654321";
         String cardUid = cardGatewayService.issueCard(
-                "customer", puk, 0,
-                "KH-R2-03", "Nguyễn Văn R2", "10/10/1995", "001098000333"
+                "customer", 0,
+                "KH-R2-03", "Nguyễn Văn R2", "10/10/1995", "001098000333", null
         );
         Station station = stationRepository.findByCode("ST-HN-01").orElseThrow();
 

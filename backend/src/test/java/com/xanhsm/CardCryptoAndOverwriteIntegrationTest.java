@@ -108,16 +108,34 @@ class CardCryptoAndOverwriteIntegrationTest {
         String expectedDate = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).format(DateTimeFormatter.ofPattern("yyMMdd"));
         assertThat(uid1).isEqualTo("ST01-" + expectedDate + "-0001");
 
-        // Verify DB stores RSA public_key and AES-256-GCM encrypted PUK (NOT plaintext!)
+        // Verify DB stores RSA public_key and one-way BCrypt(PUK) (NOT plaintext & NOT decryptable!)
         Card dbCard1 = cardRepository.findByCardUid(uid1).orElseThrow();
         assertThat(dbCard1.getPublicKey()).isNotBlank();
-        assertThat(dbCard1.getPukCode()).startsWith("enc:");
+        assertThat(dbCard1.getPukCode()).startsWith("$2");
         assertThat(dbCard1.getPukCode()).doesNotContain("11223344");
-        assertThat(pukCryptoService.decryptPuk(uid1, dbCard1.getPukCode())).isEqualTo("11223344");
+        assertThat(root1.path("data").path("issuedPukOnce").asText()).isEqualTo("11223344");
+        assertThat(root1.path("data").path("issued").has("puk")).isFalse();
 
-        // Swapping encrypted PUK to another cardUid must fail AES-GCM AAD/per-card key verification
-        assertThatThrownBy(() -> pukCryptoService.decryptPuk("ST01-" + expectedDate + "-9999", dbCard1.getPukCode()))
-                .isInstanceOf(IllegalStateException.class);
+        // Staff resets PUK: wrong password rejected, right password rotates BCrypt PUK and returns newPukOnce
+        mockMvc.perform(post("/api/staff/cards/" + uid1 + "/reset-puk")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"staffPassword\":\"WrongPass\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.staffPassword").isNotEmpty());
+
+        MvcResult resetRes = mockMvc.perform(post("/api/staff/cards/" + uid1 + "/reset-puk")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"staffPassword\":\"Staff@123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.newPukOnce").isNotEmpty())
+                .andReturn();
+        String rotatedPuk = objectMapper.readTree(resetRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("newPukOnce").asText();
+        assertThat(rotatedPuk).matches("^\\d{8}$");
+        Card afterReset = cardRepository.findByCardUid(uid1).orElseThrow();
+        assertThat(afterReset.getPukCode()).startsWith("$2").isNotEqualTo(dbCard1.getPukCode());
 
         // Issue a 2nd card to get a different RSA public key
         mockMvc.perform(post("/api/card/reset").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
@@ -290,7 +308,7 @@ class CardCryptoAndOverwriteIntegrationTest {
         Card newCard = cardRepository.findByCardUid(uid2).orElseThrow();
         assertThat(newCard.getStatus()).isEqualTo("ACTIVE");
         assertThat(newCard.getPublicKey()).isNotBlank().isNotEqualTo(pub1);
-        assertThat(newCard.getPukCode()).startsWith("enc:");
+        assertThat(newCard.getPukCode()).startsWith("$2");
 
         // Staff card list only shows the new active card
         mockMvc.perform(get("/api/staff/cards").cookie(staffCookie))
