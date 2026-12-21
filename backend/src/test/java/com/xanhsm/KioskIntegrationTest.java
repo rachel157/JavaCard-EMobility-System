@@ -10,6 +10,7 @@ import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.service.AvatarImageService;
 import com.xanhsm.service.CardGatewayService;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,9 +71,13 @@ class KioskIntegrationTest {
     @Autowired
     private CardAuditLogRepository cardAuditLogRepository;
 
+    @Autowired
+    private WalletTransactionRepository walletTransactionRepository;
+
     @BeforeEach
     void resetState() {
         cardGatewayService.resetAllForTests();
+        walletTransactionRepository.deleteAll();
         rentalSessionRepository.deleteAll();
         cardAuditLogRepository.deleteAll();
         cardRepository.deleteAll();
@@ -267,6 +272,9 @@ class KioskIntegrationTest {
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.data.info.customerId").value("KH-2026-001"))
                 .andExpect(jsonPath("$.data.info.fullName").value("Phạm Viết Hùng Anh"));
+
+        cardGatewayService.topUp("customer", puk, 50_000L, java.time.Instant.now().getEpochSecond(),
+                CardGatewayService.generateNonce8());
 
         // 6. Rent EV-HN-001
         mockMvc.perform(post("/api/rental/rent")

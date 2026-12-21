@@ -192,8 +192,10 @@ public class CustomerAppService {
             }
         }
 
+        long totalWalletBalance = 0;
         List<Map<String, Object>> cardDtos = new ArrayList<>();
         for (Card c : cards) {
+            totalWalletBalance += c.getWalletBalance();
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("cardUid", c.getCardUid());
             m.put("tier", c.getTier());
@@ -202,6 +204,8 @@ public class CustomerAppService {
             m.put("hasPin", c.isHasPin());
             m.put("pinLocked", c.isPinLocked());
             m.put("pinTries", c.getPinTries());
+            m.put("walletBalance", c.getWalletBalance());
+            m.put("txCounter", c.getTxCounter());
             m.put("status", c.getStatus());
             m.put("issuedAt", c.getIssuedAt() != null ? c.getIssuedAt().toString() : null);
             cardDtos.add(m);
@@ -225,6 +229,7 @@ public class CustomerAppService {
         stats.put("completedTrips", completedTrips);
         stats.put("totalSpent", totalSpent);
         stats.put("totalSaved", totalSaved);
+        stats.put("totalWalletBalance", totalWalletBalance);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("profile", profile);

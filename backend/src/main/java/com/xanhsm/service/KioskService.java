@@ -16,12 +16,14 @@ import com.xanhsm.entity.Customer;
 import com.xanhsm.entity.RentalSession;
 import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
+import com.xanhsm.entity.WalletTransaction;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.repository.WalletTransactionRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,6 +48,7 @@ public class KioskService {
     private final VehicleRepository vehicleRepository;
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
+    private final WalletTransactionRepository walletTransactionRepository;
     private final String defaultStationCode;
 
     public KioskService(
@@ -58,6 +61,7 @@ public class KioskService {
             VehicleRepository vehicleRepository,
             RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository,
+            WalletTransactionRepository walletTransactionRepository,
             @Value("${xanhsm.station.code:ST-HN-01}") String defaultStationCode
     ) {
         this.cardGateway = cardGateway;
@@ -69,6 +73,7 @@ public class KioskService {
         this.vehicleRepository = vehicleRepository;
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
+        this.walletTransactionRepository = walletTransactionRepository;
         this.defaultStationCode = defaultStationCode;
     }
 
@@ -445,8 +450,42 @@ public class KioskService {
 
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
+        int cardTier = ((Number) status.getOrDefault("tier", 0)).intValue();
 
-        Map<String, Object> receipt = cardGateway.returnVehicle(side, returnTs);
+        long durSec = Math.max(0L, returnTs - checkoutTs);
+        long estMinutes = durSec == 0L ? 1L : (durSec + 59L) / 60L;
+        long estGross = estMinutes * 400L;
+        int discPct = CardGatewayService.tierDiscount(cardTier);
+        long estFinal = estGross - (estGross * discPct / 100L);
+        if (balanceBefore < estFinal) {
+            long missing = estFinal - balanceBefore;
+            throw new IllegalStateException(
+                    "Số dư ví không đủ để thanh toán cước (Cước: " + estFinal + "₫, Số dư: "
+                            + balanceBefore + "₫, Còn thiếu: " + missing
+                            + "₫). Vui lòng sang Quầy Nhân viên nạp thêm tiền rồi quẹt trả xe lại."
+            );
+        }
+
+        byte[] nonce = CardGatewayService.generateNonce8();
+        Map<String, Object> receipt = cardGateway.returnVehicle(side, returnTs, nonce);
+        byte[] sigBytes = (byte[]) receipt.remove("signatureBytes");
+        String sigBase64 = String.valueOf(receipt.getOrDefault("rsaSignature", ""));
+        long finalFee = ((Number) receipt.get("finalFee")).longValue();
+        long newBalance = ((Number) receipt.get("newBalance")).longValue();
+        long txCounter = ((Number) receipt.get("txCounter")).longValue();
+
+        Card cardEntity = cardUid.isEmpty() ? null : cardRepository.findByCardUid(cardUid).orElse(null);
+        boolean verified = true;
+        if (cardEntity != null && cardEntity.getPublicKey() != null && !cardEntity.getPublicKey().isBlank()) {
+            verified = cardGateway.verifyTransactionSignature(
+                    cardEntity.getPublicKey(), cardUid, (byte) 0x02, txCounter, finalFee, newBalance, returnTs, nonce, sigBytes
+            );
+            if (!verified) {
+                throw new IllegalStateException("Chữ ký số RSA-1024 của biên lai thanh toán không hợp lệ!");
+            }
+        }
+        receipt.put("signatureVerified", verified);
         receipt.put("vehicleId", vehicleId);
         receipt.put("batterySerial", expectedBat);
         receipt.put("checkoutTs", checkoutTs);
@@ -459,23 +498,49 @@ public class KioskService {
         });
 
         Station endStation = getDefaultStation();
-        rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")
-                .ifPresent(session -> {
-                    session.setEndStationId(endStation.getId());
-                    session.setReturnAt(Instant.ofEpochSecond(returnTs));
-                    session.setDurationSec(((Number) receipt.get("durationSec")).intValue());
-                    session.setBilledMinutes(((Number) receipt.get("billedMinutes")).intValue());
-                    session.setTierAtReturn(((Number) receipt.get("tier")).shortValue());
-                    session.setDiscountPercent(((Number) receipt.get("discountPercent")).shortValue());
-                    session.setGrossFee(((Number) receipt.get("grossFee")).intValue());
-                    session.setDiscountAmount(((Number) receipt.get("discountAmount")).intValue());
-                    session.setFinalFee(((Number) receipt.get("finalFee")).intValue());
-                    session.setStatus("COMPLETED");
-                    rentalSessionRepository.save(session);
-                });
+        Long completedSessionId = null;
+        Optional<RentalSession> activeSessionOpt =
+                rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE");
+        if (activeSessionOpt.isPresent()) {
+            RentalSession session = activeSessionOpt.get();
+            session.setEndStationId(endStation.getId());
+            session.setReturnAt(Instant.ofEpochSecond(returnTs));
+            session.setDurationSec(((Number) receipt.get("durationSec")).intValue());
+            session.setBilledMinutes(((Number) receipt.get("billedMinutes")).intValue());
+            session.setTierAtReturn(((Number) receipt.get("tier")).shortValue());
+            session.setDiscountPercent(((Number) receipt.get("discountPercent")).shortValue());
+            session.setGrossFee(((Number) receipt.get("grossFee")).intValue());
+            session.setDiscountAmount(((Number) receipt.get("discountAmount")).intValue());
+            session.setFinalFee((int) finalFee);
+            session.setStatus("COMPLETED");
+            session = rentalSessionRepository.save(session);
+            completedSessionId = session.getId();
+        }
+
+        if (cardEntity != null) {
+            cardEntity.setWalletBalance(newBalance);
+            cardEntity.setTxCounter(txCounter);
+            cardRepository.save(cardEntity);
+
+            WalletTransaction tx = new WalletTransaction();
+            tx.setCardUid(cardUid);
+            tx.setCustomerId(cardEntity.getCustomer().getId());
+            tx.setStationId(endStation.getId());
+            tx.setRentalSessionId(completedSessionId);
+            tx.setTxType("PAY_RENTAL");
+            tx.setTxCounter(txCounter);
+            tx.setAmount((int) finalFee);
+            tx.setBalanceBefore(balanceBefore);
+            tx.setBalanceAfter(newBalance);
+            tx.setTxTimestamp(Instant.ofEpochSecond(returnTs));
+            tx.setServerNonceHex(CardGatewayService.toHex(nonce));
+            tx.setRsaSignatureBase64(sigBase64);
+            tx.setSignatureVerified(verified);
+            walletTransactionRepository.save(tx);
+        }
 
         logCustomerAction(cardUid, "RETURN",
-                "Trả xe điện " + vehicleId + " - Cước cuối: " + receipt.get("finalFee") + " VND");
+                "Trả xe điện " + vehicleId + " - Thanh toán: " + finalFee + " VND (Số dư còn: " + newBalance + " VND, TX #" + txCounter + ")");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("receipt", receipt);

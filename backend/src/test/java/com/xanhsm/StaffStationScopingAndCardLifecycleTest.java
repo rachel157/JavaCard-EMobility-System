@@ -14,6 +14,7 @@ import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.service.CardGatewayService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,6 +72,9 @@ class StaffStationScopingAndCardLifecycleTest {
     private VehicleRepository vehicleRepository;
 
     @Autowired
+    private WalletTransactionRepository walletTransactionRepository;
+
+    @Autowired
     private RentalSessionRepository rentalSessionRepository;
 
     @Autowired
@@ -79,6 +83,7 @@ class StaffStationScopingAndCardLifecycleTest {
     @BeforeEach
     void resetState() {
         cardGatewayService.resetAllForTests();
+        walletTransactionRepository.deleteAll();
         rentalSessionRepository.deleteAll();
         cardAuditLogRepository.deleteAll();
         cardRepository.deleteAll();
@@ -332,6 +337,14 @@ class StaffStationScopingAndCardLifecycleTest {
     void softDeleteCardBlockedWhileRentingThenSucceedsAfterReturnPreservingHistory() throws Exception {
         Cookie staffCookie = login("nhanvien", "Staff@123");
         String cardUid = issueCardAtCounter(staffCookie, "KH-DEL1", "Trần Thị Xóa", "001098000044");
+
+        // Top up 50,000 VND at staff counter before moving to customer side
+        mockMvc.perform(post("/api/staff/topup")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":50000}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.transaction.signatureVerified").value(true));
 
         // Move card to customer side, create PIN, verify PIN, rent EV-HN-001
         mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin"))

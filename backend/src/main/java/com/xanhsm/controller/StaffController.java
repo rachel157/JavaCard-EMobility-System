@@ -5,6 +5,7 @@ import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
 import com.xanhsm.dto.StaffChangePasswordRequest;
 import com.xanhsm.dto.StaffProfileUpdateRequest;
+import com.xanhsm.dto.TopUpRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
@@ -147,6 +148,14 @@ public class StaffController {
             @RequestBody(required = false) UpdateTierRequest request
     ) {
         return ApiResponse.ok(staffCardService.updateTier(principal, request));
+    }
+
+    @PostMapping("/topup")
+    public ApiResponse<Map<String, Object>> topUpWallet(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @RequestBody(required = false) TopUpRequest request
+    ) {
+        return ApiResponse.ok(staffCardService.topUpWallet(principal, request));
     }
 
     @PostMapping("/cards/{cardUid}/lock")

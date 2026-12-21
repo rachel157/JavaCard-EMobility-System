@@ -480,6 +480,8 @@ public class CardGatewayService {
             case 0x6982 -> throw new IllegalStateException("Vui lòng xác thực mã PIN trước khi thực hiện thao tác này.");
             case 0x6983 -> throw new IllegalStateException("Thẻ đã bị khóa do nhập sai mã PIN quá số lần quy định. Vui lòng liên hệ nhân viên quầy để mở khóa.");
             case 0x6985 -> throw new IllegalStateException("Trạng thái thẻ hiện tại không cho phép thực hiện thao tác này.");
+            case 0x6988 -> throw new IllegalStateException("Số dư ví trên thẻ không đủ để thực hiện giao dịch này. Vui lòng nạp thêm tiền tại Quầy Nhân viên.");
+            case 0x6989 -> throw new IllegalArgumentException("Số dư ví vượt quá hạn mức tối đa 100.000.000₫ trên thẻ.");
             case 0x6A80 -> throw new IllegalArgumentException("Dữ liệu gửi lên thẻ không hợp lệ.");
             case 0x6A84 -> throw new IllegalArgumentException("Dữ liệu vượt quá dung lượng lưu trữ cho phép trên thẻ.");
             case 0x6A88 -> throw new IllegalStateException("Chưa có thông tin cá nhân lưu trên thẻ.");
@@ -501,6 +503,13 @@ public class CardGatewayService {
         int pukTries = d[7] & 0xFF;
         String cardUid = isIssued ? decodeCardUid(d, 8, d.length - 8) : "";
         boolean hasAvatar = isIssued && (!hasPin || validated) && getAvatarLength(side) > 0;
+        long walletBalance = 0L;
+        long txCounter = 0L;
+        if (isIssued) {
+            long[] wallet = readWalletRaw(side);
+            walletBalance = wallet[0];
+            txCounter = wallet[1];
+        }
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("isIssued", isIssued);
@@ -512,6 +521,8 @@ public class CardGatewayService {
         m.put("authenticated", validated);
         m.put("hasInfo", hasInfo);
         m.put("hasAvatar", hasAvatar);
+        m.put("walletBalance", walletBalance);
+        m.put("txCounter", txCounter);
         m.put("tier", tier);
         m.put("tierName", tierName(tier));
         m.put("discountPercent", tierDiscount(tier));
@@ -898,16 +909,76 @@ public class CardGatewayService {
         checkSw(r);
     }
 
-    public synchronized Map<String, Object> returnVehicle(String side, long returnTs) {
+    public synchronized long[] readWalletRaw(String side) {
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x40, 0, 0, 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        if (d.length < 8) {
+            return new long[] { 0L, 0L };
+        }
+        return new long[] { readUint32(d, 0), readUint32(d, 4) };
+    }
+
+    public static byte[] generateNonce8() {
+        byte[] nonce = new byte[8];
+        SECURE_RANDOM.nextBytes(nonce);
+        return nonce;
+    }
+
+    public synchronized Map<String, Object> topUp(
+            String side,
+            String puk,
+            long amount,
+            long timestampSec,
+            byte[] serverNonce8
+    ) {
+        validatePuk(puk);
+        if (amount <= 0 || amount > 100_000_000L) {
+            throw new IllegalArgumentException("Số tiền nạp không hợp lệ.");
+        }
+        if (serverNonce8 == null || serverNonce8.length != 8) {
+            throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
+        out.write(pukBytes, 0, pukBytes.length);
+        writeUint32(out, amount);
+        writeUint32(out, timestampSec);
+        out.write(serverNonce8, 0, 8);
+
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x41, 0, 0, out.toByteArray(), 256));
+        checkSw(r);
+        byte[] d = r.getData();
+        if (d.length < 136) {
+            throw new IllegalStateException("Phản hồi nạp tiền từ thẻ không hợp lệ.");
+        }
+        long txCounter = readUint32(d, 0);
+        long newBalance = readUint32(d, 4);
+        byte[] sigBytes = Arrays.copyOfRange(d, 8, d.length);
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("txCounter", txCounter);
+        m.put("newBalance", newBalance);
+        m.put("signatureBytes", sigBytes);
+        m.put("signatureBase64", Base64.getEncoder().encodeToString(sigBytes));
+        return m;
+    }
+
+    public synchronized Map<String, Object> returnVehicle(String side, long returnTs, byte[] serverNonce8) {
         if (returnTs < 0 || returnTs > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("Thời gian trả xe không hợp lệ.");
         }
+        byte[] nonce = (serverNonce8 != null && serverNonce8.length == 8) ? serverNonce8 : generateNonce8();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeUint32(out, returnTs);
+        out.write(nonce, 0, 8);
 
         ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x33, 0, 0, out.toByteArray(), 256));
         checkSw(r);
         byte[] d = r.getData();
+        if (d.length < 158) {
+            throw new IllegalStateException("Biên lai trả xe có chữ ký số từ thẻ không hợp lệ.");
+        }
         int p = 0;
         long durationSec = readUint32(d, p);
         p += 4;
@@ -920,6 +991,12 @@ public class CardGatewayService {
         long discountAmt = readUint32(d, p);
         p += 4;
         long finalFee = readUint32(d, p);
+        p += 4;
+        long newBalance = readUint32(d, p);
+        p += 4;
+        long txCounter = readUint32(d, p);
+        p += 4;
+        byte[] sigBytes = Arrays.copyOfRange(d, p, d.length);
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("durationSec", durationSec);
@@ -930,8 +1007,74 @@ public class CardGatewayService {
         m.put("grossFee", grossFee);
         m.put("discountAmount", discountAmt);
         m.put("finalFee", finalFee);
+        m.put("newBalance", newBalance);
+        m.put("txCounter", txCounter);
+        m.put("signatureBytes", sigBytes);
+        m.put("rsaSignature", Base64.getEncoder().encodeToString(sigBytes));
         m.put("returnTs", returnTs);
         return m;
+    }
+
+    public boolean verifyTransactionSignature(
+            String expectedPublicKeyBase64,
+            String cardUid,
+            byte txType,
+            long txCounter,
+            long amount,
+            long newBalance,
+            long timestampSec,
+            byte[] serverNonce8,
+            byte[] signatureBytes
+    ) {
+        if (expectedPublicKeyBase64 == null || expectedPublicKeyBase64.isBlank()) {
+            return false;
+        }
+        try {
+            byte[] uid16 = encodeCardUid16(cardUid);
+            ByteArrayOutputStream payload = new ByteArrayOutputStream(41);
+            payload.write(uid16, 0, 16);
+            payload.write(txType);
+            writeUint32(payload, txCounter);
+            writeUint32(payload, amount);
+            writeUint32(payload, newBalance);
+            writeUint32(payload, timestampSec);
+            payload.write(serverNonce8, 0, 8);
+
+            PublicKey pubKey = KeyFactory.getInstance("RSA")
+                    .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(expectedPublicKeyBase64)));
+            Signature verifier = Signature.getInstance("SHA1withRSA");
+            verifier.initVerify(pubKey);
+            verifier.update(payload.toByteArray());
+            return verifier.verify(signatureBytes);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private static byte[] encodeCardUid16(String cardUid) {
+        if (cardUid == null) {
+            throw new IllegalArgumentException("Mã thẻ không hợp lệ.");
+        }
+        String trimmed = cardUid.trim();
+        if (trimmed.length() == 16) {
+            return trimmed.getBytes(StandardCharsets.US_ASCII);
+        }
+        if (trimmed.length() == 32 && trimmed.matches("^[0-9A-Fa-f]{32}$")) {
+            byte[] out = new byte[16];
+            for (int i = 0; i < 16; i++) {
+                out[i] = (byte) Integer.parseInt(trimmed.substring(i * 2, i * 2 + 2), 16);
+            }
+            return out;
+        }
+        throw new IllegalArgumentException("Định dạng mã thẻ không khớp 16 byte.");
+    }
+
+    public static String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b & 0xFF));
+        }
+        return sb.toString();
     }
 
     private static byte[] packInfoFields(String customerId, String fullName, String dob, String idNumber) {

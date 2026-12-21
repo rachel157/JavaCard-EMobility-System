@@ -45,6 +45,12 @@ public class Card {
     @Column(name = "has_avatar", nullable = false)
     private boolean hasAvatar = false;
 
+    @Column(name = "wallet_balance", nullable = false)
+    private long walletBalance = 0L;
+
+    @Column(name = "tx_counter", nullable = false)
+    private long txCounter = 0L;
+
     @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
 
@@ -150,6 +156,22 @@ public class Card {
 
     public void setHasAvatar(boolean hasAvatar) {
         this.hasAvatar = hasAvatar;
+    }
+
+    public long getWalletBalance() {
+        return walletBalance;
+    }
+
+    public void setWalletBalance(long walletBalance) {
+        this.walletBalance = walletBalance;
+    }
+
+    public long getTxCounter() {
+        return txCounter;
+    }
+
+    public void setTxCounter(long txCounter) {
+        this.txCounter = txCounter;
     }
 
     public String getStatus() {

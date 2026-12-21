@@ -4,6 +4,7 @@ import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
+import com.xanhsm.dto.TopUpRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
@@ -12,12 +13,14 @@ import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Customer;
 import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
+import com.xanhsm.entity.WalletTransaction;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.security.StaffPrincipal;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
@@ -58,6 +61,7 @@ public class StaffCardService {
     private final VehicleRepository vehicleRepository;
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
+    private final WalletTransactionRepository walletTransactionRepository;
 
     public StaffCardService(
             CardGatewayService cardGateway,
@@ -69,7 +73,8 @@ public class StaffCardService {
             CardRepository cardRepository,
             VehicleRepository vehicleRepository,
             RentalSessionRepository rentalSessionRepository,
-            CardAuditLogRepository auditLogRepository
+            CardAuditLogRepository auditLogRepository,
+            WalletTransactionRepository walletTransactionRepository
     ) {
         this.cardGateway = cardGateway;
         this.kioskService = kioskService;
@@ -81,6 +86,7 @@ public class StaffCardService {
         this.vehicleRepository = vehicleRepository;
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
+        this.walletTransactionRepository = walletTransactionRepository;
     }
 
     @Transactional(readOnly = true)
@@ -578,6 +584,106 @@ public class StaffCardService {
         return adminService.updateVehicle(principal, vehicleId, effectiveReq);
     }
 
+    @Transactional
+    public Map<String, Object> topUpWallet(StaffPrincipal principal, TopUpRequest req) {
+        if (req == null || req.amount() == null) {
+            throw new FieldValidationException("amount", "Vui lòng nhập số tiền cần nạp.");
+        }
+        long amount = req.amount();
+        if (amount < 1_000L || amount > 50_000_000L || amount % 1_000L != 0L) {
+            throw new FieldValidationException("amount", "Số tiền nạp phải từ 1.000₫ đến 50.000.000₫ và là bội số của 1.000₫.");
+        }
+        if (!cardGateway.isConnected(ADMIN_SIDE)) {
+            throw new IllegalStateException("Vui lòng cắm thẻ cần nạp tiền tại Quầy Nhân viên.");
+        }
+        Map<String, Object> status = cardGateway.getCardStatus(ADMIN_SIDE);
+        if (!Boolean.TRUE.equals(status.get("isIssued"))) {
+            throw new IllegalStateException("Thẻ hiện tại là phôi trắng, chưa thể nạp tiền.");
+        }
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
+
+        Card card = cardRepository.findByCardUid(cardUid)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ thẻ trong hệ thống."));
+        assertCardInStaffScope(principal, card);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ đã bị thu hồi/xóa, không thể nạp tiền.");
+        }
+
+        String rawPuk = req.puk() != null ? req.puk().trim() : "";
+        String resolvedPuk;
+        if (!rawPuk.isEmpty()) {
+            ValidationRules.validatePuk(rawPuk);
+            resolvedPuk = rawPuk;
+        } else {
+            resolvedPuk = pukCryptoService.decryptPuk(cardUid, card.getPukCode());
+        }
+
+        long tsSec = java.time.Instant.now().getEpochSecond();
+        byte[] nonce = CardGatewayService.generateNonce8();
+        Map<String, Object> chipResp = cardGateway.topUp(ADMIN_SIDE, resolvedPuk, amount, tsSec, nonce);
+
+        long txCounter = ((Number) chipResp.get("txCounter")).longValue();
+        long newBalance = ((Number) chipResp.get("newBalance")).longValue();
+        byte[] sigBytes = (byte[]) chipResp.get("signatureBytes");
+        String sigBase64 = String.valueOf(chipResp.get("signatureBase64"));
+
+        boolean verified = true;
+        if (card.getPublicKey() != null && !card.getPublicKey().isBlank()) {
+            verified = cardGateway.verifyTransactionSignature(
+                    card.getPublicKey(), cardUid, (byte) 0x01, txCounter, amount, newBalance, tsSec, nonce, sigBytes
+            );
+            if (!verified) {
+                throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch nạp tiền không hợp lệ!");
+            }
+        }
+
+        card.setWalletBalance(newBalance);
+        card.setTxCounter(txCounter);
+        cardRepository.save(card);
+
+        WalletTransaction tx = new WalletTransaction();
+        tx.setCardUid(cardUid);
+        tx.setCustomerId(card.getCustomer().getId());
+        tx.setStationId(card.getStation() != null ? card.getStation().getId() : null);
+        tx.setActorStaffId(principal != null ? principal.id() : null);
+        tx.setTxType("TOPUP");
+        tx.setTxCounter(txCounter);
+        tx.setAmount((int) amount);
+        tx.setBalanceBefore(balanceBefore);
+        tx.setBalanceAfter(newBalance);
+        tx.setTxTimestamp(java.time.Instant.ofEpochSecond(tsSec));
+        tx.setServerNonceHex(CardGatewayService.toHex(nonce));
+        tx.setRsaSignatureBase64(sigBase64);
+        tx.setSignatureVerified(verified);
+        walletTransactionRepository.save(tx);
+
+        writeAuditLog(
+                cardUid,
+                principal,
+                "TOPUP",
+                "Nạp " + amount + " VND vào ví thẻ " + cardUid + " (Số dư mới: " + newBalance + " VND, TX #" + txCounter + ", RSA verified)"
+        );
+
+        Map<String, Object> txDto = new LinkedHashMap<>();
+        txDto.put("id", tx.getId());
+        txDto.put("cardUid", cardUid);
+        txDto.put("txType", "TOPUP");
+        txDto.put("txCounter", txCounter);
+        txDto.put("amount", amount);
+        txDto.put("balanceBefore", balanceBefore);
+        txDto.put("balanceAfter", newBalance);
+        txDto.put("txTimestamp", tx.getTxTimestamp().toString());
+        txDto.put("rsaSignature", sigBase64);
+        txDto.put("signatureVerified", verified);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("transaction", txDto);
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
     private Customer resolveOrCreateCustomer(
             String requestedCode,
             String fullName,
@@ -744,6 +850,8 @@ public class StaffCardService {
                 || (customer.getAvatarUrl() != null && !customer.getAvatarUrl().isBlank());
         m.put("hasAvatar", hasAvatar);
         m.put("avatarUrl", customer.getAvatarUrl());
+        m.put("walletBalance", card.getWalletBalance());
+        m.put("txCounter", card.getTxCounter());
         m.put("status", card.getStatus());
         m.put("stationId", station != null ? station.getId() : null);
         m.put("stationName", station != null ? station.getName() : null);
