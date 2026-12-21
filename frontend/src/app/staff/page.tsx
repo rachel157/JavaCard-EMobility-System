@@ -369,7 +369,7 @@ export default function StaffCounterPage() {
     await refreshCounterData(true);
     showToast(
       "success",
-      `Phát hành thẻ ${res.issued.cardUid} cho ${res.issued.fullName} thành công!`
+      `Phát hành thẻ ${res.issued.cardUid} (Mã KH: ${res.issued.customerId}) cho ${res.issued.fullName} thành công!`
     );
   }
 
@@ -772,11 +772,16 @@ export default function StaffCounterPage() {
                 </div>
               </div>
             ) : !card?.isIssued ? (
-              <CardIssuancePanel busy={busy} onIssue={handleIssueCard} />
+              <CardIssuancePanel
+                stationName={snapshot?.stationName ?? null}
+                busy={busy}
+                onIssue={handleIssueCard}
+              />
             ) : (
               <CardSupportPanel
                 card={card}
                 currentCardRecord={snapshot?.currentCardRecord ?? null}
+                stationName={snapshot?.stationName ?? null}
                 prefilledPuk={prefilledPuk}
                 prefillVersion={prefillVersion}
                 busy={busy}

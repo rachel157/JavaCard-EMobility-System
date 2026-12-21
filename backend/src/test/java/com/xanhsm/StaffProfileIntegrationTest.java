@@ -289,6 +289,34 @@ class StaffProfileIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void resolveStationNameAbbrProducesCleanInitialsFromVietnameseStationNames() {
+        Station s1 = new Station();
+        s1.setName("Trạm Xanh-SM Cầu Giấy");
+        s1.setCode("ST-HN-01");
+        assertThat(com.xanhsm.service.StaffCardService.resolveStationNameAbbr(s1)).isEqualTo("CG");
+
+        Station s2 = new Station();
+        s2.setName("Trạm Xanh-SM Hoàn Kiếm");
+        s2.setCode("ST-HN-02");
+        assertThat(com.xanhsm.service.StaffCardService.resolveStationNameAbbr(s2)).isEqualTo("HK");
+
+        Station s3 = new Station();
+        s3.setName("Trạm Xanh-SM Đống Đa");
+        s3.setCode("ST-HN-04");
+        assertThat(com.xanhsm.service.StaffCardService.resolveStationNameAbbr(s3)).isEqualTo("DD");
+
+        Station s4 = new Station();
+        s4.setName("Trạm Xanh-SM Mỹ Đình");
+        s4.setCode("ST-HN-03");
+        assertThat(com.xanhsm.service.StaffCardService.resolveStationNameAbbr(s4)).isEqualTo("MD");
+
+        Station s5 = new Station();
+        s5.setName("Trạm Xanh-SM Hồ Tây");
+        s5.setCode("ST-HN-05");
+        assertThat(com.xanhsm.service.StaffCardService.resolveStationNameAbbr(s5)).isEqualTo("HT");
+    }
+
     private StaffAccount createTestStaff(String username, String rawPassword, String role) {
         Station st = stationRepository.findByCode("ST-HN-01").orElseThrow();
         StaffAccount acc = new StaffAccount();

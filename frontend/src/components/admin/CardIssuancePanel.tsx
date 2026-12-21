@@ -6,7 +6,6 @@ import { AvatarUploader } from "@/components/AvatarUploader";
 import { ApiError } from "@/lib/api";
 import { generateSecurePuk } from "@/lib/puk";
 import {
-  validateCustomerCode,
   validateDob,
   validateFullName,
   validateIdNumber,
@@ -14,7 +13,7 @@ import {
 } from "@/lib/validation";
 
 export interface IssueCardPayload {
-  customerId: string;
+  customerId?: string;
   tier: number;
   fullName: string;
   dob: string;
@@ -23,15 +22,16 @@ export interface IssueCardPayload {
 }
 
 export interface CardIssuancePanelProps {
+  stationName?: string | null;
   busy?: boolean;
   onIssue: (payload: IssueCardPayload, avatarFile: File | null) => Promise<void>;
 }
 
 export function CardIssuancePanel({
+  stationName,
   busy = false,
   onIssue,
 }: CardIssuancePanelProps) {
-  const [customerId, setCustomerId] = useState("");
   const [tier, setTier] = useState<number>(0);
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
@@ -59,9 +59,6 @@ export function CardIssuancePanel({
     setFormError(null);
 
     const errors: Record<string, string> = {};
-    const codeErr = validateCustomerCode(customerId);
-    if (codeErr) errors.customerId = codeErr;
-
     const nameErr = validateFullName(fullName);
     if (nameErr) errors.fullName = nameErr;
 
@@ -84,7 +81,6 @@ export function CardIssuancePanel({
     try {
       await onIssue(
         {
-          customerId: customerId.trim(),
           tier,
           fullName: fullName.trim(),
           dob: dob.trim(),
@@ -93,7 +89,6 @@ export function CardIssuancePanel({
         },
         avatarFile
       );
-      setCustomerId("");
       setTier(0);
       setFullName("");
       setDob("");
@@ -166,33 +161,20 @@ export function CardIssuancePanel({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label
-                htmlFor="issue-customer-id"
-                className="mb-1.5 block text-xs font-semibold text-[#0F172A]"
-              >
-                Mã khách hàng <span className="text-[#EF4444]">*</span>
+              <label className="mb-1.5 block text-xs font-semibold text-[#0F172A]">
+                Mã khách hàng
               </label>
-              <input
-                id="issue-customer-id"
-                type="text"
-                value={customerId}
-                disabled={disabled}
-                placeholder="VD: KH-001"
-                onChange={(e) => {
-                  setCustomerId(e.target.value);
-                  clearFieldError("customerId");
-                }}
-                className={`h-10 w-full rounded-xl border bg-white px-3.5 text-sm text-[#0F172A] transition placeholder:text-[#94A3B8] focus:outline-none disabled:opacity-60 ${
-                  fieldErrors.customerId
-                    ? "border-[#EF4444] focus:border-[#EF4444]"
-                    : "border-[#E2E8F0] focus:border-[#00B5AD]"
-                }`}
-              />
-              {fieldErrors.customerId && (
-                <p className="mt-1 text-xs font-medium text-[#EF4444]">
-                  {fieldErrors.customerId}
-                </p>
-              )}
+              <div className="flex h-10 w-full items-center gap-2 rounded-xl border border-dashed border-[#00B5AD]/40 bg-[#F0FBFA] px-3.5 text-xs font-medium text-[#007F79]">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {stationName
+                    ? `Tự động sinh theo ${stationName}`
+                    : "Tự động sinh theo tên trạm đăng ký"}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-[#64748B]">
+                Hệ thống tự cấp mã theo trạm (VD: KH-CG-0001) hoặc giữ mã cũ nếu CCCD đã tồn tại.
+              </p>
             </div>
 
             <div>

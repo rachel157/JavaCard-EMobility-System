@@ -19,6 +19,9 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     Optional<Customer> findByEmailIgnoreCase(String email);
 
+    @Query("SELECT MAX(c.customerCode) FROM Customer c WHERE c.customerCode LIKE CONCAT(:prefix, '%')")
+    Optional<String> findMaxCustomerCodeByPrefix(@Param("prefix") String prefix);
+
     @Query("SELECT c.id, c.customerCode, c.fullName FROM Customer c WHERE c.id IN :ids")
     List<Object[]> findSummariesByIds(@Param("ids") Collection<Long> ids);
 }

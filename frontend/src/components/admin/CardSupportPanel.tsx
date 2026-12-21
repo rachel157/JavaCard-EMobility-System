@@ -18,7 +18,6 @@ import {
 import { ApiError } from "@/lib/api";
 import { generateSecurePuk } from "@/lib/puk";
 import {
-  validateCustomerCode,
   validateDob,
   validateFullName,
   validateIdNumber,
@@ -28,7 +27,7 @@ import type { CardStatus, IssuedCardRecord } from "@/types/kiosk";
 
 export interface OverwriteCardPayload {
   oldPuk: string;
-  customerId: string;
+  customerId?: string;
   fullName: string;
   dob: string;
   idNumber: string;
@@ -39,6 +38,7 @@ export interface OverwriteCardPayload {
 export interface CardSupportPanelProps {
   card: CardStatus;
   currentCardRecord: IssuedCardRecord | null;
+  stationName?: string | null;
   prefilledPuk?: string;
   prefillVersion?: number;
   busy?: boolean;
@@ -50,6 +50,7 @@ export interface CardSupportPanelProps {
 export function CardSupportPanel({
   card,
   currentCardRecord,
+  stationName,
   prefilledPuk,
   prefillVersion = 0,
   busy = false,
@@ -68,7 +69,6 @@ export function CardSupportPanel({
   const [updatingTier, setUpdatingTier] = useState(false);
 
   const [showOverwriteForm, setShowOverwriteForm] = useState(false);
-  const [ovCustomerId, setOvCustomerId] = useState("");
   const [ovFullName, setOvFullName] = useState("");
   const [ovDob, setOvDob] = useState("");
   const [ovIdNumber, setOvIdNumber] = useState("");
@@ -108,8 +108,6 @@ export function CardSupportPanel({
     setOvFormError(null);
 
     const errors: Record<string, string> = {};
-    const codeErr = validateCustomerCode(ovCustomerId);
-    if (codeErr) errors.customerId = codeErr;
     const nameErr = validateFullName(ovFullName);
     if (nameErr) errors.fullName = nameErr;
     const dobErr = validateDob(ovDob);
@@ -133,14 +131,12 @@ export function CardSupportPanel({
     try {
       await onOverwriteCard({
         oldPuk: resolvedOldPuk,
-        customerId: ovCustomerId.trim(),
         fullName: ovFullName.trim(),
         dob: ovDob.trim(),
         idNumber: ovIdNumber.trim(),
         tier: ovTier,
         puk: ovNewPuk.trim(),
       });
-      setOvCustomerId("");
       setOvFullName("");
       setOvDob("");
       setOvIdNumber("");
@@ -512,22 +508,16 @@ export function CardSupportPanel({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                    Mã KH mới *
+                    Mã KH mới
                   </label>
-                  <input
-                    type="text"
-                    value={ovCustomerId}
-                    disabled={overwriting}
-                    placeholder="VD: KH-NEW01"
-                    onChange={(e) => {
-                      setOvCustomerId(e.target.value);
-                      setOvFieldErrors((p) => ({ ...p, customerId: "" }));
-                    }}
-                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
-                  />
-                  {ovFieldErrors.customerId && (
-                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.customerId}</p>
-                  )}
+                  <div className="flex h-10 w-full items-center gap-2 rounded-xl border border-dashed border-[#00B5AD]/40 bg-[#F0FBFA] px-3.5 text-xs font-medium text-[#007F79]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {stationName
+                        ? `Tự động sinh theo ${stationName}`
+                        : "Tự động sinh theo tên trạm"}
+                    </span>
+                  </div>
                 </div>
 
                 <div>

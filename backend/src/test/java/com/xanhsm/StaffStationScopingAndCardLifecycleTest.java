@@ -408,4 +408,76 @@ class StaffStationScopingAndCardLifecycleTest {
                 .andExpect(jsonPath("$.ok").value(false))
                 .andExpect(jsonPath("$.fieldErrors.stationId").isNotEmpty());
     }
+
+    @Test
+    void issueCardWithoutCustomerIdAutoGeneratesByStationNameAndReusesExistingByIdNumber() throws Exception {
+        Cookie staffCookie = login("nhanvien", "Staff@123"); // ST-HN-01: Trạm Xanh-SM Cầu Giấy -> CG
+
+        // First new customer without customerId -> KH-CG-0001
+        mockMvc.perform(post("/api/card/reset")
+                        .header("X-Kiosk-Side", "admin")
+                        .cookie(staffCookie))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Nguyễn Thị Mai",
+                                  "dob": "15/06/1998",
+                                  "idNumber": "001098111222",
+                                  "tier": 0,
+                                  "puk": "12345678"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.issued.customerId").value("KH-CG-0001"));
+
+        // Second new customer without customerId -> KH-CG-0002
+        mockMvc.perform(post("/api/card/reset")
+                        .header("X-Kiosk-Side", "admin")
+                        .cookie(staffCookie))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": "",
+                                  "fullName": "Lê Văn Hùng",
+                                  "dob": "20/08/1995",
+                                  "idNumber": "001095333444",
+                                  "tier": 1,
+                                  "puk": "87654321"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.issued.customerId").value("KH-CG-0002"));
+
+        // Third card for existing CCCD without customerId -> reuses KH-CG-0001
+        mockMvc.perform(post("/api/card/reset")
+                        .header("X-Kiosk-Side", "admin")
+                        .cookie(staffCookie))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Nguyễn Thị Mai",
+                                  "dob": "15/06/1998",
+                                  "idNumber": "001098111222",
+                                  "tier": 2,
+                                  "puk": "11223344"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.issued.customerId").value("KH-CG-0001"));
+    }
 }

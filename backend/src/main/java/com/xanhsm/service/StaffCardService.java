@@ -181,14 +181,16 @@ public class StaffCardService {
             throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin phát hành thẻ.");
         }
 
-        String code = req.customerId() != null ? req.customerId().trim() : null;
+        String code = req.customerId() != null ? req.customerId().trim() : "";
         String fullName = req.fullName() != null ? req.fullName().trim() : null;
         String dob = req.dob() != null ? req.dob().trim() : null;
         String idNumber = req.idNumber() != null ? req.idNumber().trim() : null;
         String rawPuk = req.puk() != null ? req.puk().trim() : "";
 
         Map<String, String> errors = new LinkedHashMap<>();
-        ValidationRules.validateCustomerCode("customerId", code, errors);
+        if (!code.isEmpty()) {
+            ValidationRules.validateCustomerCode("customerId", code, errors);
+        }
         ValidationRules.validateFullName("fullName", fullName, errors);
         ValidationRules.validateDob("dob", dob, errors);
         ValidationRules.validateIdNumber("idNumber", idNumber, errors);
@@ -205,11 +207,12 @@ public class StaffCardService {
         ValidationRules.throwIfErrors(errors);
 
         int tier = req.tier();
-        Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber);
-
         Station issuingStation = resolveIssuingStation(principal);
+        Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber, issuingStation);
+        String resolvedCode = customer.getCustomerCode();
+
         String nextCardUid = generateStructuredCardUid(issuingStation);
-        String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, code, fullName, dob, idNumber, nextCardUid);
+        String cardUid = cardGateway.issueCard(ADMIN_SIDE, resolvedPuk, tier, resolvedCode, fullName, dob, idNumber, nextCardUid);
         String publicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
         Customer savedCustomer = customerRepository.save(customer);
@@ -233,7 +236,7 @@ public class StaffCardService {
                 cardUid,
                 principal,
                 "ISSUE_CARD",
-                "Phát hành thẻ " + cardUid + " (RSA-1024 + AES-128) cho " + fullName + " (" + code + ") - Hạng " + CardGatewayService.tierName(tier)
+                "Phát hành thẻ " + cardUid + " (RSA-1024 + AES-128) cho " + fullName + " (" + resolvedCode + ") - Hạng " + CardGatewayService.tierName(tier)
         );
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -271,7 +274,7 @@ public class StaffCardService {
             }
         }
 
-        String code = req.customerId() != null ? req.customerId().trim() : null;
+        String code = req.customerId() != null ? req.customerId().trim() : "";
         String fullName = req.fullName() != null ? req.fullName().trim() : null;
         String dob = req.dob() != null ? req.dob().trim() : null;
         String idNumber = req.idNumber() != null ? req.idNumber().trim() : null;
@@ -279,7 +282,9 @@ public class StaffCardService {
         String rawNewPuk = req.puk() != null ? req.puk().trim() : "";
 
         Map<String, String> errors = new LinkedHashMap<>();
-        ValidationRules.validateCustomerCode("customerId", code, errors);
+        if (!code.isEmpty()) {
+            ValidationRules.validateCustomerCode("customerId", code, errors);
+        }
         ValidationRules.validateFullName("fullName", fullName, errors);
         ValidationRules.validateDob("dob", dob, errors);
         ValidationRules.validateIdNumber("idNumber", idNumber, errors);
@@ -308,12 +313,13 @@ public class StaffCardService {
         ValidationRules.throwIfErrors(errors);
 
         int tier = req.tier();
-        Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber);
-
         Station issuingStation = resolveIssuingStation(principal);
+        Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber, issuingStation);
+        String resolvedCode = customer.getCustomerCode();
+
         String newCardUid = generateStructuredCardUid(issuingStation);
         String writtenUid = cardGateway.overwriteCard(
-                ADMIN_SIDE, resolvedOldPuk, resolvedNewPuk, tier, code, fullName, dob, idNumber, newCardUid
+                ADMIN_SIDE, resolvedOldPuk, resolvedNewPuk, tier, resolvedCode, fullName, dob, idNumber, newCardUid
         );
         String newPublicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
@@ -344,7 +350,7 @@ public class StaffCardService {
                 writtenUid,
                 principal,
                 "OVERWRITE_CARD",
-                "Ghi đè thẻ cũ " + oldCardUid + " -> thẻ mới " + writtenUid + " cho " + fullName + " (" + code + ")"
+                "Ghi đè thẻ cũ " + oldCardUid + " -> thẻ mới " + writtenUid + " cho " + fullName + " (" + resolvedCode + ")"
         );
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -572,13 +578,34 @@ public class StaffCardService {
         return adminService.updateVehicle(principal, vehicleId, effectiveReq);
     }
 
-    private Customer resolveOrCreateCustomer(String code, String fullName, String dob, String idNumber) {
-        Optional<Customer> byCode = customerRepository.findByCustomerCode(code);
+    private Customer resolveOrCreateCustomer(
+            String requestedCode,
+            String fullName,
+            String dob,
+            String idNumber,
+            Station issuingStation
+    ) {
         Optional<Customer> byId = customerRepository.findByIdNumber(idNumber);
+        if (requestedCode == null || requestedCode.isEmpty()) {
+            if (byId.isPresent()) {
+                Customer existing = byId.get();
+                existing.setFullName(fullName);
+                existing.setDob(dob);
+                return existing;
+            }
+            Customer customer = new Customer();
+            customer.setCustomerCode(generateStationCustomerCode(issuingStation));
+            customer.setFullName(fullName);
+            customer.setDob(dob);
+            customer.setIdNumber(idNumber);
+            return customer;
+        }
+
+        Optional<Customer> byCode = customerRepository.findByCustomerCode(requestedCode);
 
         if (byCode.isEmpty() && byId.isEmpty()) {
             Customer customer = new Customer();
-            customer.setCustomerCode(code);
+            customer.setCustomerCode(requestedCode);
             customer.setFullName(fullName);
             customer.setDob(dob);
             customer.setIdNumber(idNumber);
@@ -599,6 +626,71 @@ public class StaffCardService {
             conflictErrors.put("idNumber", ERR_DUPLICATE_CONFLICT);
         }
         throw new FieldValidationException(ERR_DUPLICATE_CONFLICT, conflictErrors);
+    }
+
+    /**
+     * Tự sinh mã khách hàng theo tên trạm đăng ký: KH-<VIẾT TẮT TÊN TRẠM>-<0001>
+     * Ví dụ: "Trạm Xanh-SM Cầu Giấy" -> KH-CG-0001, "Trạm Xanh-SM Hoàn Kiếm" -> KH-HK-0001.
+     */
+    private String generateStationCustomerCode(Station station) {
+        if (station != null && station.getId() != null) {
+            stationRepository.findByIdForUpdate(station.getId());
+        }
+        String abbr = resolveStationNameAbbr(station);
+        String prefix = "KH-" + abbr + "-";
+
+        int nextSeq = customerRepository.findMaxCustomerCodeByPrefix(prefix)
+                .filter(c -> c.startsWith(prefix))
+                .map(c -> c.substring(prefix.length()))
+                .filter(tail -> tail.matches("^\\d{4,}$"))
+                .map(Integer::parseInt)
+                .orElse(0) + 1;
+
+        String candidate = prefix + String.format("%04d", nextSeq);
+        while (customerRepository.findByCustomerCode(candidate).isPresent()) {
+            nextSeq++;
+            candidate = prefix + String.format("%04d", nextSeq);
+        }
+        return candidate;
+    }
+
+    public static String resolveStationNameAbbr(Station station) {
+        if (station == null) {
+            return "XSM";
+        }
+        String name = station.getName();
+        if (name != null && !name.isBlank()) {
+            String normalized = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}+", "")
+                    .replace('Đ', 'D')
+                    .replace('đ', 'd')
+                    .toUpperCase(java.util.Locale.ROOT);
+            String[] rawTokens = normalized.split("[^A-Z0-9]+");
+            List<String> meaningful = new ArrayList<>();
+            for (String token : rawTokens) {
+                if (token.isEmpty()
+                        || "TRAM".equals(token)
+                        || "XANH".equals(token)
+                        || "SM".equals(token)
+                        || "XANHSM".equals(token)
+                        || "QUAY".equals(token)) {
+                    continue;
+                }
+                meaningful.add(token);
+            }
+            if (meaningful.size() >= 2) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < Math.min(4, meaningful.size()); i++) {
+                    sb.append(meaningful.get(i).charAt(0));
+                }
+                return sb.toString();
+            }
+            if (meaningful.size() == 1) {
+                String only = meaningful.get(0);
+                return only.substring(0, Math.min(4, only.length()));
+            }
+        }
+        return resolveUnitCode4(station);
     }
 
     private Card findCardForStaff(StaffPrincipal principal, String cardUid) {
