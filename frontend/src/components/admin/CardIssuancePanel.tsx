@@ -22,13 +22,11 @@ export interface IssueCardPayload {
 }
 
 export interface CardIssuancePanelProps {
-  stationName?: string | null;
   busy?: boolean;
   onIssue: (payload: IssueCardPayload, avatarFile: File | null) => Promise<void>;
 }
 
 export function CardIssuancePanel({
-  stationName,
   busy = false,
   onIssue,
 }: CardIssuancePanelProps) {
@@ -160,23 +158,6 @@ export function CardIssuancePanel({
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-[#0F172A]">
-                Mã khách hàng
-              </label>
-              <div className="flex h-10 w-full items-center gap-2 rounded-xl border border-dashed border-[#00B5AD]/40 bg-[#F0FBFA] px-3.5 text-xs font-medium text-[#007F79]">
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  {stationName
-                    ? `Tự động sinh theo ${stationName}`
-                    : "Tự động sinh theo tên trạm đăng ký"}
-                </span>
-              </div>
-              <p className="mt-1 text-[11px] text-[#64748B]">
-                Hệ thống tự cấp mã theo trạm (VD: KH-CG-0001) hoặc giữ mã cũ nếu CCCD đã tồn tại.
-              </p>
-            </div>
-
             <div>
               <label
                 htmlFor="issue-tier"

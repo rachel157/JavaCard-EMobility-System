@@ -29,5 +29,9 @@ public interface CardRepository extends JpaRepository<Card, String> {
 
     List<Card> findByCustomerIdAndStatusNotOrderByIssuedAtDesc(Long customerId, String status);
 
+    boolean existsByCustomerIdAndStatus(Long customerId, String status);
+
+    boolean existsByCustomerIdAndStatusAndCardUidNot(Long customerId, String status, String cardUid);
+
     long countByStatus(String status);
 }

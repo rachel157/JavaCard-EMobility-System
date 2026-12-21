@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -132,6 +133,10 @@ class StaffAdminIntegrationTest {
                 .andReturn();
 
         String uid1 = readData(issue1).path("issued").path("cardUid").asText();
+
+        // Revoke 1st active card before reissuing 2nd card for SAME customerId + SAME idNumber (max 1 ACTIVE card per customer)
+        mockMvc.perform(delete("/api/staff/cards/" + uid1).cookie(staffCookie))
+                .andExpect(status().isOk());
 
         // Reset blank card and issue 2nd card for SAME customerId + SAME idNumber -> reuses Customer
         mockMvc.perform(post("/api/card/reset")

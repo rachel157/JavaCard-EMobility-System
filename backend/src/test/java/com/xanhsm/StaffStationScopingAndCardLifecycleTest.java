@@ -432,7 +432,7 @@ class StaffStationScopingAndCardLifecycleTest {
                         .cookie(staffCookie))
                 .andExpect(status().isOk());
 
-        mockMvc.perform(post("/api/staff/issue")
+        MvcResult firstRes = mockMvc.perform(post("/api/staff/issue")
                         .cookie(staffCookie)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -446,7 +446,10 @@ class StaffStationScopingAndCardLifecycleTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
-                .andExpect(jsonPath("$.data.issued.customerId").value("KH-CG-0001"));
+                .andExpect(jsonPath("$.data.issued.customerId").value("KH-CG-0001"))
+                .andReturn();
+        String firstCardUid = objectMapper.readTree(firstRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("issued").path("cardUid").asText();
 
         // Second new customer without customerId -> KH-CG-0002
         mockMvc.perform(post("/api/card/reset")
@@ -471,10 +474,29 @@ class StaffStationScopingAndCardLifecycleTest {
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.data.issued.customerId").value("KH-CG-0002"));
 
-        // Third card for existing CCCD without customerId -> reuses KH-CG-0001
+        // Issuing another card for existing CCCD while first card is still ACTIVE -> rejected (max 1 ACTIVE card)
         mockMvc.perform(post("/api/card/reset")
                         .header("X-Kiosk-Side", "admin")
                         .cookie(staffCookie))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Nguyễn Thị Mai",
+                                  "dob": "15/06/1998",
+                                  "idNumber": "001098111222",
+                                  "tier": 2,
+                                  "puk": "11223344"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.idNumber").isNotEmpty());
+
+        // After revoking/deleting the first card, issuing a new card for the same CCCD succeeds and reuses KH-CG-0001
+        mockMvc.perform(delete("/api/staff/cards/" + firstCardUid).cookie(staffCookie))
                 .andExpect(status().isOk());
 
         mockMvc.perform(post("/api/staff/issue")

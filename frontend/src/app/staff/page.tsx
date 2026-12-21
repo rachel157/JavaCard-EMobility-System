@@ -798,11 +798,7 @@ export default function StaffCounterPage() {
                 </div>
               </div>
             ) : !card?.isIssued ? (
-              <CardIssuancePanel
-                stationName={snapshot?.stationName ?? null}
-                busy={busy}
-                onIssue={handleIssueCard}
-              />
+              <CardIssuancePanel busy={busy} onIssue={handleIssueCard} />
             ) : (
               <CardSupportPanel
                 card={card}

@@ -215,6 +215,12 @@ public class StaffCardService {
         int tier = req.tier();
         Station issuingStation = resolveIssuingStation(principal);
         Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber, issuingStation);
+        if (customer.getId() != null && cardRepository.existsByCustomerIdAndStatus(customer.getId(), STATUS_ACTIVE)) {
+            throw new FieldValidationException(
+                    "idNumber",
+                    "Khách hàng này đang có thẻ hoạt động. Vui lòng thu hồi/xóa hoặc ghi đè thẻ cũ trước khi cấp thẻ mới."
+            );
+        }
         String resolvedCode = customer.getCustomerCode();
 
         String nextCardUid = generateStructuredCardUid(issuingStation);
@@ -321,6 +327,14 @@ public class StaffCardService {
         int tier = req.tier();
         Station issuingStation = resolveIssuingStation(principal);
         Customer customer = resolveOrCreateCustomer(code, fullName, dob, idNumber, issuingStation);
+        if (customer.getId() != null && (oldCardUid.isEmpty()
+                ? cardRepository.existsByCustomerIdAndStatus(customer.getId(), STATUS_ACTIVE)
+                : cardRepository.existsByCustomerIdAndStatusAndCardUidNot(customer.getId(), STATUS_ACTIVE, oldCardUid))) {
+            throw new FieldValidationException(
+                    "idNumber",
+                    "Khách hàng này đang có thẻ hoạt động khác. Vui lòng thu hồi/xóa thẻ cũ trước khi ghi đè."
+            );
+        }
         String resolvedCode = customer.getCustomerCode();
 
         String newCardUid = generateStructuredCardUid(issuingStation);
