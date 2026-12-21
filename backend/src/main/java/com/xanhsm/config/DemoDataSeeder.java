@@ -127,11 +127,14 @@ public class DemoDataSeeder implements ApplicationRunner {
         return staffAccountRepository.findByUsername(username).orElseGet(() -> {
             StaffAccount acc = new StaffAccount();
             acc.setUsername(username);
+            acc.setStaffCode("TMP-" + java.util.UUID.randomUUID().toString().substring(0, 12));
             acc.setPasswordHash(passwordEncoder.encode(rawPassword));
             acc.setFullName(fullName);
             acc.setRole("STAFF");
             acc.setStation(station);
             acc.setActive(true);
+            acc = staffAccountRepository.saveAndFlush(acc);
+            acc.setStaffCode("NV-" + String.format("%04d", acc.getId()));
             return staffAccountRepository.save(acc);
         });
     }
