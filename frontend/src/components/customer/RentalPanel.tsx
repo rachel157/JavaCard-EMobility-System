@@ -3,10 +3,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowLeftRight,
   BatteryCharging,
   Bike,
   CheckCircle2,
   Clock,
+  Leaf,
   Loader2,
   Lock,
   Receipt,
@@ -32,6 +34,12 @@ export interface RentalPanelProps {
   onRefresh: () => Promise<void>;
   onRent: (vehicleId: string, batterySerial: string) => Promise<void>;
   onReturn: (dockLocked: boolean, dockBatterySerial: string) => Promise<void>;
+  onSwapBattery: (
+    oldBatterySerial: string,
+    newBatterySerial: string,
+    returnedSoc: number
+  ) => Promise<void>;
+  onRedeemPoints: (points: number) => Promise<void>;
   onCloseReceipt: () => void;
 }
 
@@ -102,6 +110,8 @@ export function RentalPanel({
   onRefresh,
   onRent,
   onReturn,
+  onSwapBattery,
+  onRedeemPoints,
   onCloseReceipt,
 }: RentalPanelProps) {
   const isAuthenticated = Boolean(card?.authenticated);
@@ -113,12 +123,22 @@ export function RentalPanel({
   );
   const [rentingVehicleId, setRentingVehicleId] = useState<string | null>(null);
   const [returning, setReturning] = useState(false);
+  const [swapping, setSwapping] = useState(false);
+  const [redeeming, setRedeeming] = useState(false);
+  const [showRedeem, setShowRedeem] = useState(false);
+  const [redeemPointsInput, setRedeemPointsInput] = useState("10");
+  const [swapOldBattery, setSwapOldBattery] = useState(
+    rental?.batterySerial ?? ""
+  );
+  const [swapNewBattery, setSwapNewBattery] = useState("");
+  const [swapSoc, setSwapSoc] = useState(20);
   const [actionError, setActionError] = useState<string | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
     if (rental?.renting && rental.batterySerial) {
       setSelectedBattery(rental.batterySerial);
+      setSwapOldBattery(rental.batterySerial);
       setDockLocked(true);
       setActionError(null);
     }
@@ -207,7 +227,50 @@ export function RentalPanel({
     }
   }
 
-  const isDisabled = busy || returning || rentingVehicleId !== null;
+  async function handleSwapSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setActionError(null);
+    setSwapping(true);
+    try {
+      await onSwapBattery(swapOldBattery.trim(), swapNewBattery.trim(), swapSoc);
+      setSwapNewBattery("");
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setActionError(err.message);
+      } else {
+        setActionError("Không thể đổi pin lúc này. Vui lòng kiểm tra lại.");
+      }
+    } finally {
+      setSwapping(false);
+    }
+  }
+
+  async function handleRedeemSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setActionError(null);
+    const pts = Number(redeemPointsInput);
+    if (!Number.isInteger(pts) || pts <= 0) {
+      setActionError("Vui lòng nhập số Eco-Points hợp lệ (> 0).");
+      return;
+    }
+    setRedeeming(true);
+    try {
+      await onRedeemPoints(pts);
+      setShowRedeem(false);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setActionError(err.message);
+      } else {
+        setActionError("Không thể đổi Eco-Points lúc này.");
+      }
+    } finally {
+      setRedeeming(false);
+    }
+  }
+
+  const ecoPoints = card?.ecoPoints ?? 0;
+  const isDisabled =
+    busy || returning || swapping || redeeming || rentingVehicleId !== null;
 
   return (
     <div className="space-y-5">
@@ -349,6 +412,27 @@ export function RentalPanel({
                 <span>Ví thẻ: {formatVnd(card.walletBalance)}</span>
               </span>
             )}
+
+            {card && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#10B981]/35 bg-[#ECFDF5] px-3 py-1 text-xs font-bold text-[#065F46]">
+                <Leaf className="h-3.5 w-3.5 text-[#10B981]" />
+                <span>Eco-Points: {ecoPoints.toLocaleString("vi-VN")} điểm</span>
+                {ecoPoints > 0 && (
+                  <button
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => {
+                      setRedeemPointsInput(String(ecoPoints));
+                      setShowRedeem((prev) => !prev);
+                      setActionError(null);
+                    }}
+                    className="ml-1 rounded-full bg-[#10B981] px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-[#059669] disabled:opacity-50"
+                  >
+                    Đổi sang ví
+                  </button>
+                )}
+              </span>
+            )}
           </div>
 
           <button
@@ -361,6 +445,50 @@ export function RentalPanel({
             <span>Làm mới</span>
           </button>
         </div>
+
+        {showRedeem && ecoPoints > 0 && (
+          <form
+            onSubmit={handleRedeemSubmit}
+            className="mt-4 flex flex-wrap items-end gap-3 rounded-xl border border-[#10B981]/35 bg-[#ECFDF5]/60 p-3.5"
+          >
+            <div className="min-w-[160px] flex-1">
+              <label
+                htmlFor="redeem-eco-points"
+                className="mb-1 block text-xs font-semibold text-[#065F46]"
+              >
+                Số Eco-Points muốn đổi (1 điểm = 500 đ)
+              </label>
+              <input
+                id="redeem-eco-points"
+                type="number"
+                min={1}
+                max={ecoPoints}
+                value={redeemPointsInput}
+                disabled={isDisabled}
+                onChange={(e) => setRedeemPointsInput(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[#10B981]/40 bg-white px-3 text-sm font-semibold text-[#0F172A] focus:border-[#059669] focus:outline-none"
+              />
+            </div>
+            <div className="text-xs font-semibold text-[#065F46]">
+              Quy đổi:{" "}
+              <span className="text-sm font-bold text-[#059669]">
+                +{formatVnd(Math.max(0, Number(redeemPointsInput) || 0) * 500)}
+              </span>
+            </div>
+            <button
+              type="submit"
+              disabled={isDisabled}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#10B981] px-4 text-xs font-semibold text-white transition hover:bg-[#059669] disabled:opacity-60"
+            >
+              {redeeming ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Leaf className="h-3.5 w-3.5" />
+              )}
+              <span>Đổi sang ví (RSA)</span>
+            </button>
+          </form>
+        )}
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="rounded-xl border border-[#E2E8F0] bg-[#F5F7F9]/70 px-4 py-3">
@@ -395,7 +523,133 @@ export function RentalPanel({
 
       {/* Renting View vs Fleet Selection View */}
       {isRenting ? (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs sm:p-6">
+        <div className="space-y-5">
+          {/* Quick Battery Swap Card */}
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#10B981]">
+                  <ArrowLeftRight className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-[#0F172A]">
+                    Đổi pin nhanh tại trạm
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Đối chiếu mã seri pin trên chip • Pin trả ≥ 15% nhận ngay +10 Eco-Points
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDisabled}
+                onClick={() =>
+                  setSwapNewBattery(
+                    `BAT-2026-${Math.floor(1000 + Math.random() * 9000)}`
+                  )
+                }
+                className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#0F172A] transition hover:border-[#00B5AD] hover:text-[#007F79] disabled:opacity-50"
+              >
+                Tạo mã pin mới
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSwapSubmit}
+              className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
+            >
+              <div>
+                <label
+                  htmlFor="swap-old-battery"
+                  className="mb-1 block text-xs font-semibold text-[#0F172A]"
+                >
+                  Mã seri pin cũ (đối chiếu chip)
+                </label>
+                <input
+                  id="swap-old-battery"
+                  type="text"
+                  required
+                  value={swapOldBattery}
+                  disabled={isDisabled}
+                  onChange={(e) => {
+                    setSwapOldBattery(e.target.value);
+                    setActionError(null);
+                  }}
+                  className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="swap-new-battery"
+                  className="mb-1 block text-xs font-semibold text-[#0F172A]"
+                >
+                  Mã seri pin mới (tại tủ sạc)
+                </label>
+                <input
+                  id="swap-new-battery"
+                  type="text"
+                  required
+                  placeholder="VD: BAT-2026-8801"
+                  value={swapNewBattery}
+                  disabled={isDisabled}
+                  onChange={(e) => {
+                    setSwapNewBattery(e.target.value);
+                    setActionError(null);
+                  }}
+                  className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="swap-returned-soc"
+                  className="mb-1 flex items-center justify-between text-xs font-semibold text-[#0F172A]"
+                >
+                  <span>Pin trả lại: {swapSoc}%</span>
+                  <span
+                    className={
+                      swapSoc >= 15 ? "text-[#10B981]" : "text-[#D97706]"
+                    }
+                  >
+                    {swapSoc >= 15 ? "+10 Eco-Points" : "0 điểm (<15%)"}
+                  </span>
+                </label>
+                <input
+                  id="swap-returned-soc"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={swapSoc}
+                  disabled={isDisabled}
+                  onChange={(e) => setSwapSoc(Number(e.target.value))}
+                  className="mt-2 h-2 w-full cursor-pointer accent-[#10B981]"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <button
+                  type="submit"
+                  disabled={isDisabled || !swapNewBattery.trim()}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-white shadow-xs transition hover:bg-[#059669] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {swapping ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Đang đổi pin trên chip...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowLeftRight className="h-4 w-4" />
+                      <span>Xác nhận đổi pin</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#E6F8F7] px-4 py-3.5">
             <div className="flex items-center gap-2.5 text-[#007F79]">
               <Clock className="h-5 w-5 text-[#00B5AD]" />
@@ -471,6 +725,7 @@ export function RentalPanel({
               )}
             </button>
           </form>
+        </div>
         </div>
       ) : (
         <div className="space-y-4">

@@ -30,6 +30,7 @@ export interface CardStatus {
   avatarUrl?: string | null;
   walletBalance?: number;
   txCounter?: number;
+  ecoPoints?: number;
   tier: number;
   tierName: string;
   discountPercent: number;
@@ -138,6 +139,7 @@ export interface IssuedCardRecord {
   avatarUrl?: string | null;
   walletBalance?: number;
   txCounter?: number;
+  ecoPoints?: number;
   status: string;
   stationId?: number | null;
   stationName?: string | null;
@@ -271,6 +273,7 @@ export interface CustomerAppCard {
   pinTries: number;
   walletBalance?: number;
   txCounter?: number;
+  ecoPoints?: number;
   status: string;
   issuedAt: string | null;
 }
@@ -300,12 +303,13 @@ export interface CustomerAppStats {
   totalSpent: number;
   totalSaved: number;
   totalWalletBalance?: number;
+  totalEcoPoints?: number;
 }
 
 export interface WalletTransactionItem {
   id: number;
   cardUid: string;
-  txType: "TOPUP" | "PAY_RENTAL" | string;
+  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | string;
   txCounter: number;
   amount: number;
   balanceBefore: number;

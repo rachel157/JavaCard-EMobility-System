@@ -32,6 +32,26 @@ interface ReturnVehicleResponse {
   state: KioskState;
 }
 
+interface SwapBatteryResponse {
+  earnedPoints: number;
+  ecoPoints: number;
+  newBatterySerial: string;
+  returnedSoc: number;
+  state: KioskState;
+}
+
+interface RedeemPointsResponse {
+  transaction: {
+    pointsRedeemed: number;
+    creditedVnd: number;
+    newBalance: number;
+    remainingPoints: number;
+    txCounter: number;
+    signatureVerified: boolean;
+  };
+  state: KioskState;
+}
+
 export default function CustomerKioskPage() {
   const [state, setState] = useState<KioskState | null>(null);
   const [selectedReader, setSelectedReader] = useState("");
@@ -335,6 +355,40 @@ export default function CustomerKioskPage() {
     showToast("success", "Trả xe và thanh toán thành công!");
   }
 
+  async function handleSwapBattery(
+    oldBatterySerial: string,
+    newBatterySerial: string,
+    returnedSoc: number
+  ) {
+    const res = await apiRequest<SwapBatteryResponse>(
+      "customer",
+      "POST",
+      "/api/rental/swap-battery",
+      { oldBatterySerial, newBatterySerial, returnedSoc }
+    );
+    applyState(res.state);
+    showToast(
+      "success",
+      res.earnedPoints > 0
+        ? `Đổi pin thành công sang ${res.newBatterySerial}! Cộng +${res.earnedPoints} Eco-Points.`
+        : `Đổi pin thành công sang ${res.newBatterySerial} (Pin trả ${res.returnedSoc}% < 15%, +0 Eco-Points).`
+    );
+  }
+
+  async function handleRedeemPoints(points: number) {
+    const res = await apiRequest<RedeemPointsResponse>(
+      "customer",
+      "POST",
+      "/api/rental/redeem-points",
+      { points }
+    );
+    applyState(res.state);
+    showToast(
+      "success",
+      `Đã đổi ${res.transaction.pointsRedeemed} Eco-Points sang +${res.transaction.creditedVnd.toLocaleString("vi-VN")} đ vào ví (RSA hợp lệ, TX #${res.transaction.txCounter}).`
+    );
+  }
+
   const card = state?.card ?? null;
   const info = state?.info ?? null;
   const rental = state?.rental ?? null;
@@ -619,6 +673,8 @@ export default function CustomerKioskPage() {
             onRefresh={() => fetchState(false)}
             onRent={handleRent}
             onReturn={handleReturn}
+            onSwapBattery={handleSwapBattery}
+            onRedeemPoints={handleRedeemPoints}
             onCloseReceipt={() => setReceipt(null)}
           />
         ) : !card.authenticated ? (

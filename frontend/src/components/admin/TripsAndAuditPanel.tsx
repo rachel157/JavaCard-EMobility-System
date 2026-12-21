@@ -68,6 +68,10 @@ function formatActionLabel(action: string): string {
       return "Trả xe điện";
     case "TOPUP":
       return "Nạp tiền ví thẻ";
+    case "SWAP_BATTERY":
+      return "Đổi pin nhanh";
+    case "REDEEM_ECO":
+      return "Đổi Eco-Points sang ví";
     case "CREATE_STATION":
       return "Thêm trạm mới";
     case "UPDATE_STATION":
