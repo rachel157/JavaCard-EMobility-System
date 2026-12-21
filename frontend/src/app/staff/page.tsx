@@ -46,7 +46,14 @@ type StaffTab = "cards" | "fleet";
 
 interface IssueCardResponse {
   issued: IssuedCardRecord;
+  issuedPukOnce?: string;
   state: KioskState;
+  admin: StaffSnapshot;
+}
+
+interface ResetPukResponse {
+  cardUid: string;
+  newPukOnce: string;
   admin: StaffSnapshot;
 }
 
@@ -77,6 +84,11 @@ export default function StaffCounterPage() {
   const [issuedBanner, setIssuedBanner] = useState<IssuedCardRecord | null>(
     null
   );
+  const [oneTimePuk, setOneTimePuk] = useState<{
+    cardUid: string;
+    puk: string;
+    label: string;
+  } | null>(null);
   const [prefilledPuk, setPrefilledPuk] = useState("");
   const [prefillVersion, setPrefillVersion] = useState(0);
   const [avatarVersion, setAvatarVersion] = useState(1);
@@ -371,8 +383,15 @@ export default function StaffCounterPage() {
     applyKioskState(nextState);
     setSnapshot(res.admin);
     setIssuedBanner(res.issued);
-    setPrefilledPuk(res.issued.puk);
-    setPrefillVersion((v) => v + 1);
+    if (res.issuedPukOnce) {
+      setOneTimePuk({
+        cardUid: res.issued.cardUid,
+        puk: res.issuedPukOnce,
+        label: `Mã PUK cấp 1 lần cho thẻ ${res.issued.cardUid} (${res.issued.fullName})`,
+      });
+      setPrefilledPuk(res.issuedPukOnce);
+      setPrefillVersion((v) => v + 1);
+    }
     await refreshCounterData(true);
     showToast(
       "success",
@@ -381,20 +400,19 @@ export default function StaffCounterPage() {
   }
 
   async function handleTopUpWallet(
-    amount: number,
-    puk: string
+    amount: number
   ): Promise<WalletTransactionItem> {
     const res = await apiRequest<TopUpWalletResponse>(
       "admin",
       "POST",
       "/api/staff/topup",
-      { amount, puk }
+      { amount }
     );
     applyKioskState(res.state);
     setSnapshot(res.admin);
     showToast(
       "success",
-      `Đã nạp ${amount.toLocaleString("vi-VN")}₫ vào ví thẻ (TX #${res.transaction.txCounter} · RSA-1024 hợp lệ).`
+      `Đã nạp ${amount.toLocaleString("vi-VN")}₫ vào ví thẻ (TX #${res.transaction.txCounter} · Xác thực 2 chiều RSA-1024).`
     );
     return res.transaction;
   }
@@ -414,12 +432,33 @@ export default function StaffCounterPage() {
     );
   }
 
-  async function handleUpdateTier(tier: number, puk: string) {
+  async function handleResetPuk(cardUid: string, staffPassword: string) {
+    const res = await apiRequest<ResetPukResponse>(
+      "admin",
+      "POST",
+      `/api/staff/cards/${encodeURIComponent(cardUid)}/reset-puk`,
+      { staffPassword }
+    );
+    setSnapshot(res.admin);
+    setOneTimePuk({
+      cardUid: res.cardUid,
+      puk: res.newPukOnce,
+      label: `Mã PUK mới cấp lại 1 lần cho thẻ ${res.cardUid}`,
+    });
+    setPrefilledPuk(res.newPukOnce);
+    setPrefillVersion((v) => v + 1);
+    showToast(
+      "success",
+      `Đã cấp lại mã PUK mới cho thẻ ${res.cardUid}. Vui lòng ghi lại ngay — chỉ hiển thị 1 lần!`
+    );
+  }
+
+  async function handleUpdateTier(tier: number) {
     const res = await apiRequest<StaffCardActionResponse>(
       "admin",
       "POST",
       "/api/staff/tier",
-      { tier, puk }
+      { tier }
     );
     applyKioskState(res.state);
     setSnapshot(res.admin);
@@ -436,8 +475,15 @@ export default function StaffCounterPage() {
     applyKioskState(res.state);
     setSnapshot(res.admin);
     setIssuedBanner(res.issued);
-    setPrefilledPuk(res.issued.puk);
-    setPrefillVersion((v) => v + 1);
+    if (res.issuedPukOnce) {
+      setOneTimePuk({
+        cardUid: res.issued.cardUid,
+        puk: res.issuedPukOnce,
+        label: `Mã PUK cấp 1 lần cho thẻ mới ${res.issued.cardUid} (${res.issued.fullName})`,
+      });
+      setPrefilledPuk(res.issuedPukOnce);
+      setPrefillVersion((v) => v + 1);
+    }
     await refreshCounterData(true);
     showToast(
       "success",
@@ -698,6 +744,41 @@ export default function StaffCounterPage() {
               </div>
             </section>
 
+            {oneTimePuk && (
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-[#F59E0B]/50 bg-[#FFFBEB] px-5 py-4">
+                <div>
+                  <p className="text-xs font-bold text-[#92400E]">
+                    {oneTimePuk.label}
+                  </p>
+                  <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#B45309]">
+                    <span>Mã PUK (chỉ hiển thị 1 lần duy nhất, DB lưu BCrypt 1 chiều, KHÔNG lưu trên chip):</span>
+                    <span className="rounded-lg bg-white px-3 py-1 font-mono text-base font-extrabold tracking-widest text-[#0F172A] ring-1 ring-[#F59E0B]/40">
+                      {oneTimePuk.puk}
+                    </span>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(oneTimePuk.puk);
+                      showToast("info", "Đã sao chép mã PUK.");
+                    }}
+                    className="inline-flex h-9 items-center rounded-xl bg-[#D97706] px-3.5 text-xs font-semibold text-white transition hover:bg-[#B45309]"
+                  >
+                    Sao chép PUK
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOneTimePuk(null)}
+                    className="inline-flex h-9 items-center rounded-xl border border-[#F59E0B]/40 bg-white px-3.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+                  >
+                    Đã lưu / Đóng
+                  </button>
+                </div>
+              </div>
+            )}
+
             {issuedBanner && (
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#10B981]/30 bg-[#ECFDF5] px-5 py-4">
                 <div className="flex items-start gap-3">
@@ -820,11 +901,7 @@ export default function StaffCounterPage() {
               avatarVersion={avatarVersion}
               busy={busy}
               showStationColumn={!user.stationId}
-              onFillPuk={(puk) => {
-                setPrefilledPuk(puk);
-                setPrefillVersion((v) => v + 1);
-                showToast("info", "Đã điền sẵn mã mở khóa (PUK) vào biểu mẫu.");
-              }}
+              onResetPuk={handleResetPuk}
               onPlugCard={(cardUid) => void handlePlugCardFromList(cardUid)}
               onLockCard={handleLockCard}
               onUnlockCard={handleUnlockCard}

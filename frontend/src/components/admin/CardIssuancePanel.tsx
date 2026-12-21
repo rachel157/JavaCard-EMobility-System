@@ -1,15 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertCircle, CreditCard, Eye, EyeOff, Loader2, Sparkles } from "lucide-react";
+import { AlertCircle, CreditCard, Loader2 } from "lucide-react";
 import { AvatarUploader } from "@/components/AvatarUploader";
 import { ApiError } from "@/lib/api";
-import { generateSecurePuk } from "@/lib/puk";
 import {
   validateDob,
   validateFullName,
   validateIdNumber,
-  validatePuk,
 } from "@/lib/validation";
 
 export interface IssueCardPayload {
@@ -18,7 +16,6 @@ export interface IssueCardPayload {
   fullName: string;
   dob: string;
   idNumber: string;
-  puk: string;
 }
 
 export interface CardIssuancePanelProps {
@@ -34,8 +31,6 @@ export function CardIssuancePanel({
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [idNumber, setIdNumber] = useState("");
-  const [puk, setPuk] = useState("");
-  const [showPuk, setShowPuk] = useState(false);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
 
@@ -66,9 +61,6 @@ export function CardIssuancePanel({
     const idErr = validateIdNumber(idNumber);
     if (idErr) errors.idNumber = idErr;
 
-    const pukErr = validatePuk(puk);
-    if (pukErr) errors.puk = pukErr;
-
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       return;
@@ -83,7 +75,6 @@ export function CardIssuancePanel({
           fullName: fullName.trim(),
           dob: dob.trim(),
           idNumber: idNumber.trim(),
-          puk: puk.trim(),
         },
         avatarFile
       );
@@ -91,7 +82,6 @@ export function CardIssuancePanel({
       setFullName("");
       setDob("");
       setIdNumber("");
-      setPuk("");
       setAvatarFile(null);
       setAvatarPreview(null);
     } catch (err) {
@@ -122,7 +112,7 @@ export function CardIssuancePanel({
               Phát hành thẻ thành viên mới
             </h2>
             <p className="text-xs text-[#64748B]">
-              Điền thông tin khách hàng và mã mở khóa (PUK) để kích hoạt thẻ chưa phát hành.
+              Hệ thống tự nạp Issuer RSA Public Key lên thẻ và sinh mã PUK ngẫu nhiên (lưu BCrypt 1 chiều trên Server, hiển thị 1 lần).
             </p>
           </div>
         </div>
@@ -277,62 +267,6 @@ export function CardIssuancePanel({
               {fieldErrors.idNumber && (
                 <p className="mt-1 text-xs font-medium text-[#EF4444]">
                   {fieldErrors.idNumber}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="issue-puk"
-                className="mb-1.5 block text-xs font-semibold text-[#0F172A]"
-              >
-                Mã mở khóa (PUK) <span className="text-[#EF4444]">*</span>
-              </label>
-              <div className="flex gap-2">
-                <div className="relative min-w-0 flex-1">
-                  <input
-                    id="issue-puk"
-                    type={showPuk ? "text" : "password"}
-                    inputMode="numeric"
-                    maxLength={8}
-                    value={puk}
-                    disabled={disabled}
-                    placeholder="8 chữ số"
-                    onChange={(e) => {
-                      setPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
-                      clearFieldError("puk");
-                    }}
-                    className={`h-10 w-full rounded-xl border bg-white pr-9 pl-3.5 font-mono text-sm tracking-wider text-[#0F172A] transition placeholder:font-sans placeholder:tracking-normal placeholder:text-[#94A3B8] focus:outline-none disabled:opacity-60 ${
-                      fieldErrors.puk
-                        ? "border-[#EF4444] focus:border-[#EF4444]"
-                        : "border-[#E2E8F0] focus:border-[#00B5AD]"
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    aria-label={showPuk ? "Ẩn mã PUK" : "Hiện mã PUK"}
-                    onClick={() => setShowPuk((v) => !v)}
-                    className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-[#64748B] hover:text-[#007F79]"
-                  >
-                    {showPuk ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setPuk(generateSecurePuk());
-                    clearFieldError("puk");
-                  }}
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-[#00B5AD]/40 bg-[#E6F8F7] px-3 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-60"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Tạo mã ngẫu nhiên</span>
-                </button>
-              </div>
-              {fieldErrors.puk && (
-                <p className="mt-1 text-xs font-medium text-[#EF4444]">
-                  {fieldErrors.puk}
                 </p>
               )}
             </div>

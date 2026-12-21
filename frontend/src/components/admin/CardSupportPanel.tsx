@@ -4,12 +4,8 @@ import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   Award,
-  Eye,
-  EyeOff,
-  KeyRound,
   Loader2,
   RefreshCcw,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Unlock,
@@ -17,7 +13,6 @@ import {
   Wallet,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
-import { generateSecurePuk } from "@/lib/puk";
 import {
   validateDob,
   validateFullName,
@@ -31,13 +26,11 @@ import type {
 } from "@/types/kiosk";
 
 export interface OverwriteCardPayload {
-  oldPuk: string;
   customerId?: string;
   fullName: string;
   dob: string;
   idNumber: string;
   tier: number;
-  puk: string;
 }
 
 export interface CardSupportPanelProps {
@@ -48,8 +41,8 @@ export interface CardSupportPanelProps {
   prefillVersion?: number;
   busy?: boolean;
   onUnblockPin: (puk: string) => Promise<void>;
-  onUpdateTier: (tier: number, puk: string) => Promise<void>;
-  onTopUpWallet?: (amount: number, puk: string) => Promise<WalletTransactionItem | void>;
+  onUpdateTier: (tier: number) => Promise<void>;
+  onTopUpWallet?: (amount: number) => Promise<WalletTransactionItem | void>;
   onOverwriteCard?: (payload: OverwriteCardPayload) => Promise<void>;
 }
 
@@ -65,18 +58,15 @@ export function CardSupportPanel({
   onTopUpWallet,
   onOverwriteCard,
 }: CardSupportPanelProps) {
-  const [showBannerPuk, setShowBannerPuk] = useState(false);
   const [unblockPuk, setUnblockPuk] = useState("");
   const [unblockError, setUnblockError] = useState<string | null>(null);
   const [unblocking, setUnblocking] = useState(false);
 
   const [newTier, setNewTier] = useState<number>(card.tier);
-  const [tierPuk, setTierPuk] = useState("");
   const [tierError, setTierError] = useState<string | null>(null);
   const [updatingTier, setUpdatingTier] = useState(false);
 
   const [topUpAmount, setTopUpAmount] = useState<string>("50000");
-  const [topUpPuk, setTopUpPuk] = useState("");
   const [topUpError, setTopUpError] = useState<string | null>(null);
   const [toppingUp, setToppingUp] = useState(false);
   const [lastTopUpTx, setLastTopUpTx] = useState<WalletTransactionItem | null>(null);
@@ -86,8 +76,6 @@ export function CardSupportPanel({
   const [ovDob, setOvDob] = useState("");
   const [ovIdNumber, setOvIdNumber] = useState("");
   const [ovTier, setOvTier] = useState<number>(0);
-  const [ovNewPuk, setOvNewPuk] = useState("");
-  const [ovOldPuk, setOvOldPuk] = useState("");
   const [ovFieldErrors, setOvFieldErrors] = useState<Record<string, string>>({});
   const [ovFormError, setOvFormError] = useState<string | null>(null);
   const [overwriting, setOverwriting] = useState(false);
@@ -99,25 +87,9 @@ export function CardSupportPanel({
   useEffect(() => {
     if (prefilledPuk) {
       setUnblockPuk(prefilledPuk);
-      setTierPuk(prefilledPuk);
-      setTopUpPuk(prefilledPuk);
-      setOvOldPuk(prefilledPuk);
       setUnblockError(null);
-      setTierError(null);
-      setTopUpError(null);
     }
   }, [prefilledPuk, prefillVersion]);
-
-  function handleQuickFillPuk() {
-    if (!currentCardRecord?.puk) return;
-    setUnblockPuk(currentCardRecord.puk);
-    setTierPuk(currentCardRecord.puk);
-    setTopUpPuk(currentCardRecord.puk);
-    setOvOldPuk(currentCardRecord.puk);
-    setUnblockError(null);
-    setTierError(null);
-    setTopUpError(null);
-  }
 
   async function handleTopUpSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -128,17 +100,9 @@ export function CardSupportPanel({
       setTopUpError("Số tiền nạp phải từ 1.000₫ trở lên và là bội số của 1.000₫.");
       return;
     }
-    const resolvedPuk = (topUpPuk || currentCardRecord?.puk || "").trim();
-    if (resolvedPuk) {
-      const pukErr = validatePuk(resolvedPuk);
-      if (pukErr) {
-        setTopUpError(pukErr);
-        return;
-      }
-    }
     setToppingUp(true);
     try {
-      const tx = await onTopUpWallet(parsedAmount, resolvedPuk);
+      const tx = await onTopUpWallet(parsedAmount);
       if (tx) setLastTopUpTx(tx);
     } catch (e) {
       setTopUpError(
@@ -161,12 +125,6 @@ export function CardSupportPanel({
     if (dobErr) errors.dob = dobErr;
     const idErr = validateIdNumber(ovIdNumber);
     if (idErr) errors.idNumber = idErr;
-    const newPukErr = validatePuk(ovNewPuk);
-    if (newPukErr) errors.puk = newPukErr;
-
-    const resolvedOldPuk = (ovOldPuk || currentCardRecord?.puk || "").trim();
-    const oldPukErr = validatePuk(resolvedOldPuk);
-    if (oldPukErr) errors.oldPuk = oldPukErr;
 
     if (Object.keys(errors).length > 0) {
       setOvFieldErrors(errors);
@@ -177,19 +135,15 @@ export function CardSupportPanel({
     setOverwriting(true);
     try {
       await onOverwriteCard({
-        oldPuk: resolvedOldPuk,
         fullName: ovFullName.trim(),
         dob: ovDob.trim(),
         idNumber: ovIdNumber.trim(),
         tier: ovTier,
-        puk: ovNewPuk.trim(),
       });
       setOvFullName("");
       setOvDob("");
       setOvIdNumber("");
       setOvTier(0);
-      setOvNewPuk("");
-      setOvOldPuk("");
       setShowOverwriteForm(false);
     } catch (e) {
       if (e instanceof ApiError) {
@@ -215,6 +169,7 @@ export function CardSupportPanel({
     setUnblocking(true);
     try {
       await onUnblockPin(unblockPuk.trim());
+      setUnblockPuk("");
     } catch (e) {
       setUnblockError(
         e instanceof ApiError
@@ -228,16 +183,10 @@ export function CardSupportPanel({
 
   async function handleTierSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const err = validatePuk(tierPuk);
-    if (err) {
-      setTierError(err);
-      return;
-    }
-
     setTierError(null);
     setUpdatingTier(true);
     try {
-      await onUpdateTier(newTier, tierPuk.trim());
+      await onUpdateTier(newTier);
     } catch (e) {
       setTierError(
         e instanceof ApiError
@@ -249,8 +198,8 @@ export function CardSupportPanel({
     }
   }
 
-  const unblockDisabled = busy || unblocking || !card.hasPin || card.pukLocked;
-  const tierDisabled = busy || updatingTier || card.pukLocked;
+  const unblockDisabled = busy || unblocking || !card.hasPin;
+  const tierDisabled = busy || updatingTier;
 
   return (
     <section className="space-y-4">
@@ -286,46 +235,12 @@ export function CardSupportPanel({
                   </span>
                 </span>
                 <span>·</span>
-                <span className="inline-flex items-center gap-1">
-                  Mã mở khóa (PUK):{" "}
-                  <span className="font-mono font-semibold text-[#007F79]">
-                    {showBannerPuk ? currentCardRecord.puk : "••••••••"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={showBannerPuk ? "Ẩn mã PUK" : "Hiện mã PUK"}
-                    onClick={() => setShowBannerPuk((v) => !v)}
-                    className="rounded p-0.5 text-[#64748B] hover:text-[#007F79]"
-                  >
-                    {showBannerPuk ? (
-                      <EyeOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+                <span className="font-semibold text-[#007F79]">
+                  Xác thực quản trị: Issuer RSA-1024 (không lưu PUK trên chip)
                 </span>
               </p>
             </div>
           </div>
-
-          <button
-            type="button"
-            disabled={busy || !currentCardRecord.puk}
-            onClick={handleQuickFillPuk}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00B5AD] px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-[#009B94] disabled:opacity-60"
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>Điền nhanh mã PUK</span>
-          </button>
-        </div>
-      )}
-
-      {card.pukLocked && (
-        <div className="flex items-start gap-2.5 rounded-2xl border border-[#EF4444]/30 bg-[#FEF2F2] px-4 py-3 text-xs font-medium text-[#991B1B]">
-          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            Thẻ này đã hết lượt nhập mã mở khóa (PUK) và bị khóa vĩnh viễn. Vui lòng phát hành thẻ mới cho khách hàng.
-          </span>
         </div>
       )}
 
@@ -379,7 +294,7 @@ export function CardSupportPanel({
                 inputMode="numeric"
                 maxLength={8}
                 value={unblockPuk}
-                disabled={busy || unblocking || card.pukLocked}
+                disabled={busy || unblocking}
                 placeholder="Nhập 8 chữ số PUK"
                 onChange={(e) => {
                   setUnblockPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
@@ -430,7 +345,7 @@ export function CardSupportPanel({
                 Đổi gói thành viên
               </h3>
               <p className="text-xs text-[#64748B]">
-                Cập nhật hạng thẻ để áp dụng ưu đãi cước thuê xe tự động cho khách hàng.
+                Ký lệnh trực tiếp bằng Issuer Private Key (không cần nhập PUK).
               </p>
             </div>
           </div>
@@ -454,33 +369,6 @@ export function CardSupportPanel({
                 <option value={1}>Vé tháng (-20%)</option>
                 <option value={2}>VIP (-40%)</option>
               </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="support-tier-puk"
-                className="mb-1.5 block text-xs font-semibold text-[#0F172A]"
-              >
-                Mã mở khóa (PUK)
-              </label>
-              <input
-                id="support-tier-puk"
-                type="password"
-                inputMode="numeric"
-                maxLength={8}
-                value={tierPuk}
-                disabled={tierDisabled}
-                placeholder="Nhập 8 chữ số PUK để xác nhận"
-                onChange={(e) => {
-                  setTierPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
-                  setTierError(null);
-                }}
-                className={`h-10 w-full rounded-xl border bg-white px-3.5 font-mono text-sm tracking-wider text-[#0F172A] transition placeholder:font-sans placeholder:tracking-normal placeholder:text-[#94A3B8] focus:outline-none disabled:opacity-60 ${
-                  tierError
-                    ? "border-[#EF4444] focus:border-[#EF4444]"
-                    : "border-[#E2E8F0] focus:border-[#00B5AD]"
-                }`}
-              />
               {tierError && (
                 <p className="mt-1 flex items-center gap-1 text-xs font-medium text-[#EF4444]">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -519,7 +407,7 @@ export function CardSupportPanel({
               </span>
               <div>
                 <h3 className="text-sm font-bold text-[#0F172A]">
-                  Nạp tiền vào ví thẻ (Atomic + Ký số RSA-1024)
+                  Nạp tiền vào ví thẻ (Xác thực 2 chiều RSA-1024 + Atomic)
                 </h3>
                 <p className="text-xs text-[#64748B]">
                   Số dư hiện tại trên chip:{" "}
@@ -535,7 +423,7 @@ export function CardSupportPanel({
                 <button
                   key={preset}
                   type="button"
-                  disabled={busy || toppingUp || card.pukLocked}
+                  disabled={busy || toppingUp}
                   onClick={() => {
                     setTopUpAmount(String(preset));
                     setTopUpError(null);
@@ -552,7 +440,7 @@ export function CardSupportPanel({
             </div>
           </div>
 
-          <form onSubmit={handleTopUpSubmit} noValidate className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <form onSubmit={handleTopUpSubmit} noValidate className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
                 Số tiền nạp (VNĐ)
@@ -561,7 +449,7 @@ export function CardSupportPanel({
                 type="text"
                 inputMode="numeric"
                 value={topUpAmount}
-                disabled={busy || toppingUp || card.pukLocked}
+                disabled={busy || toppingUp}
                 onChange={(e) => {
                   setTopUpAmount(e.target.value.replace(/[^\d]/g, ""));
                   setTopUpError(null);
@@ -571,29 +459,10 @@ export function CardSupportPanel({
               />
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                Mã PUK (tự động nếu để trống)
-              </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={8}
-                value={topUpPuk}
-                disabled={busy || toppingUp || card.pukLocked}
-                onChange={(e) => {
-                  setTopUpPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
-                  setTopUpError(null);
-                }}
-                placeholder="8 chữ số PUK"
-                className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
-              />
-            </div>
-
             <div className="flex items-end">
               <button
                 type="submit"
-                disabled={busy || toppingUp || card.pukLocked}
+                disabled={busy || toppingUp}
                 className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#00B5AD] px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-[#009B94] disabled:opacity-50"
               >
                 {toppingUp ? (
@@ -652,7 +521,7 @@ export function CardSupportPanel({
             </div>
             <button
               type="button"
-              disabled={busy || overwriting || card.renting || card.pukLocked}
+              disabled={busy || overwriting || card.renting}
               onClick={() => setShowOverwriteForm((v) => !v)}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#DC2626]/35 bg-[#FEF2F2] px-4 text-xs font-semibold text-[#DC2626] transition hover:bg-[#FEE2E2] disabled:opacity-50"
             >
@@ -766,64 +635,6 @@ export function CardSupportPanel({
                     <option value={1}>Vé tháng (-20%)</option>
                     <option value={2}>VIP (-40%)</option>
                   </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                    Mã PUK mới (8 số) *
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={8}
-                      value={ovNewPuk}
-                      disabled={overwriting}
-                      placeholder="8 chữ số"
-                      onChange={(e) => {
-                        setOvNewPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
-                        setOvFieldErrors((p) => ({ ...p, puk: "" }));
-                      }}
-                      className="h-10 min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={overwriting}
-                      onClick={() => {
-                        setOvNewPuk(generateSecurePuk());
-                        setOvFieldErrors((p) => ({ ...p, puk: "" }));
-                      }}
-                      className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-[#00B5AD]/40 bg-[#E6F8F7] px-2.5 text-xs font-semibold text-[#007F79] hover:bg-[#D1F2F0]"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>Ngẫu nhiên</span>
-                    </button>
-                  </div>
-                  {ovFieldErrors.puk && (
-                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.puk}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                    Mã PUK thẻ cũ (xác nhận ghi đè) *
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={8}
-                    value={ovOldPuk}
-                    disabled={overwriting}
-                    placeholder="Tự dùng PUK hiện tại nếu để trống"
-                    onChange={(e) => {
-                      setOvOldPuk(e.target.value.replace(/\D/g, "").slice(0, 8));
-                      setOvFieldErrors((p) => ({ ...p, oldPuk: "" }));
-                    }}
-                    className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 font-mono text-sm text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
-                  />
-                  {ovFieldErrors.oldPuk && (
-                    <p className="mt-1 text-xs text-[#EF4444]">{ovFieldErrors.oldPuk}</p>
-                  )}
                 </div>
               </div>
 

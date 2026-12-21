@@ -3,8 +3,6 @@
 import React, { useMemo, useState } from "react";
 import {
   CreditCard,
-  Eye,
-  EyeOff,
   KeyRound,
   Lock,
   Plug,
@@ -21,7 +19,7 @@ export interface CardListTableProps {
   avatarVersion?: number;
   busy?: boolean;
   showStationColumn?: boolean;
-  onFillPuk: (puk: string) => void;
+  onResetPuk?: (cardUid: string, staffPassword: string) => Promise<void>;
   onPlugCard: (cardUid: string) => void;
   onLockCard?: (cardUid: string) => Promise<void>;
   onUnlockCard?: (cardUid: string) => Promise<void>;
@@ -79,20 +77,41 @@ export function CardListTable({
   avatarVersion = 1,
   busy = false,
   showStationColumn = false,
-  onFillPuk,
+  onResetPuk,
   onPlugCard,
   onLockCard,
   onUnlockCard,
   onDeleteCard,
 }: CardListTableProps) {
   const [query, setQuery] = useState("");
-  const [revealedPukUids, setRevealedPukUids] = useState<Record<string, boolean>>({});
+  const [pendingResetCard, setPendingResetCard] =
+    useState<IssuedCardRecord | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetError, setResetError] = useState<string | null>(null);
   const [pendingDeleteCard, setPendingDeleteCard] =
     useState<IssuedCardRecord | null>(null);
   const [mutatingUid, setMutatingUid] = useState<string | null>(null);
 
-  function toggleRevealPuk(cardUid: string) {
-    setRevealedPukUids((prev) => ({ ...prev, [cardUid]: !prev[cardUid] }));
+  async function handleConfirmResetPuk(event: React.FormEvent) {
+    event.preventDefault();
+    if (!pendingResetCard || !onResetPuk) return;
+    if (!resetPassword.trim()) {
+      setResetError("Vui lòng nhập mật khẩu tài khoản của bạn để xác nhận.");
+      return;
+    }
+    setResetError(null);
+    setMutatingUid(pendingResetCard.cardUid);
+    try {
+      await onResetPuk(pendingResetCard.cardUid, resetPassword);
+      setPendingResetCard(null);
+      setResetPassword("");
+    } catch (err) {
+      setResetError(
+        err instanceof Error ? err.message : "Không thể cấp lại PUK."
+      );
+    } finally {
+      setMutatingUid(null);
+    }
   }
 
   const filteredCards = useMemo(() => {
@@ -161,6 +180,60 @@ export function CardListTable({
           />
         </div>
       </div>
+
+      {pendingResetCard && (
+        <form
+          onSubmit={handleConfirmResetPuk}
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-[#00B5AD]/35 bg-[#F0FBFA] px-5 py-3.5 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-[#007F79]">
+              Cấp lại mã PUK mới cho thẻ{" "}
+              <span className="font-mono font-bold">{pendingResetCard.cardUid}</span>{" "}
+              ({pendingResetCard.fullName})
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#475569]">
+              Mã PUK cũ sẽ bị vô hiệu hóa ngay. Nhập mật khẩu đăng nhập của bạn để xác nhận (ghi Audit Log):
+            </p>
+            {resetError && (
+              <p className="mt-1 text-[11px] font-semibold text-[#DC2626]">{resetError}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              value={resetPassword}
+              disabled={mutatingUid !== null}
+              placeholder="Mật khẩu tài khoản"
+              onChange={(e) => {
+                setResetPassword(e.target.value);
+                setResetError(null);
+              }}
+              className="h-8 w-44 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={mutatingUid !== null}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-3 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-60"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Cấp PUK mới</span>
+            </button>
+            <button
+              type="button"
+              disabled={mutatingUid !== null}
+              onClick={() => {
+                setPendingResetCard(null);
+                setResetPassword("");
+                setResetError(null);
+              }}
+              className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#475569] hover:bg-[#F5F7F9]"
+            >
+              Hủy
+            </button>
+          </div>
+        </form>
+      )}
 
       {pendingDeleteCard && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EF4444]/30 bg-[#FEF2F2] px-5 py-3.5 text-xs">
@@ -311,35 +384,34 @@ export function CardListTable({
                     </td>
                     <td className="px-4 py-3">{cardStatusBadge}</td>
                     <td className="px-4 py-3">{pinBadge}</td>
-                    <td className="px-4 py-3 font-mono font-semibold text-[#007F79]">
-                      <div className="inline-flex items-center gap-1.5">
-                        <span>{revealedPukUids[c.cardUid] ? c.puk : "••••••••"}</span>
-                        <button
-                          type="button"
-                          aria-label={revealedPukUids[c.cardUid] ? "Ẩn mã PUK" : "Hiện mã PUK"}
-                          onClick={() => toggleRevealPuk(c.cardUid)}
-                          className="rounded-md p-1 text-[#64748B] transition hover:bg-[#E6F8F7] hover:text-[#007F79]"
-                        >
-                          {revealedPukUids[c.cardUid] ? (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
+                    <td className="px-4 py-3">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-semibold text-[#475569]">
+                        <ShieldCheck className="h-3 w-3 text-[#00B5AD]" />
+                        BCrypt (Server)
+                      </span>
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                        {isPluggedOnAdmin ? (
+                        {onResetPuk && (
                           <button
                             type="button"
                             disabled={rowActionDisabled}
-                            onClick={() => onFillPuk(c.puk)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-2.5 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-60"
+                            onClick={() => {
+                              setPendingDeleteCard(null);
+                              setPendingResetCard(c);
+                              setResetPassword("");
+                              setResetError(null);
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#E6F8F7] px-2.5 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-60"
                           >
                             <KeyRound className="h-3.5 w-3.5" />
-                            <span>Điền PUK</span>
+                            <span>Cấp lại PUK</span>
                           </button>
+                        )}
+                        {isPluggedOnAdmin ? (
+                          <span className="inline-flex rounded-lg bg-[#E6F8F7] px-2 py-1 text-[11px] font-semibold text-[#007F79]">
+                            Đang cắm
+                          </span>
                         ) : isHeldByCustomer ? (
                           <span className="inline-flex rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] px-2 py-1 text-[11px] font-semibold text-[#B45309]">
                             Ở trạm khách

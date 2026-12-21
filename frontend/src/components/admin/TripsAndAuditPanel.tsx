@@ -45,6 +45,8 @@ function formatActionLabel(action: string): string {
       return "Ghi đè / Cấp lại thẻ";
     case "UNBLOCK_PIN":
       return "Mở khóa PIN";
+    case "RESET_PUK":
+      return "Cấp lại mã PUK";
     case "CHANGE_TIER":
     case "UPDATE_TIER":
       return "Đổi gói thành viên";

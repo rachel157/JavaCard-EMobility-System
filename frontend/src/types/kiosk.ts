@@ -22,6 +22,7 @@ export interface CardStatus {
   hasPin: boolean;
   pinTries: number;
   pinLocked: boolean;
+  hasIssuerKey?: boolean;
   pukTries: number;
   pukLocked: boolean;
   authenticated: boolean;
@@ -139,7 +140,8 @@ export interface IssuedCardRecord {
   idNumber: string;
   tier: number;
   tierName: string;
-  puk: string;
+  puk?: string;
+  hasPuk?: boolean;
   hasPublicKey?: boolean;
   hasPin: boolean;
   pinLocked: boolean;
