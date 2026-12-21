@@ -4,7 +4,13 @@ import com.emobility.test.TestContext;
 import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.RSAPublicKeySpec;
+import java.util.Arrays;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
@@ -37,8 +43,57 @@ public class RentalTest {
         return out.toByteArray();
     }
 
+    private static byte[] packReturn(long ts, byte[] nonce8) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(u32(ts), 0, 4);
+        out.write(nonce8, 0, 8);
+        return out.toByteArray();
+    }
+
+    private static byte[] packTopUp(String puk, long amount, long ts, byte[] nonce8) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] p = puk.getBytes(StandardCharsets.US_ASCII);
+        out.write(p, 0, p.length);
+        out.write(u32(amount), 0, 4);
+        out.write(u32(ts), 0, 4);
+        out.write(nonce8, 0, 8);
+        return out.toByteArray();
+    }
+
+    private static PublicKey readPublicKey(CardSimulator sim, TestContext ctx) throws Exception {
+        ResponseAPDU r = sim.transmitCommand(new CommandAPDU(0x80, 0x04, 0, 0, 256));
+        ctx.assertSw(0x9000, r, "GET_PUBLIC_KEY");
+        byte[] d = r.getData();
+        int modLen = ((d[0] & 0xFF) << 8) | (d[1] & 0xFF);
+        byte[] mod = Arrays.copyOfRange(d, 2, 2 + modLen);
+        int expOff = 2 + modLen;
+        int expLen = ((d[expOff] & 0xFF) << 8) | (d[expOff + 1] & 0xFF);
+        byte[] exp = Arrays.copyOfRange(d, expOff + 2, expOff + 2 + expLen);
+        return KeyFactory.getInstance("RSA").generatePublic(
+                new RSAPublicKeySpec(new BigInteger(1, mod), new BigInteger(1, exp)));
+    }
+
+    private static boolean verifyTxSig(
+            PublicKey pub, byte[] cardUid, byte txType, long txCounter,
+            long amount, long newBalance, long ts, byte[] nonce8, byte[] sigBytes) throws Exception {
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        payload.write(cardUid, 0, 16);
+        payload.write(txType);
+        payload.write(u32(txCounter), 0, 4);
+        payload.write(u32(amount), 0, 4);
+        payload.write(u32(newBalance), 0, 4);
+        payload.write(u32(ts), 0, 4);
+        payload.write(nonce8, 0, 8);
+        Signature verifier = Signature.getInstance("SHA1withRSA");
+        verifier.initVerify(pub);
+        verifier.update(payload.toByteArray());
+        return verifier.verify(sigBytes);
+    }
+
     public static void runAll(final TestContext ctx) {
         ctx.startSuite("RentalTest");
+        final byte[] nonce1 = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        final byte[] nonce2 = { 9, 8, 7, 6, 5, 4, 3, 2 };
 
         ctx.run("On-chip rental state persists across reset/replug and enforces auth & state transitions", new Runnable() {
             @Override
@@ -47,6 +102,8 @@ public class RentalTest {
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x02, 0, 0,
                         Milestone1AppletTest.packIssue("11223344", 0, "KH-01", "User A", "01/01/2000", "111"), 256)), "ISSUE_CARD");
+                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                        0x80, 0x41, 0, 0, packTopUp("11223344", 50000L, 1796199000L, nonce1), 256)), "TOPUP 50k");
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
 
@@ -61,7 +118,7 @@ public class RentalTest {
 
                 // Cannot return when idle
                 ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x33, 0, 0, u32(1796201000L), 256)), "RETURN while idle rejected");
+                        0x80, 0x33, 0, 0, packReturn(1796201000L, nonce2), 256)), "RETURN while idle rejected");
 
                 // Rent vehicle
                 long checkoutTs = 1796200000L;
@@ -72,7 +129,7 @@ public class RentalTest {
                 ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x31, 0, 0, packRent(checkoutTs + 10, "EV-HN-002", "BAT-2026-0002"))), "duplicate RENT rejected");
 
-                // Unplug + replug -> EEPROM rental state must persist
+                // Unplug + replug -> EEPROM rental state & balance must persist
                 sim.reset();
                 sim.selectApplet(AIDUtil.create(Milestone1AppletTest.AID_HEX));
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
@@ -92,68 +149,156 @@ public class RentalTest {
 
                 // Return with returnTs < checkoutTs rejected
                 ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x33, 0, 0, u32(checkoutTs - 1), 256)), "returnTs < checkoutTs rejected");
+                        0x80, 0x33, 0, 0, packReturn(checkoutTs - 1, nonce2), 256)), "returnTs < checkoutTs rejected");
             }
         });
 
-        ctx.run("On-chip fare & tier discount calculation (Standard 0%, Monthly 20%, VIP 40%)", new Runnable() {
+        ctx.run("On-chip fare & tier discount calculation with wallet deduction & RSA signature", new Runnable() {
             @Override
             public void run() {
-                CardSimulator sim = Milestone1AppletTest.newSim();
-                String puk = "77889900";
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue(puk, 0, "KH-01", "User A", "01/01/2000", "111"), 256)), "ISSUE_CARD");
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
+                try {
+                    CardSimulator sim = Milestone1AppletTest.newSim();
+                    String puk = "77889900";
+                    ResponseAPDU issueResp = sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x02, 0, 0,
+                            Milestone1AppletTest.packIssue(puk, 0, "KH-01", "User A", "01/01/2000", "111"), 256));
+                    ctx.assertSw(0x9000, issueResp, "ISSUE_CARD");
+                    byte[] cardUid = issueResp.getData();
+                    PublicKey pubKey = readPublicKey(sim, ctx);
 
-                long t0 = 1796200000L;
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp(puk, 100000L, 1796199000L, nonce1), 256)), "TOPUP 100k");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
 
-                // Case 1: Standard (tier 0, 0%), duration = 0s -> min 1 min = 400 VND
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x31, 0, 0, packRent(t0, "EV-HN-001", "BAT-01"))), "rent 1");
-                ResponseAPDU r1 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0), 256));
-                ctx.assertSw(0x9000, r1, "return 1");
-                byte[] b1 = r1.getData();
-                ctx.assertEquals(22, b1.length, "receipt 22B");
-                ctx.assertEquals(0L, readU32(b1, 0), "dur 0s");
-                ctx.assertEquals(1L, readU32(b1, 4), "min 1 min");
-                ctx.assertEquals(0, b1[9] & 0xFF, "0% discount");
-                ctx.assertEquals(400L, readU32(b1, 10), "gross 400");
-                ctx.assertEquals(0L, readU32(b1, 14), "disc 0");
-                ctx.assertEquals(400L, readU32(b1, 18), "final 400");
+                    long t0 = 1796200000L;
 
-                // Case 2: Admin sets Monthly (tier 1, 20%), duration = 61s -> 2 mins = 800 -> 640 VND
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(1, puk))), "SET_TIER 1");
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x31, 0, 0, packRent(t0, "EV-HN-002", "BAT-02"))), "rent 2");
-                ResponseAPDU r2 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0 + 61L), 256));
-                ctx.assertSw(0x9000, r2, "return 2");
-                byte[] b2 = r2.getData();
-                ctx.assertEquals(61L, readU32(b2, 0), "dur 61s");
-                ctx.assertEquals(2L, readU32(b2, 4), "2 mins");
-                ctx.assertEquals(20, b2[9] & 0xFF, "20% discount");
-                ctx.assertEquals(800L, readU32(b2, 10), "gross 800");
-                ctx.assertEquals(160L, readU32(b2, 14), "disc 160");
-                ctx.assertEquals(640L, readU32(b2, 18), "final 640");
+                    // Case 1: Standard (tier 0, 0%), duration = 0s -> 400 VND -> bal 99,600
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x31, 0, 0, packRent(t0, "EV-HN-001", "BAT-01"))), "rent 1");
+                    ResponseAPDU r1 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, packReturn(t0, nonce2), 256));
+                    ctx.assertSw(0x9000, r1, "return 1");
+                    byte[] b1 = r1.getData();
+                    ctx.assertEquals(158, b1.length, "signed receipt 158B");
+                    ctx.assertEquals(0L, readU32(b1, 0), "dur 0s");
+                    ctx.assertEquals(1L, readU32(b1, 4), "min 1 min");
+                    ctx.assertEquals(0, b1[9] & 0xFF, "0% discount");
+                    ctx.assertEquals(400L, readU32(b1, 10), "gross 400");
+                    ctx.assertEquals(0L, readU32(b1, 14), "disc 0");
+                    ctx.assertEquals(400L, readU32(b1, 18), "final 400");
+                    ctx.assertEquals(99600L, readU32(b1, 22), "newBal 99600");
+                    ctx.assertEquals(2L, readU32(b1, 26), "txCounter 2");
+                    ctx.assertTrue(verifyTxSig(pubKey, cardUid, (byte) 0x02, 2L, 400L, 99600L, t0, nonce2,
+                            Arrays.copyOfRange(b1, 30, 158)), "return 1 RSA sig valid");
 
-                // Case 3: Admin sets VIP (tier 2, 40%), duration = 3900s (65m) -> 65 mins = 26,000 -> 15,600 VND
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(2, puk))), "SET_TIER 2");
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x31, 0, 0, packRent(t0, "EV-HN-003", "BAT-03"))), "rent 3");
-                ResponseAPDU r3 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, u32(t0 + 3900L), 256));
-                ctx.assertSw(0x9000, r3, "return 3");
-                byte[] b3 = r3.getData();
-                ctx.assertEquals(3900L, readU32(b3, 0), "dur 3900s");
-                ctx.assertEquals(65L, readU32(b3, 4), "65 mins");
-                ctx.assertEquals(40, b3[9] & 0xFF, "40% discount");
-                ctx.assertEquals(26000L, readU32(b3, 10), "gross 26000");
-                ctx.assertEquals(10400L, readU32(b3, 14), "disc 10400");
-                ctx.assertEquals(15600L, readU32(b3, 18), "final 15600");
+                    // Case 2: Monthly (tier 1, 20%), 61s -> 640 VND -> bal 98,960
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(1, puk))), "SET_TIER 1");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x31, 0, 0, packRent(t0, "EV-HN-002", "BAT-02"))), "rent 2");
+                    ResponseAPDU r2 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, packReturn(t0 + 61L, nonce1), 256));
+                    ctx.assertSw(0x9000, r2, "return 2");
+                    byte[] b2 = r2.getData();
+                    ctx.assertEquals(640L, readU32(b2, 18), "final 640");
+                    ctx.assertEquals(98960L, readU32(b2, 22), "newBal 98960");
+                    ctx.assertEquals(3L, readU32(b2, 26), "txCounter 3");
+
+                    // Case 3: VIP (tier 2, 40%), 3900s -> 15,600 VND -> bal 83,360
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x22, 0, 0, Milestone1AppletTest.packSetTier(2, puk))), "SET_TIER 2");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x31, 0, 0, packRent(t0, "EV-HN-003", "BAT-03"))), "rent 3");
+                    ResponseAPDU r3 = sim.transmitCommand(new CommandAPDU(0x80, 0x33, 0, 0, packReturn(t0 + 3900L, nonce2), 256));
+                    ctx.assertSw(0x9000, r3, "return 3");
+                    byte[] b3 = r3.getData();
+                    ctx.assertEquals(15600L, readU32(b3, 18), "final 15600");
+                    ctx.assertEquals(83360L, readU32(b3, 22), "newBal 83360");
+                    ctx.assertEquals(4L, readU32(b3, 26), "txCounter 4");
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
+            }
+        });
+
+        ctx.run("Wallet PUK top-up, min-balance rent guard, insufficient return rollback & PUK unblock preservation", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    CardSimulator sim = Milestone1AppletTest.newSim();
+                    String puk = "55667788";
+                    ResponseAPDU issueResp = sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x02, 0, 0,
+                            Milestone1AppletTest.packIssue(puk, 0, "KH-W1", "Wallet User", "01/01/1999", "222"), 256));
+                    ctx.assertSw(0x9000, issueResp, "ISSUE_CARD");
+                    byte[] cardUid = issueResp.getData();
+                    PublicKey pubKey = readPublicKey(sim, ctx);
+
+                    // Initial balance == 0, txCounter == 0
+                    ResponseAPDU bal0 = sim.transmitCommand(new CommandAPDU(0x80, 0x40, 0, 0, 256));
+                    ctx.assertSw(0x9000, bal0, "GET_BALANCE 0");
+                    ctx.assertEquals(0L, readU32(bal0.getData(), 0), "initial balance 0");
+                    ctx.assertEquals(0L, readU32(bal0.getData(), 4), "initial counter 0");
+
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
+
+                    // Rent blocked when balance < 10,000
+                    ctx.assertSw(0x6988, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x31, 0, 0, packRent(1796200000L, "EV-HN-001", "BAT-01"))), "rent blocked < 10k");
+
+                    // Top-up rejected on wrong PUK, zero amount, and > 100M cap
+                    ctx.assertSw(0x63C4, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp("00000000", 10000L, 1796200000L, nonce1), 256)), "topup wrong PUK");
+                    ctx.assertSw(0x6A80, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp(puk, 0L, 1796200000L, nonce1), 256)), "topup 0 amount");
+                    ctx.assertSw(0x6989, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp(puk, 100000001L, 1796200000L, nonce1), 256)), "topup > 100M cap");
+
+                    // Valid top-up 10,000 VND -> valid RSA signature
+                    ResponseAPDU top1 = sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp(puk, 10000L, 1796200000L, nonce1), 256));
+                    ctx.assertSw(0x9000, top1, "TOPUP 10k");
+                    byte[] td = top1.getData();
+                    ctx.assertEquals(136, td.length, "topup resp 136B");
+                    ctx.assertEquals(1L, readU32(td, 0), "txCounter == 1");
+                    ctx.assertEquals(10000L, readU32(td, 4), "balance == 10000");
+                    ctx.assertTrue(verifyTxSig(pubKey, cardUid, (byte) 0x01, 1L, 10000L, 10000L, 1796200000L, nonce1,
+                            Arrays.copyOfRange(td, 8, 136)), "topup RSA sig valid");
+
+                    // Rent now succeeds at 10,000 VND
+                    long t0 = 1796200000L;
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x31, 0, 0, packRent(t0, "EV-HN-001", "BAT-01"))), "rent at 10k");
+
+                    // Return after 30 mins (12,000 VND > 10,000 VND) -> 0x6988, atomic unchanged
+                    ctx.assertSw(0x6988, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x33, 0, 0, packReturn(t0 + 1800L, nonce2), 256)), "return blocked insufficient");
+                    ResponseAPDU balAfterFail = sim.transmitCommand(new CommandAPDU(0x80, 0x40, 0, 0, 256));
+                    ctx.assertEquals(10000L, readU32(balAfterFail.getData(), 0), "balance unchanged after failed return");
+                    ResponseAPDU rentStillActive = sim.transmitCommand(new CommandAPDU(0x80, 0x30, 0, 0, 256));
+                    ctx.assertEquals(1, rentStillActive.getData()[0] & 0xFF, "rental still ACTIVE after failed return");
+
+                    // Top up 5,000 more (total 15,000) -> return succeeds (bal 3,000)
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x41, 0, 0, packTopUp(puk, 5000L, t0 + 1805L, nonce1), 256)), "TOPUP 5k");
+                    ResponseAPDU retOk = sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x33, 0, 0, packReturn(t0 + 1800L, nonce2), 256));
+                    ctx.assertSw(0x9000, retOk, "return succeeds after topup");
+                    ctx.assertEquals(3000L, readU32(retOk.getData(), 22), "balance 3000");
+
+                    // UNBLOCK_PIN must preserve walletBalance (3,000) & txCounter (3)
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                            0x80, 0x13, 0, 0, puk.getBytes(StandardCharsets.US_ASCII))), "UNBLOCK_PIN");
+                    ResponseAPDU balAfterUnblock = sim.transmitCommand(new CommandAPDU(0x80, 0x40, 0, 0, 256));
+                    ctx.assertEquals(3000L, readU32(balAfterUnblock.getData(), 0), "balance preserved after UNBLOCK_PIN");
+                    ctx.assertEquals(3L, readU32(balAfterUnblock.getData(), 4), "txCounter preserved after UNBLOCK_PIN");
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
             }
         });
     }
