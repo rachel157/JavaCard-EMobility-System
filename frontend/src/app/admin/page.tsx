@@ -28,7 +28,13 @@ import {
   StationManagementPanel,
   type StationUpsertPayload,
 } from "@/components/admin/StationManagementPanel";
-import { TripsAndAuditPanel } from "@/components/admin/TripsAndAuditPanel";
+import {
+  DEFAULT_AUDIT_FILTER,
+  DEFAULT_TRIPS_FILTER,
+  TripsAndAuditPanel,
+  type AuditFilterState,
+  type TripsFilterState,
+} from "@/components/admin/TripsAndAuditPanel";
 import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
 import { ApiError, apiRequest, subscribeSync } from "@/lib/api";
 import type {
@@ -59,7 +65,32 @@ export default function AdminPortalPage() {
   const [tripsReport, setTripsReport] = useState<TripsReport | null>(null);
   const [tripsLoading, setTripsLoading] = useState(false);
   const tripsPageRef = useRef(0);
+  const [tripsFilter, setTripsFilter] = useState<TripsFilterState>(DEFAULT_TRIPS_FILTER);
+  const tripsFilterRef = useRef<TripsFilterState>(DEFAULT_TRIPS_FILTER);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditFilter, setAuditFilter] = useState<AuditFilterState>(DEFAULT_AUDIT_FILTER);
+  const auditFilterRef = useRef<AuditFilterState>(DEFAULT_AUDIT_FILTER);
+
+  function buildTripsUrl(page: number, f: TripsFilterState): string {
+    const params = new URLSearchParams({ page: String(page), size: "20" });
+    if (f.q.trim()) params.set("q", f.q.trim());
+    if (f.status && f.status !== "ALL") params.set("status", f.status);
+    if (f.from) params.set("from", f.from);
+    if (f.to) params.set("to", f.to);
+    return `/api/admin/trips?${params.toString()}`;
+  }
+
+  function buildAuditUrl(f: AuditFilterState): string {
+    const params = new URLSearchParams();
+    if (f.q.trim()) params.set("q", f.q.trim());
+    if (f.action && f.action !== "ALL") params.set("action", f.action);
+    if (f.role && f.role !== "ALL") params.set("role", f.role);
+    if (f.from) params.set("from", f.from);
+    if (f.to) params.set("to", f.to);
+    const qs = params.toString();
+    return qs ? `/api/admin/audit-logs?${qs}` : "/api/admin/audit-logs";
+  }
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastIdRef = useRef(0);
@@ -86,9 +117,13 @@ export default function AdminPortalPage() {
             apiRequest<TripsReport>(
               "admin",
               "GET",
-              `/api/admin/trips?page=${tripsPageRef.current}&size=20`
+              buildTripsUrl(tripsPageRef.current, tripsFilterRef.current)
             ),
-            apiRequest<AuditLogItem[]>("admin", "GET", "/api/admin/audit-logs"),
+            apiRequest<AuditLogItem[]>(
+              "admin",
+              "GET",
+              buildAuditUrl(auditFilterRef.current)
+            ),
           ]);
         setStations(stationData);
         setAdminVehicles(vehicleData);
@@ -128,7 +163,7 @@ export default function AdminPortalPage() {
         const tripsData = await apiRequest<TripsReport>(
           "admin",
           "GET",
-          `/api/admin/trips?page=${safePage}&size=20`
+          buildTripsUrl(safePage, tripsFilterRef.current)
         );
         setTripsReport(tripsData);
         tripsPageRef.current = tripsData.pagination?.page ?? safePage;
@@ -145,6 +180,68 @@ export default function AdminPortalPage() {
         );
       } finally {
         setTripsLoading(false);
+      }
+    },
+    [router, showToast]
+  );
+
+  const handleTripsFilterChange = useCallback(
+    async (next: TripsFilterState) => {
+      tripsFilterRef.current = next;
+      tripsPageRef.current = 0;
+      setTripsFilter(next);
+      setTripsLoading(true);
+      try {
+        const tripsData = await apiRequest<TripsReport>(
+          "admin",
+          "GET",
+          buildTripsUrl(0, next)
+        );
+        setTripsReport(tripsData);
+        tripsPageRef.current = tripsData.pagination?.page ?? 0;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
+        showToast(
+          "error",
+          err instanceof ApiError
+            ? err.message
+            : "Không thể lọc danh sách chuyến đi."
+        );
+      } finally {
+        setTripsLoading(false);
+      }
+    },
+    [router, showToast]
+  );
+
+  const handleAuditFilterChange = useCallback(
+    async (next: AuditFilterState) => {
+      auditFilterRef.current = next;
+      setAuditFilter(next);
+      setAuditLoading(true);
+      try {
+        const logsData = await apiRequest<AuditLogItem[]>(
+          "admin",
+          "GET",
+          buildAuditUrl(next)
+        );
+        setAuditLogs(logsData);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
+        showToast(
+          "error",
+          err instanceof ApiError
+            ? err.message
+            : "Không thể lọc nhật ký hệ thống."
+        );
+      } finally {
+        setAuditLoading(false);
       }
     },
     [router, showToast]
@@ -484,7 +581,12 @@ export default function AdminPortalPage() {
             tripsReport={tripsReport}
             auditLogs={auditLogs}
             tripsLoading={tripsLoading}
+            auditLoading={auditLoading}
+            tripsFilter={tripsFilter}
+            auditFilter={auditFilter}
             onTripsPageChange={handleTripsPageChange}
+            onTripsFilterChange={handleTripsFilterChange}
+            onAuditFilterChange={handleAuditFilterChange}
           />
         )}
       </main>

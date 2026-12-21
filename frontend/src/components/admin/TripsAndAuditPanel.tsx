@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   Banknote,
@@ -8,15 +8,80 @@ import {
   ChevronRight,
   CreditCard,
   History,
+  Loader2,
+  RotateCcw,
   Route,
+  Search,
 } from "lucide-react";
+import { hasActiveFilter } from "@/lib/listFilters";
 import type { AuditLogItem, TripsReport } from "@/types/kiosk";
+
+export interface TripsFilterState {
+  q: string;
+  status: string;
+  from: string;
+  to: string;
+}
+
+export interface AuditFilterState {
+  q: string;
+  action: string;
+  role: string;
+  from: string;
+  to: string;
+}
+
+export const DEFAULT_TRIPS_FILTER: TripsFilterState = {
+  q: "",
+  status: "ALL",
+  from: "",
+  to: "",
+};
+
+export const DEFAULT_AUDIT_FILTER: AuditFilterState = {
+  q: "",
+  action: "ALL",
+  role: "ALL",
+  from: "",
+  to: "",
+};
+
+const AUDIT_ACTION_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "ISSUE_CARD", label: "Phát hành thẻ" },
+  { value: "OVERWRITE_CARD", label: "Ghi đè / Cấp lại thẻ" },
+  { value: "UNBLOCK_PIN", label: "Mở khóa PIN" },
+  { value: "RESET_PUK", label: "Cấp lại mã PUK" },
+  { value: "CHANGE_TIER", label: "Đổi gói thành viên" },
+  { value: "LOCK_CARD", label: "Khóa thẻ" },
+  { value: "UNLOCK_CARD", label: "Mở khóa thẻ" },
+  { value: "DELETE_CARD", label: "Thu hồi / Xóa thẻ" },
+  { value: "TOPUP", label: "Nạp tiền ví thẻ" },
+  { value: "RENT", label: "Nhận xe điện" },
+  { value: "RETURN", label: "Trả xe điện" },
+  { value: "SWAP_BATTERY", label: "Đổi pin nhanh" },
+  { value: "REDEEM_ECO", label: "Đổi Eco-Points sang ví" },
+  { value: "CREATE_VEHICLE", label: "Thêm xe mới" },
+  { value: "UPDATE_VEHICLE", label: "Cập nhật xe" },
+  { value: "FORCE_CLOSE_VEHICLE", label: "Đóng cưỡng chế chuyến" },
+  { value: "CREATE_BATTERY", label: "Thêm pin vào tủ sạc" },
+  { value: "CHARGE_BATTERY", label: "Sạc đầy pin (100%)" },
+  { value: "UPDATE_BATTERY_STATUS", label: "Cập nhật trạng thái pin" },
+  { value: "CREATE_STATION", label: "Thêm trạm mới" },
+  { value: "UPDATE_STATION", label: "Cập nhật trạm" },
+  { value: "CREATE_STAFF", label: "Tạo nhân sự" },
+  { value: "UPDATE_STAFF_STATUS", label: "Cập nhật nhân sự" },
+];
 
 export interface TripsAndAuditPanelProps {
   tripsReport: TripsReport | null;
   auditLogs: AuditLogItem[];
   tripsLoading?: boolean;
+  auditLoading?: boolean;
+  tripsFilter?: TripsFilterState;
+  auditFilter?: AuditFilterState;
   onTripsPageChange?: (page: number) => void;
+  onTripsFilterChange?: (next: TripsFilterState) => void;
+  onAuditFilterChange?: (next: AuditFilterState) => void;
 }
 
 function formatVnd(amount: number | null | undefined): string {
@@ -122,14 +187,43 @@ export function TripsAndAuditPanel({
   tripsReport,
   auditLogs,
   tripsLoading = false,
+  auditLoading = false,
+  tripsFilter = DEFAULT_TRIPS_FILTER,
+  auditFilter = DEFAULT_AUDIT_FILTER,
   onTripsPageChange,
+  onTripsFilterChange,
+  onAuditFilterChange,
 }: TripsAndAuditPanelProps) {
+  const [tripDraft, setTripDraft] = useState<TripsFilterState>(tripsFilter);
+  const [auditDraft, setAuditDraft] = useState<AuditFilterState>(auditFilter);
+
+  useEffect(() => {
+    setTripDraft(tripsFilter);
+  }, [tripsFilter]);
+
+  useEffect(() => {
+    setAuditDraft(auditFilter);
+  }, [auditFilter]);
+
   const summary = tripsReport?.summary;
   const trips = tripsReport?.trips ?? [];
   const pagination = tripsReport?.pagination;
   const currentPage = pagination?.page ?? 0;
   const totalPages = pagination?.totalPages ?? 1;
   const totalTripsCount = pagination?.totalElements ?? summary?.totalTrips ?? trips.length;
+
+  const tripFilterActive = hasActiveFilter({ ...tripsFilter });
+  const auditFilterActive = hasActiveFilter({ ...auditFilter });
+
+  function applyTripFilter(next: TripsFilterState) {
+    setTripDraft(next);
+    onTripsFilterChange?.(next);
+  }
+
+  function applyAuditFilter(next: AuditFilterState) {
+    setAuditDraft(next);
+    onAuditFilterChange?.(next);
+  }
 
   return (
     <div className="space-y-6">
@@ -190,23 +284,103 @@ export function TripsAndAuditPanel({
 
       {/* Table 1: Trips & Receipts */}
       <section className="rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
-        <div className="flex items-center gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
-            <History className="h-4 w-4" />
-          </span>
-          <div>
-            <h2 className="text-sm font-bold text-[#0F172A]">
-              Lịch sử chuyến đi &amp; Biên lai ({totalTripsCount.toLocaleString("vi-VN")})
-            </h2>
-            <p className="text-xs text-[#64748B]">
-              Chi tiết các lượt thuê/trả xe và doanh thu biên lai trong hệ thống.
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
+              <History className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-[#0F172A]">
+                Lịch sử chuyến đi &amp; Biên lai ({totalTripsCount.toLocaleString("vi-VN")})
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Chi tiết các lượt thuê/trả xe và doanh thu biên lai trong hệ thống.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-[#64748B]">
+              Hiển thị <strong className="text-[#0F172A]">{trips.length}</strong> /{" "}
+              {totalTripsCount.toLocaleString("vi-VN")}
+            </span>
+            {tripFilterActive && (
+              <button
+                type="button"
+                disabled={tripsLoading}
+                onClick={() => applyTripFilter(DEFAULT_TRIPS_FILTER)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] transition hover:border-[#00B5AD] hover:text-[#007F79] disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Xóa bộ lọc</span>
+              </button>
+            )}
           </div>
         </div>
 
+        {onTripsFilterChange && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              applyTripFilter(tripDraft);
+            }}
+            className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3"
+          >
+            <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+              <input
+                type="text"
+                value={tripDraft.q}
+                onChange={(e) => setTripDraft((p) => ({ ...p, q: e.target.value }))}
+                placeholder="Tìm khách hàng, mã thẻ, mã xe..."
+                className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white pr-3 pl-9 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none"
+              />
+            </div>
+
+            <select
+              aria-label="Lọc trạng thái chuyến đi"
+              value={tripDraft.status}
+              onChange={(e) => applyTripFilter({ ...tripDraft, status: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            >
+              <option value="ALL">Tất cả trạng thái</option>
+              <option value="COMPLETED">Hoàn tất</option>
+              <option value="ACTIVE">Đang thuê</option>
+              <option value="FORCE_CLOSED">Đóng cưỡng chế</option>
+            </select>
+
+            <input
+              type="date"
+              aria-label="Chuyến đi từ ngày"
+              value={tripDraft.from}
+              onChange={(e) => applyTripFilter({ ...tripDraft, from: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            />
+            <span className="text-xs text-[#64748B]">→</span>
+            <input
+              type="date"
+              aria-label="Chuyến đi đến ngày"
+              value={tripDraft.to}
+              onChange={(e) => applyTripFilter({ ...tripDraft, to: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            />
+
+            <button
+              type="submit"
+              disabled={tripsLoading}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00B5AD] px-3.5 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-60"
+            >
+              {tripsLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Lọc</span>
+            </button>
+          </form>
+        )}
+
         {trips.length === 0 ? (
           <div className="px-6 py-10 text-center text-sm text-[#64748B]">
-            Chưa có chuyến đi nào được ghi nhận.
+            {tripFilterActive
+              ? "Không tìm thấy chuyến đi nào khớp với bộ lọc hiện tại."
+              : "Chưa có chuyến đi nào được ghi nhận."}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -322,23 +496,116 @@ export function TripsAndAuditPanel({
 
       {/* Table 2: Audit Logs */}
       <section className="rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
-        <div className="flex items-center gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
-            <Activity className="h-4 w-4" />
-          </span>
-          <div>
-            <h2 className="text-sm font-bold text-[#0F172A]">
-              Nhật ký thao tác hệ thống ({auditLogs.length})
-            </h2>
-            <p className="text-xs text-[#64748B]">
-              Ghi nhận các thao tác phát hành thẻ, mở khóa, đổi gói và quản trị hệ thống.
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F8F7] text-[#00B5AD]">
+              <Activity className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-[#0F172A]">
+                Nhật ký thao tác hệ thống ({auditLogs.length})
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Ghi nhận các thao tác phát hành thẻ, mở khóa, đổi gói và quản trị hệ thống.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-[#64748B]">
+              Hiển thị <strong className="text-[#0F172A]">{auditLogs.length}</strong> bản ghi
+            </span>
+            {auditFilterActive && (
+              <button
+                type="button"
+                disabled={auditLoading}
+                onClick={() => applyAuditFilter(DEFAULT_AUDIT_FILTER)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] transition hover:border-[#00B5AD] hover:text-[#007F79] disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Xóa bộ lọc</span>
+              </button>
+            )}
           </div>
         </div>
 
+        {onAuditFilterChange && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              applyAuditFilter(auditDraft);
+            }}
+            className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3"
+          >
+            <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+              <input
+                type="text"
+                value={auditDraft.q}
+                onChange={(e) => setAuditDraft((p) => ({ ...p, q: e.target.value }))}
+                placeholder="Tìm mã thẻ, người thực hiện, chi tiết..."
+                className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white pr-3 pl-9 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none"
+              />
+            </div>
+
+            <select
+              aria-label="Lọc loại thao tác"
+              value={auditDraft.action}
+              onChange={(e) => applyAuditFilter({ ...auditDraft, action: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            >
+              <option value="ALL">Tất cả thao tác</option>
+              {AUDIT_ACTION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Lọc vai trò thực hiện"
+              value={auditDraft.role}
+              onChange={(e) => applyAuditFilter({ ...auditDraft, role: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            >
+              <option value="ALL">Tất cả vai trò</option>
+              <option value="ADMIN">Quản trị viên</option>
+              <option value="STAFF">Nhân viên</option>
+              <option value="CUSTOMER">Khách hàng</option>
+            </select>
+
+            <input
+              type="date"
+              aria-label="Nhật ký từ ngày"
+              value={auditDraft.from}
+              onChange={(e) => applyAuditFilter({ ...auditDraft, from: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            />
+            <span className="text-xs text-[#64748B]">→</span>
+            <input
+              type="date"
+              aria-label="Nhật ký đến ngày"
+              value={auditDraft.to}
+              onChange={(e) => applyAuditFilter({ ...auditDraft, to: e.target.value })}
+              className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
+            />
+
+            <button
+              type="submit"
+              disabled={auditLoading}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00B5AD] px-3.5 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-60"
+            >
+              {auditLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Lọc</span>
+            </button>
+          </form>
+        )}
+
         {auditLogs.length === 0 ? (
           <div className="px-6 py-10 text-center text-sm text-[#64748B]">
-            Chưa có nhật ký thao tác nào.
+            {auditFilterActive
+              ? "Không tìm thấy nhật ký nào khớp với bộ lọc hiện tại."
+              : "Chưa có nhật ký thao tác nào."}
           </div>
         ) : (
           <div className="overflow-x-auto">
