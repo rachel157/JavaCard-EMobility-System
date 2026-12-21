@@ -17,8 +17,6 @@ import javax.smartcardio.ResponseAPDU;
 public class CryptoAuthAndOverwriteTest {
 
     private static byte[] packExplicitIssue(
-            String oldPukOrNull,
-            String newPuk,
             int tier,
             String id,
             String name,
@@ -27,11 +25,7 @@ public class CryptoAuthAndOverwriteTest {
             String explicitUid16
     ) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        if (oldPukOrNull != null) {
-            byte[] oldPukB = oldPukOrNull.getBytes(StandardCharsets.US_ASCII);
-            out.write(oldPukB, 0, oldPukB.length);
-        }
-        byte[] base = Milestone1AppletTest.packIssue(newPuk, tier, id, name, dob, cccd);
+        byte[] base = Milestone1AppletTest.packIssue(tier, id, name, dob, cccd);
         out.write(base, 0, base.length);
         byte[] uidB = explicitUid16.getBytes(StandardCharsets.US_ASCII);
         out.write(uidB, 0, uidB.length);
@@ -60,7 +54,7 @@ public class CryptoAuthAndOverwriteTest {
                     String uid16 = "ST01-261218-0001";
                     ResponseAPDU issueR = sim.transmitCommand(new CommandAPDU(
                             0x80, 0x02, 0x01, 0x00,
-                            packExplicitIssue(null, "11223344", 2, "KH-RSA1", "Nguyễn Văn RSA", "01/01/1998", "001098001122", uid16),
+                            packExplicitIssue(2, "KH-RSA1", "Nguyễn Văn RSA", "01/01/1998", "001098001122", uid16),
                             256));
                     ctx.assertSw(0x9000, issueR, "ISSUE_CARD with 16B explicit structured UID");
                     ctx.assertEquals(uid16, new String(issueR.getData(), StandardCharsets.US_ASCII), "structured UID stored on chip");
@@ -91,7 +85,7 @@ public class CryptoAuthAndOverwriteTest {
             }
         });
 
-        ctx.run("Overwrite card (P1=0x03) requires old PUK, rotates RSA key & UID, and rejects while renting", new Runnable() {
+        ctx.run("Wipe (INS 0x08) + Re-issue requires Issuer RSA sig, rotates RSA key & UID, and rejects wrong key", new Runnable() {
             @Override
             public void run() {
                 try {
@@ -99,24 +93,27 @@ public class CryptoAuthAndOverwriteTest {
                     String uid1 = "ST01-261218-0001";
                     String uid2 = "ST01-261218-0002";
 
-                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
+                    ResponseAPDU ir1 = sim.transmitCommand(new CommandAPDU(
                             0x80, 0x02, 0x01, 0x00,
-                            packExplicitIssue(null, "11223344", 0, "KH-OLD", "Chủ Cũ", "01/01/1995", "001095000001", uid1),
-                            256)), "initial issue");
+                            packExplicitIssue(0, "KH-OLD", "Chủ Cũ", "01/01/1995", "001095000001", uid1),
+                            256));
+                    ctx.assertSw(0x9000, ir1, "initial issue");
+                    byte[] uid1Bytes = ir1.getData();
                     byte[] pub1 = sim.transmitCommand(new CommandAPDU(0x80, 0x04, 0, 0, 256)).getData();
 
-                    // Wrong old PUK rejected on overwrite
-                    ctx.assertSw(0x63C4, sim.transmitCommand(new CommandAPDU(
-                            0x80, 0x02, 0x03, 0x00,
-                            packExplicitIssue("99999999", "55667788", 2, "KH-NEW", "Chủ Mới", "02/02/1999", "001099000002", uid2),
-                            256)), "wrong old PUK rejected on overwrite");
+                    // Wrong Issuer key rejected on wipe
+                    byte[] badWipe = Milestone1AppletTest.signAdminCmd(sim, Milestone1AppletTest.WRONG_KP, uid1Bytes, (byte) 0x08, null);
+                    ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x08, 0, 0, badWipe)), "wrong issuer key rejected on wipe");
 
-                    // Correct old PUK overwrites card, assigns new UID & rotates RSA keypair
+                    // Valid Issuer key wipes card (preserving issuerPublicKey) -> re-issue assigns new UID & rotates RSA keypair
+                    byte[] goodWipe = Milestone1AppletTest.signAdminCmd(sim, Milestone1AppletTest.ISSUER_KP, uid1Bytes, (byte) 0x08, null);
+                    ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x08, 0, 0, goodWipe)), "WIPE_CARD with Issuer RSA sig");
+
                     ResponseAPDU ovR = sim.transmitCommand(new CommandAPDU(
-                            0x80, 0x02, 0x03, 0x00,
-                            packExplicitIssue("11223344", "55667788", 2, "KH-NEW", "Chủ Mới", "02/02/1999", "001099000002", uid2),
+                            0x80, 0x02, 0x01, 0x00,
+                            packExplicitIssue(2, "KH-NEW", "Chủ Mới", "02/02/1999", "001099000002", uid2),
                             256));
-                    ctx.assertSw(0x9000, ovR, "overwrite with valid old PUK");
+                    ctx.assertSw(0x9000, ovR, "re-issue after wipe");
                     ctx.assertEquals(uid2, new String(ovR.getData(), StandardCharsets.US_ASCII), "new UID assigned");
 
                     byte[] pub2 = sim.transmitCommand(new CommandAPDU(0x80, 0x04, 0, 0, 256)).getData();
@@ -144,7 +141,7 @@ public class CryptoAuthAndOverwriteTest {
                     String uid16 = "ST01-261218-0009";
                     ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                             0x80, 0x02, 0x01, 0x00,
-                            packExplicitIssue(null, "11223344", 1, "KH-PIN1", "Nguyễn Văn PIN", "15/06/1998", "001098009999", uid16),
+                            packExplicitIssue(1, "KH-PIN1", "Nguyễn Văn PIN", "15/06/1998", "001098009999", uid16),
                             256)), "issue card");
                     ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                             0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");

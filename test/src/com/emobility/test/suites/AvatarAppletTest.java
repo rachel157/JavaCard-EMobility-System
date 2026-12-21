@@ -76,7 +76,7 @@ public class AvatarAppletTest {
 
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue("12345678", 1, "KH-AVT-01", "Nguyễn Văn A", "01/01/2000", "001200001234"),
+                        Milestone1AppletTest.packIssue(1, "KH-AVT-01", "Nguyễn Văn A", "01/01/2000", "001200001234"),
                         256)), "ISSUE_CARD");
                 ctx.assertEquals(0, readAvatarRaw(ctx, sim).length, "newly issued card has 0-byte avatar");
 
@@ -95,7 +95,7 @@ public class AvatarAppletTest {
                 CardSimulator sim = Milestone1AppletTest.newSim();
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue("87654321", 0, "KH-AVT-02", "Trần Thị B", "02/02/2001", "001201005678"),
+                        Milestone1AppletTest.packIssue(0, "KH-AVT-02", "Trần Thị B", "02/02/2001", "001201005678"),
                         256)), "ISSUE_CARD");
 
                 byte[] initial500 = makeSampleBytes(500, 42);
@@ -125,7 +125,7 @@ public class AvatarAppletTest {
                 CardSimulator sim = Milestone1AppletTest.newSim();
                 ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
                         0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue("11223344", 2, "KH-AVT-03", "Lê Văn C", "03/03/2002", "001202009999"),
+                        Milestone1AppletTest.packIssue(2, "KH-AVT-03", "Lê Văn C", "03/03/2002", "001202009999"),
                         256)), "ISSUE_CARD");
 
                 byte[] committed = makeSampleBytes(600, 7);
