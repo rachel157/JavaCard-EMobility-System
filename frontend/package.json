@@ -6,7 +6,7 @@
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start --port 3000",
-    "test": "node --experimental-strip-types --test src/lib/validation.test.mjs src/lib/listFilters.test.mjs"
+    "test": "node --experimental-strip-types --test src/lib/validation.test.mjs src/lib/listFilters.test.mjs src/lib/csvExport.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
