@@ -7,12 +7,14 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  Download,
   History,
   Loader2,
   RotateCcw,
   Route,
   Search,
 } from "lucide-react";
+import { downloadCsv } from "@/lib/csvExport";
 import { hasActiveFilter } from "@/lib/listFilters";
 import type { AuditLogItem, TripsReport } from "@/types/kiosk";
 
@@ -316,6 +318,43 @@ export function TripsAndAuditPanel({
               Hiển thị <strong className="text-[#0F172A]">{trips.length}</strong> /{" "}
               {totalTripsCount.toLocaleString("vi-VN")}
             </span>
+            <button
+              type="button"
+              disabled={trips.length === 0}
+              onClick={() =>
+                downloadCsv(
+                  `xanhsm-chuyen-di-${new Date().toISOString().slice(0, 10)}.csv`,
+                  [
+                    "Khách hàng",
+                    "Mã thẻ",
+                    "Mã xe",
+                    "Mã pin",
+                    "Nhận xe",
+                    "Trả xe",
+                    "Thời lượng (phút)",
+                    "Giảm giá (%)",
+                    "Cước thanh toán (VND)",
+                    "Trạng thái",
+                  ],
+                  trips.map((t) => [
+                    t.customerName ?? "",
+                    t.cardUid,
+                    t.vehicleId,
+                    t.batterySerial,
+                    formatDateTime(t.checkoutAt),
+                    formatDateTime(t.returnAt),
+                    t.billedMinutes ?? "",
+                    t.discountPercent ?? 0,
+                    t.finalFee ?? 0,
+                    t.status,
+                  ])
+                )
+              }
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#E6F8F7] px-2.5 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Xuất CSV</span>
+            </button>
             {tripFilterActive && (
               <button
                 type="button"
@@ -527,6 +566,28 @@ export function TripsAndAuditPanel({
             <span className="text-xs font-medium text-[#64748B]">
               Hiển thị <strong className="text-[#0F172A]">{auditLogs.length}</strong> bản ghi
             </span>
+            <button
+              type="button"
+              disabled={auditLogs.length === 0}
+              onClick={() =>
+                downloadCsv(
+                  `xanhsm-nhat-ky-he-thong-${new Date().toISOString().slice(0, 10)}.csv`,
+                  ["Thời gian", "Người thực hiện", "Vai trò", "Thao tác", "Mã thẻ", "Chi tiết"],
+                  auditLogs.map((l) => [
+                    formatDateTime(l.createdAt),
+                    l.actorName,
+                    formatActorRoleLabel(l.actorRole),
+                    formatActionLabel(l.action),
+                    l.cardUid ?? "",
+                    l.details,
+                  ])
+                )
+              }
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#E6F8F7] px-2.5 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Xuất CSV</span>
+            </button>
             {auditFilterActive && (
               <button
                 type="button"

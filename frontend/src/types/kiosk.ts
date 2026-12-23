@@ -315,6 +315,54 @@ export interface AdminDashboardData {
   stations: AdminStationKpi[];
 }
 
+export interface AdminWalletAuditTx {
+  id: number;
+  cardUid: string;
+  customerCode: string | null;
+  customerName: string | null;
+  stationId: number | null;
+  stationName: string | null;
+  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | string;
+  txCounter: number;
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  txTimestamp: string | null;
+  serverNonceHex: string;
+  rsaSignatureBase64: string;
+  signatureVerified: boolean;
+}
+
+export interface AdminWalletAuditData {
+  summary: {
+    totalCount: number;
+    verifiedCount: number;
+    failedCount: number;
+    totalTopup: number;
+    totalPaid: number;
+    totalRedeem: number;
+  };
+  transactions: AdminWalletAuditTx[];
+}
+
+export interface IssuerKeyInfo {
+  keyName: string;
+  algorithm: string;
+  keySizeBits: number;
+  signatureAlgorithm: string;
+  storageProtection: string;
+  fingerprintSha256: string;
+  publicKeyBase64: string;
+  modulusHexPreview: string;
+}
+
+export interface AdminSecurityCenterData {
+  issuerKey: IssuerKeyInfo;
+  sensitiveActions: string[];
+  sensitiveAuditCount: number;
+  recentSensitiveLogs: AuditLogItem[];
+}
+
 export interface CustomerAppProfile {
   id: number;
   customerCode: string;

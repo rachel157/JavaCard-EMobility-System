@@ -12,6 +12,7 @@ import {
   Loader2,
   MapPin,
   RefreshCw,
+  ShieldCheck,
   Users,
 } from "lucide-react";
 import { Toast, type ToastMessage, type ToastType } from "@/components/Toast";
@@ -29,6 +30,11 @@ import {
 } from "@/components/admin/StaffManagementPanel";
 import { StationDashboardPanel } from "@/components/admin/StationDashboardPanel";
 import {
+  DEFAULT_WALLET_AUDIT_FILTER,
+  SecurityAndWalletPanel,
+  type WalletAuditFilterState,
+} from "@/components/admin/SecurityAndWalletPanel";
+import {
   StationManagementPanel,
   type StationUpsertPayload,
 } from "@/components/admin/StationManagementPanel";
@@ -43,7 +49,9 @@ import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
 import { ApiError, apiRequest, subscribeSync } from "@/lib/api";
 import type {
   AdminDashboardData,
+  AdminSecurityCenterData,
   AdminVehicleItem,
+  AdminWalletAuditData,
   AuditLogItem,
   BatteryItem,
   IssuedCardRecord,
@@ -53,7 +61,7 @@ import type {
   TripsReport,
 } from "@/types/kiosk";
 
-type AdminTab = "overview" | "cards" | "fleet" | "batteries" | "stations" | "staff" | "trips";
+type AdminTab = "overview" | "cards" | "fleet" | "batteries" | "stations" | "staff" | "trips" | "security";
 
 export default function AdminPortalPage() {
   const router = useRouter();
@@ -80,6 +88,22 @@ export default function AdminPortalPage() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditFilter, setAuditFilter] = useState<AuditFilterState>(DEFAULT_AUDIT_FILTER);
   const auditFilterRef = useRef<AuditFilterState>(DEFAULT_AUDIT_FILTER);
+  const [securityData, setSecurityData] = useState<AdminSecurityCenterData | null>(null);
+  const [walletAudit, setWalletAudit] = useState<AdminWalletAuditData | null>(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [walletFilter, setWalletFilter] = useState<WalletAuditFilterState>(DEFAULT_WALLET_AUDIT_FILTER);
+  const walletFilterRef = useRef<WalletAuditFilterState>(DEFAULT_WALLET_AUDIT_FILTER);
+
+  function buildWalletAuditUrl(f: WalletAuditFilterState): string {
+    const params = new URLSearchParams();
+    if (f.q.trim()) params.set("q", f.q.trim());
+    if (f.txType && f.txType !== "ALL") params.set("txType", f.txType);
+    if (f.verified && f.verified !== "ALL") params.set("verified", f.verified);
+    if (f.from) params.set("from", f.from);
+    if (f.to) params.set("to", f.to);
+    const qs = params.toString();
+    return qs ? `/api/admin/wallet-transactions?${qs}` : "/api/admin/wallet-transactions";
+  }
 
   function buildTripsUrl(page: number, f: TripsFilterState): string {
     const params = new URLSearchParams({ page: String(page), size: "20" });
@@ -126,6 +150,8 @@ export default function AdminPortalPage() {
           staffData,
           tripsData,
           logsData,
+          secData,
+          walletData,
         ] = await Promise.all([
           apiRequest<AdminDashboardData>("admin", "GET", "/api/admin/dashboard"),
           apiRequest<IssuedCardRecord[]>("admin", "GET", "/api/admin/cards"),
@@ -143,6 +169,12 @@ export default function AdminPortalPage() {
             "GET",
             buildAuditUrl(auditFilterRef.current)
           ),
+          apiRequest<AdminSecurityCenterData>("admin", "GET", "/api/admin/security-center"),
+          apiRequest<AdminWalletAuditData>(
+            "admin",
+            "GET",
+            buildWalletAuditUrl(walletFilterRef.current)
+          ),
         ]);
         setDashboard(dashboardData);
         setAllCards(cardsData);
@@ -152,6 +184,8 @@ export default function AdminPortalPage() {
         setStaffList(staffData);
         setTripsReport(tripsData);
         setAuditLogs(logsData);
+        setSecurityData(secData);
+        setWalletAudit(walletData);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           router.replace("/admin/login");
@@ -263,6 +297,36 @@ export default function AdminPortalPage() {
         );
       } finally {
         setAuditLoading(false);
+      }
+    },
+    [router, showToast]
+  );
+
+  const handleWalletFilterChange = useCallback(
+    async (next: WalletAuditFilterState) => {
+      walletFilterRef.current = next;
+      setWalletFilter(next);
+      setWalletLoading(true);
+      try {
+        const walletData = await apiRequest<AdminWalletAuditData>(
+          "admin",
+          "GET",
+          buildWalletAuditUrl(next)
+        );
+        setWalletAudit(walletData);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
+        showToast(
+          "error",
+          err instanceof ApiError
+            ? err.message
+            : "Không thể lọc giao dịch ví."
+        );
+      } finally {
+        setWalletLoading(false);
       }
     },
     [router, showToast]
@@ -648,6 +712,19 @@ export default function AdminPortalPage() {
               <History className="h-4 w-4" />
               <span>Lịch sử &amp; Nhật ký</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("security")}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "security"
+                  ? "bg-[#00B5AD] text-white shadow-xs"
+                  : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#F0FBFA] hover:text-[#007F79]"
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>Ví &amp; Bảo mật RSA</span>
+            </button>
           </div>
 
           <button
@@ -763,6 +840,16 @@ export default function AdminPortalPage() {
             onTripsPageChange={handleTripsPageChange}
             onTripsFilterChange={handleTripsFilterChange}
             onAuditFilterChange={handleAuditFilterChange}
+          />
+        )}
+
+        {activeTab === "security" && (
+          <SecurityAndWalletPanel
+            securityData={securityData}
+            walletAudit={walletAudit}
+            walletLoading={walletLoading}
+            walletFilter={walletFilter}
+            onWalletFilterChange={handleWalletFilterChange}
           />
         )}
       </main>
