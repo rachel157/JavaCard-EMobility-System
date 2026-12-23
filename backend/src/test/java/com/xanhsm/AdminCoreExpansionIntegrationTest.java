@@ -2,6 +2,7 @@ package com.xanhsm;
 
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.RentalSession;
 import com.xanhsm.entity.StaffAccount;
 import com.xanhsm.entity.Station;
 import com.xanhsm.repository.CardAuditLogRepository;
@@ -153,6 +154,46 @@ class AdminCoreExpansionIntegrationTest {
         mockMvc.perform(delete("/api/admin/cards/ADMCARD02").cookie(adminCookie))
                 .andExpect(status().isOk());
         assertThat(cardRepository.findByCardUid("ADMCARD02").orElseThrow().getStatus()).isEqualTo("DELETED");
+    }
+
+    @Test
+    void adminDashboardAggregatesOverviewAndPerStationMetrics() throws Exception {
+        Cookie adminCookie = login("admin", "Admin@123");
+        Cookie staffCookie = login("nhanvien", "Staff@123");
+        Station st1 = stationRepository.findByCode("ST-HN-01").orElseThrow();
+        Station st2 = stationRepository.findByCode("ST-HN-02").orElseThrow();
+
+        mockMvc.perform(get("/api/admin/dashboard").cookie(staffCookie))
+                .andExpect(status().isForbidden());
+
+        Customer c1 = saveCustomer("KH-KPI-01", "Phạm Tổng Quan", "001097555666");
+        Customer c2 = saveCustomer("KH-KPI-02", "Vũ Thống Kê", "001097777888");
+        saveCard("KPICARD01", c1, st1);
+        saveCard("KPICARD02", c2, st2);
+
+        RentalSession trip = new RentalSession();
+        trip.setCustomerId(c1.getId());
+        trip.setCardUid("KPICARD01");
+        trip.setVehicleId("EV-HN-001");
+        trip.setBatterySerial("BAT-2026-0001");
+        trip.setStartStationId(st1.getId());
+        trip.setEndStationId(st1.getId());
+        trip.setBilledMinutes(10);
+        trip.setFinalFee(15000);
+        trip.setStatus("COMPLETED");
+        rentalSessionRepository.save(trip);
+
+        int expectedStations = (int) stationRepository.count();
+        mockMvc.perform(get("/api/admin/dashboard").cookie(adminCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.overview.totalStations").value(expectedStations))
+                .andExpect(jsonPath("$.data.overview.totalRevenue").value(15000))
+                .andExpect(jsonPath("$.data.overview.activeCards").value(2))
+                .andExpect(jsonPath("$.data.stations.length()").value(expectedStations))
+                .andExpect(jsonPath("$.data.stations[?(@.code=='ST-HN-01')].batteriesAvailable").value(org.hamcrest.Matchers.contains(6)))
+                .andExpect(jsonPath("$.data.stations[?(@.code=='ST-HN-01')].revenue").value(org.hamcrest.Matchers.contains(15000)))
+                .andExpect(jsonPath("$.data.stations[?(@.code=='ST-HN-02')].batteriesAvailable").value(org.hamcrest.Matchers.contains(4)))
+                .andExpect(jsonPath("$.data.stations[?(@.code=='ST-HN-02')].activeCards").value(org.hamcrest.Matchers.contains(1)));
     }
 
     private Cookie login(String username, String password) throws Exception {

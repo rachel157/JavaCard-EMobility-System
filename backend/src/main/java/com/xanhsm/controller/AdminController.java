@@ -47,6 +47,11 @@ public class AdminController {
         this.staffCardService = staffCardService;
     }
 
+    @GetMapping("/dashboard")
+    public ApiResponse<Map<String, Object>> getDashboard() {
+        return ApiResponse.ok(adminService.getDashboardSummary());
+    }
+
     @GetMapping("/stations")
     public ApiResponse<List<Map<String, Object>>> listStations() {
         return ApiResponse.ok(adminService.listStations());

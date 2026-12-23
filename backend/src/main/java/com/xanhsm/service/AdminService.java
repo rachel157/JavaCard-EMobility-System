@@ -9,6 +9,8 @@ import com.xanhsm.dto.UpdateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
 import com.xanhsm.dto.UpsertStationRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
+import com.xanhsm.entity.Battery;
+import com.xanhsm.entity.Card;
 import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Customer;
 import com.xanhsm.entity.RentalSession;
@@ -83,6 +85,135 @@ public class AdminService {
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
         this.passwordEncoder = passwordEncoder;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getDashboardSummary() {
+        List<Station> stations = stationRepository.findAll(Sort.by(Sort.Direction.ASC, "id"));
+        List<Vehicle> vehicles = vehicleRepository.findAll();
+        List<Battery> batteries = batteryRepository.findAll();
+        List<Card> cards = cardRepository.findByStatusNotOrderByIssuedAtDesc("DELETED");
+        List<RentalSession> sessions = rentalSessionRepository.findAll();
+
+        Map<Long, Map<String, Object>> byStation = new LinkedHashMap<>();
+        int activeStations = 0;
+        for (Station s : stations) {
+            if ("ACTIVE".equalsIgnoreCase(s.getStatus())) {
+                activeStations++;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("stationId", s.getId());
+            row.put("code", s.getCode());
+            row.put("name", s.getName());
+            row.put("status", s.getStatus());
+            row.put("vehiclesTotal", 0);
+            row.put("vehiclesAvailable", 0);
+            row.put("vehiclesRented", 0);
+            row.put("vehiclesMaintenance", 0);
+            row.put("batteriesAvailable", 0);
+            row.put("batteriesCharging", 0);
+            row.put("batteriesInUse", 0);
+            row.put("batteriesMaintenance", 0);
+            row.put("activeCards", 0);
+            row.put("totalTrips", 0);
+            row.put("revenue", 0L);
+            byStation.put(s.getId(), row);
+        }
+
+        int availableVehicles = 0;
+        int rentedVehicles = 0;
+        int maintenanceVehicles = 0;
+        for (Vehicle v : vehicles) {
+            String st = v.getStatus() != null ? v.getStatus().toUpperCase() : "";
+            Map<String, Object> row = v.getStation() != null ? byStation.get(v.getStation().getId()) : null;
+            if (row != null) incInt(row, "vehiclesTotal");
+            if ("AVAILABLE".equals(st)) {
+                availableVehicles++;
+                if (row != null) incInt(row, "vehiclesAvailable");
+            } else if ("RENTED".equals(st)) {
+                rentedVehicles++;
+                if (row != null) incInt(row, "vehiclesRented");
+            } else if ("MAINTENANCE".equals(st)) {
+                maintenanceVehicles++;
+                if (row != null) incInt(row, "vehiclesMaintenance");
+            }
+        }
+
+        int availableBatteries = 0;
+        int chargingBatteries = 0;
+        int inUseBatteries = 0;
+        int maintenanceBatteries = 0;
+        for (Battery b : batteries) {
+            String st = b.getStatus() != null ? b.getStatus().toUpperCase() : "";
+            Map<String, Object> row = b.getStation() != null ? byStation.get(b.getStation().getId()) : null;
+            if ("AVAILABLE".equals(st)) {
+                availableBatteries++;
+                if (row != null) incInt(row, "batteriesAvailable");
+            } else if ("CHARGING".equals(st)) {
+                chargingBatteries++;
+                if (row != null) incInt(row, "batteriesCharging");
+            } else if ("IN_USE".equals(st)) {
+                inUseBatteries++;
+                if (row != null) incInt(row, "batteriesInUse");
+            } else {
+                maintenanceBatteries++;
+                if (row != null) incInt(row, "batteriesMaintenance");
+            }
+        }
+
+        int activeCards = 0;
+        int lockedCards = 0;
+        for (Card c : cards) {
+            if ("ACTIVE".equalsIgnoreCase(c.getStatus())) {
+                activeCards++;
+                Map<String, Object> row = c.getStation() != null ? byStation.get(c.getStation().getId()) : null;
+                if (row != null) incInt(row, "activeCards");
+            } else if ("LOCKED".equalsIgnoreCase(c.getStatus())) {
+                lockedCards++;
+            }
+        }
+
+        int activeTrips = 0;
+        long totalRevenue = 0L;
+        for (RentalSession rs : sessions) {
+            if ("ACTIVE".equalsIgnoreCase(rs.getStatus())) {
+                activeTrips++;
+            }
+            long fee = rs.getFinalFee() != null ? rs.getFinalFee() : 0L;
+            totalRevenue += fee;
+            Map<String, Object> row = rs.getStartStationId() != null ? byStation.get(rs.getStartStationId()) : null;
+            if (row != null) {
+                incInt(row, "totalTrips");
+                row.put("revenue", ((Number) row.get("revenue")).longValue() + fee);
+            }
+        }
+
+        Map<String, Object> overview = new LinkedHashMap<>();
+        overview.put("totalStations", stations.size());
+        overview.put("activeStations", activeStations);
+        overview.put("totalVehicles", vehicles.size());
+        overview.put("availableVehicles", availableVehicles);
+        overview.put("rentedVehicles", rentedVehicles);
+        overview.put("maintenanceVehicles", maintenanceVehicles);
+        overview.put("totalBatteries", batteries.size());
+        overview.put("availableBatteries", availableBatteries);
+        overview.put("chargingBatteries", chargingBatteries);
+        overview.put("inUseBatteries", inUseBatteries);
+        overview.put("maintenanceBatteries", maintenanceBatteries);
+        overview.put("activeCards", activeCards);
+        overview.put("lockedCards", lockedCards);
+        overview.put("totalTrips", sessions.size());
+        overview.put("activeTrips", activeTrips);
+        overview.put("totalRevenue", totalRevenue);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("overview", overview);
+        out.put("stations", new ArrayList<>(byStation.values()));
+        return out;
+    }
+
+    private static void incInt(Map<String, Object> map, String key) {
+        map.put(key, ((Number) map.get(key)).intValue() + 1);
     }
 
     @Transactional(readOnly = true)
