@@ -189,6 +189,101 @@ class StationIsolationAndTransferIntegrationTest {
                 .andExpect(jsonPath("$.data.card.ecoPoints").value(0));
     }
 
+    @Test
+    void adminCanTransferVehicleAndSyncsAttachedBatteryWhileBlockingRentedOrSameStationAndStaff() throws Exception {
+        Cookie adminCookie = login("admin", "Admin@123");
+        Cookie staffCookie = login("nhanvien", "Staff@123");
+        Station st1 = stationRepository.findByCode("ST-HN-01").orElseThrow();
+        Station st2 = stationRepository.findByCode("ST-HN-02").orElseThrow();
+
+        // Staff forbidden
+        mockMvc.perform(post("/api/admin/vehicles/EV-HN-001/transfer")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st2.getId() + "}"))
+                .andExpect(status().isForbidden());
+
+        // Same station rejected 400
+        mockMvc.perform(post("/api/admin/vehicles/EV-HN-001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st1.getId() + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        // Transfer EV-HN-001 from ST-HN-01 to ST-HN-02 -> syncs attached BAT-2026-0001 + audit log
+        mockMvc.perform(post("/api/admin/vehicles/EV-HN-001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st2.getId() + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stationId").value(st2.getId()));
+
+        Vehicle movedVehicle = vehicleRepository.findById("EV-HN-001").orElseThrow();
+        Battery attachedBattery = batteryRepository.findById("BAT-2026-0001").orElseThrow();
+        assertThat(movedVehicle.getStation().getId()).isEqualTo(st2.getId());
+        assertThat(attachedBattery.getStation().getId()).isEqualTo(st2.getId());
+        assertThat(cardAuditLogRepository.findTop100ByOrderByCreatedAtDesc())
+                .anyMatch(l -> "TRANSFER_VEHICLE".equals(l.getAction()) && l.getDetails().contains("EV-HN-001"));
+
+        // RENTED vehicle cannot be transferred
+        movedVehicle.setStatus("RENTED");
+        vehicleRepository.save(movedVehicle);
+        mockMvc.perform(post("/api/admin/vehicles/EV-HN-001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st1.getId() + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+    }
+
+    @Test
+    void adminCanTransferCabinetBatteryUpdatesStatusForInactiveStationAndBlocksInUse() throws Exception {
+        Cookie adminCookie = login("admin", "Admin@123");
+        Station st1 = stationRepository.findByCode("ST-HN-01").orElseThrow();
+        Station st2 = stationRepository.findByCode("ST-HN-02").orElseThrow();
+        Station st3 = stationRepository.findByCode("ST-HN-03").orElseThrow();
+
+        // IN_USE battery rejected
+        mockMvc.perform(post("/api/admin/batteries/BAT-2026-0001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st2.getId() + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        // Transfer AVAILABLE BAT-CAB-0001 from ST-HN-01 to ST-HN-02 (ACTIVE) -> stays AVAILABLE
+        mockMvc.perform(post("/api/admin/batteries/BAT-CAB-0001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st2.getId() + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stationId").value(st2.getId()))
+                .andExpect(jsonPath("$.data.status").value("AVAILABLE"));
+
+        assertThat(cardAuditLogRepository.findTop100ByOrderByCreatedAtDesc())
+                .anyMatch(l -> "TRANSFER_BATTERY".equals(l.getAction()) && l.getDetails().contains("BAT-CAB-0001"));
+
+        // Transfer to INACTIVE station -> auto-downgrades to CHARGING, then back to ACTIVE -> AVAILABLE
+        st3.setStatus("INACTIVE");
+        stationRepository.save(st3);
+        mockMvc.perform(post("/api/admin/batteries/BAT-CAB-0001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st3.getId() + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stationId").value(st3.getId()))
+                .andExpect(jsonPath("$.data.status").value("CHARGING"));
+
+        mockMvc.perform(post("/api/admin/batteries/BAT-CAB-0001/transfer")
+                        .cookie(adminCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStationId\":" + st1.getId() + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stationId").value(st1.getId()))
+                .andExpect(jsonPath("$.data.status").value("AVAILABLE"));
+    }
+
     private Cookie login(String username, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

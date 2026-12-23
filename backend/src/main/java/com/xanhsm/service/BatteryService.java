@@ -2,6 +2,7 @@ package com.xanhsm.service;
 
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
+import com.xanhsm.dto.TransferStationRequest;
 import com.xanhsm.dto.UpsertBatteryRequest;
 import com.xanhsm.entity.Battery;
 import com.xanhsm.entity.CardAuditLog;
@@ -171,6 +172,42 @@ public class BatteryService {
 
         writeAuditLog(principal, "UPDATE_BATTERY_STATUS",
                 (maintenance ? "Đưa pin " : "Mở lại pin ") + b.getBatterySerial() + " -> " + b.getStatus());
+        return mapBattery(b);
+    }
+
+    @Transactional
+    public Map<String, Object> transferBattery(
+            StaffPrincipal admin,
+            String batterySerial,
+            TransferStationRequest req
+    ) {
+        if (req == null || req.targetStationId() == null) {
+            throw new FieldValidationException("targetStationId", "Vui lòng chọn trạm đích để điều chuyển.");
+        }
+        String normalized = batterySerial == null ? "" : batterySerial.trim();
+        Battery b = batteryRepository.findByIdForUpdate(normalized)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy pin."));
+        if ("IN_USE".equalsIgnoreCase(b.getStatus()) || (b.getVehicleId() != null && !b.getVehicleId().isBlank())) {
+            throw new IllegalStateException("Pin đang gắn trên xe, không thể điều chuyển độc lập. Hãy điều chuyển xe.");
+        }
+        Station targetStation = stationRepository.findById(req.targetStationId())
+                .orElseThrow(() -> new FieldValidationException("targetStationId", "Không tìm thấy trạm đích."));
+
+        Station oldStation = b.getStation();
+        if (oldStation != null && oldStation.getId().equals(targetStation.getId())) {
+            throw new FieldValidationException("targetStationId", "Pin hiện đã nằm tại trạm này.");
+        }
+
+        b.setStation(targetStation);
+        if (!"MAINTENANCE".equalsIgnoreCase(b.getStatus())) {
+            b.setStatus(computeCabinetStatus(b.getSoc(), b.getCycleCount(), targetStation));
+        }
+        b = batteryRepository.save(b);
+
+        String oldName = oldStation != null ? oldStation.getName() : "Chưa gán trạm";
+        writeAuditLog(admin, "TRANSFER_BATTERY",
+                "Điều chuyển pin " + b.getBatterySerial() + " từ " + oldName + " sang " + targetStation.getName()
+                        + " (" + b.getStatus() + ")");
         return mapBattery(b);
     }
 

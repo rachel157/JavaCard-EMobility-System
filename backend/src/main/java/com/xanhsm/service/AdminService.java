@@ -3,6 +3,7 @@ package com.xanhsm.service;
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.CreateStaffRequest;
+import com.xanhsm.dto.TransferStationRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
 import com.xanhsm.dto.UpsertStationRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
@@ -12,6 +13,7 @@ import com.xanhsm.entity.RentalSession;
 import com.xanhsm.entity.StaffAccount;
 import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
+import com.xanhsm.repository.BatteryRepository;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
@@ -54,6 +56,7 @@ public class AdminService {
     private final CustomerRepository customerRepository;
     private final CardRepository cardRepository;
     private final VehicleRepository vehicleRepository;
+    private final BatteryRepository batteryRepository;
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
     private final PasswordEncoder passwordEncoder;
@@ -64,6 +67,7 @@ public class AdminService {
             CustomerRepository customerRepository,
             CardRepository cardRepository,
             VehicleRepository vehicleRepository,
+            BatteryRepository batteryRepository,
             RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository,
             PasswordEncoder passwordEncoder
@@ -73,6 +77,7 @@ public class AdminService {
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
         this.vehicleRepository = vehicleRepository;
+        this.batteryRepository = batteryRepository;
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
         this.passwordEncoder = passwordEncoder;
@@ -454,6 +459,48 @@ public class AdminService {
             );
         }
 
+        return mapVehicle(vehicle);
+    }
+
+    @Transactional
+    public Map<String, Object> transferVehicle(
+            StaffPrincipal admin,
+            String vehicleId,
+            TransferStationRequest req
+    ) {
+        if (req == null || req.targetStationId() == null) {
+            throw new FieldValidationException("targetStationId", "Vui lòng chọn trạm đích để điều chuyển.");
+        }
+        Vehicle vehicle = vehicleRepository.findById(vehicleId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy xe điện."));
+        if ("RENTED".equalsIgnoreCase(vehicle.getStatus())) {
+            throw new IllegalStateException("Xe đang được khách thuê, không thể điều chuyển sang trạm khác.");
+        }
+        Station targetStation = stationRepository.findById(req.targetStationId())
+                .orElseThrow(() -> new FieldValidationException("targetStationId", "Không tìm thấy trạm đích."));
+
+        Station oldStation = vehicle.getStation();
+        if (oldStation != null && oldStation.getId().equals(targetStation.getId())) {
+            throw new FieldValidationException("targetStationId", "Xe hiện đã nằm tại trạm này.");
+        }
+
+        vehicle.setStation(targetStation);
+        vehicle = vehicleRepository.save(vehicle);
+
+        if (vehicle.getBatterySerial() != null && !vehicle.getBatterySerial().isBlank()) {
+            batteryRepository.findById(vehicle.getBatterySerial()).ifPresent(bat -> {
+                bat.setStation(targetStation);
+                batteryRepository.save(bat);
+            });
+        }
+
+        String oldName = oldStation != null ? oldStation.getName() : "Chưa gán trạm";
+        writeAuditLog(
+                null,
+                admin,
+                "TRANSFER_VEHICLE",
+                "Điều chuyển xe " + vehicle.getVehicleId() + " từ " + oldName + " sang " + targetStation.getName()
+        );
         return mapVehicle(vehicle);
     }
 

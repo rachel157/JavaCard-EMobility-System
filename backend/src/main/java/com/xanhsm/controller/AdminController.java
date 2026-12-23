@@ -2,6 +2,7 @@ package com.xanhsm.controller;
 
 import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.CreateStaffRequest;
+import com.xanhsm.dto.TransferStationRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
 import com.xanhsm.dto.UpsertBatteryRequest;
 import com.xanhsm.dto.UpsertStationRequest;
@@ -101,6 +102,15 @@ public class AdminController {
         return ApiResponse.ok(adminService.updateVehicle(principal, vehicleId, request));
     }
 
+    @PostMapping("/vehicles/{vehicleId}/transfer")
+    public ApiResponse<Map<String, Object>> transferVehicle(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String vehicleId,
+            @RequestBody(required = false) TransferStationRequest request
+    ) {
+        return ApiResponse.ok(adminService.transferVehicle(principal, vehicleId, request));
+    }
+
     @GetMapping("/trips")
     public ApiResponse<Map<String, Object>> getTrips(
             @RequestParam(defaultValue = "0") int page,
@@ -155,5 +165,14 @@ public class AdminController {
     ) {
         boolean maintenance = body != null && Boolean.TRUE.equals(body.get("maintenance"));
         return ApiResponse.ok(batteryService.setMaintenance(principal, serial, maintenance));
+    }
+
+    @PostMapping("/batteries/{serial}/transfer")
+    public ApiResponse<Map<String, Object>> transferBattery(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String serial,
+            @RequestBody(required = false) TransferStationRequest request
+    ) {
+        return ApiResponse.ok(batteryService.transferBattery(principal, serial, request));
     }
 }
