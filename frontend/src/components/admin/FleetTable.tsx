@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowRightLeft,
   BatteryCharging,
   Bike,
   Check,
@@ -42,6 +43,10 @@ export interface FleetTableProps {
   onUpdateVehicle?: (
     vehicleId: string,
     payload: VehicleUpsertPayload
+  ) => Promise<void>;
+  onTransferVehicle?: (
+    vehicleId: string,
+    targetStationId: number
   ) => Promise<void>;
 }
 
@@ -117,6 +122,7 @@ export function FleetTable({
   busy = false,
   onCreateVehicle,
   onUpdateVehicle,
+  onTransferVehicle,
 }: FleetTableProps) {
   const manageEnabled = canManage ?? isAdmin;
   const hasFixedStation = fixedStationId !== null && fixedStationId !== undefined;
@@ -145,6 +151,31 @@ export function FleetTable({
   >({});
   const [editFormError, setEditFormError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [transferringId, setTransferringId] = useState<string | null>(null);
+  const [transferStationId, setTransferStationId] = useState<string>("");
+
+  function startTransfer(v: VehicleItem | AdminVehicleItem) {
+    const others = stations.filter((s) => s.id !== v.stationId);
+    setTransferringId(v.vehicleId);
+    setTransferStationId(others[0]?.id ? String(others[0].id) : "");
+    setEditFormError(null);
+  }
+
+  async function confirmTransfer(vehicleId: string) {
+    if (!onTransferVehicle || !transferStationId) return;
+    setEditFormError(null);
+    setSavingId(vehicleId);
+    try {
+      await onTransferVehicle(vehicleId, Number(transferStationId));
+      setTransferringId(null);
+    } catch (err) {
+      setEditFormError(
+        err instanceof ApiError ? err.message : "Không thể điều chuyển xe."
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
 
   const [query, setQuery] = useState("");
   const [stationFilter, setStationFilter] = useState("ALL");
@@ -852,6 +883,58 @@ export function FleetTable({
                                 )}
                                 <span>Thu hồi / Đặt lại sẵn sàng</span>
                               </button>
+                            )}
+                            {onTransferVehicle && stations.length > 1 && v.status !== "RENTED" && (
+                              transferringId === v.vehicleId ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <select
+                                    aria-label="Chọn trạm đích cho xe"
+                                    value={transferStationId}
+                                    disabled={actionBusy}
+                                    onChange={(e) => setTransferStationId(e.target.value)}
+                                    className="h-8 rounded-lg border border-[#00B5AD] bg-white px-2 text-xs text-[#0F172A] focus:outline-none"
+                                  >
+                                    {stations
+                                      .filter((s) => s.id !== v.stationId)
+                                      .map((s) => (
+                                        <option key={s.id} value={String(s.id)}>
+                                          {s.name}
+                                        </option>
+                                      ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy || !transferStationId}
+                                    onClick={() => void confirmTransfer(v.vehicleId)}
+                                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-2.5 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-50"
+                                  >
+                                    {savingId === v.vehicleId ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Check className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>Chuyển</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy}
+                                    onClick={() => setTransferringId(null)}
+                                    className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#475569] hover:bg-[#F5F7F9]"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => startTransfer(v)}
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#F0FBFA] px-2.5 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-60"
+                                >
+                                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                                  <span>Chuyển trạm</span>
+                                </button>
+                              )
                             )}
                             <button
                               type="button"

@@ -62,10 +62,12 @@ const AUDIT_ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "REDEEM_ECO", label: "Đổi Eco-Points sang ví" },
   { value: "CREATE_VEHICLE", label: "Thêm xe mới" },
   { value: "UPDATE_VEHICLE", label: "Cập nhật xe" },
+  { value: "TRANSFER_VEHICLE", label: "Điều chuyển xe liên trạm" },
   { value: "FORCE_CLOSE_VEHICLE", label: "Đóng cưỡng chế chuyến" },
   { value: "CREATE_BATTERY", label: "Thêm pin vào tủ sạc" },
   { value: "CHARGE_BATTERY", label: "Sạc đầy pin (100%)" },
   { value: "UPDATE_BATTERY_STATUS", label: "Cập nhật trạng thái pin" },
+  { value: "TRANSFER_BATTERY", label: "Điều chuyển pin liên trạm" },
   { value: "CREATE_STATION", label: "Thêm trạm mới" },
   { value: "UPDATE_STATION", label: "Cập nhật trạm" },
   { value: "CREATE_STAFF", label: "Tạo nhân sự" },
@@ -157,6 +159,8 @@ function formatActionLabel(action: string): string {
       return "Thêm xe mới";
     case "UPDATE_VEHICLE":
       return "Cập nhật xe";
+    case "TRANSFER_VEHICLE":
+      return "Điều chuyển xe liên trạm";
     case "FORCE_CLOSE_VEHICLE":
       return "Đóng cưỡng chế chuyến";
     case "CREATE_BATTERY":
@@ -165,6 +169,8 @@ function formatActionLabel(action: string): string {
       return "Sạc đầy pin (100%)";
     case "UPDATE_BATTERY_STATUS":
       return "Cập nhật trạng thái pin";
+    case "TRANSFER_BATTERY":
+      return "Điều chuyển pin liên trạm";
     default:
       return action;
   }

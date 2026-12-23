@@ -335,6 +335,22 @@ export default function AdminPortalPage() {
     showToast("success", `Đã cập nhật trạng thái xe ${vehicleId}.`);
   }
 
+  async function handleTransferVehicle(
+    vehicleId: string,
+    targetStationId: number
+  ) {
+    await apiRequest<AdminVehicleItem>(
+      "admin",
+      "POST",
+      `/api/admin/vehicles/${encodeURIComponent(vehicleId)}/transfer`,
+      { targetStationId }
+    );
+    await refreshAdminResources(true);
+    const targetName =
+      stations.find((s) => s.id === targetStationId)?.name ?? `#${targetStationId}`;
+    showToast("success", `Đã điều chuyển xe ${vehicleId} sang ${targetName}.`);
+  }
+
   async function handleCreateBattery(payload: {
     batterySerial: string;
     stationId?: number | null;
@@ -355,6 +371,19 @@ export default function AdminPortalPage() {
     await apiRequest("admin", "PATCH", `/api/admin/batteries/${encodeURIComponent(serial)}/maintenance`, { maintenance });
     await refreshAdminResources(true);
     showToast("info", maintenance ? `Đã chuyển pin ${serial} sang Bảo trì.` : `Đã mở lại pin ${serial}.`);
+  }
+
+  async function handleTransferBattery(serial: string, targetStationId: number) {
+    await apiRequest(
+      "admin",
+      "POST",
+      `/api/admin/batteries/${encodeURIComponent(serial)}/transfer`,
+      { targetStationId }
+    );
+    await refreshAdminResources(true);
+    const targetName =
+      stations.find((s) => s.id === targetStationId)?.name ?? `#${targetStationId}`;
+    showToast("success", `Đã điều chuyển pin ${serial} sang ${targetName}.`);
   }
 
   async function handleCreateStation(payload: StationUpsertPayload) {
@@ -541,6 +570,7 @@ export default function AdminPortalPage() {
             busy={busy}
             onCreateVehicle={handleCreateVehicle}
             onUpdateVehicle={handleUpdateVehicle}
+            onTransferVehicle={handleTransferVehicle}
           />
         )}
 
@@ -553,6 +583,7 @@ export default function AdminPortalPage() {
             onCreateBattery={handleCreateBattery}
             onChargeFull={handleChargeBattery}
             onToggleMaintenance={handleToggleBatteryMaintenance}
+            onTransferBattery={handleTransferBattery}
           />
         )}
 

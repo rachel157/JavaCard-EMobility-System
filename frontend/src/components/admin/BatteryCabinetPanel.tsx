@@ -3,13 +3,16 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowRightLeft,
   BatteryCharging,
   BatteryFull,
+  Check,
   Loader2,
   Plus,
   RotateCcw,
   Search,
   Wrench,
+  X,
   Zap,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
@@ -30,6 +33,10 @@ export interface BatteryCabinetPanelProps {
   onToggleMaintenance: (
     batterySerial: string,
     maintenance: boolean
+  ) => Promise<void>;
+  onTransferBattery?: (
+    batterySerial: string,
+    targetStationId: number
   ) => Promise<void>;
 }
 
@@ -66,6 +73,7 @@ export function BatteryCabinetPanel({
   onCreateBattery,
   onChargeFull,
   onToggleMaintenance,
+  onTransferBattery,
 }: BatteryCabinetPanelProps) {
   const [serial, setSerial] = useState("");
   const [soc, setSoc] = useState(100);
@@ -75,6 +83,15 @@ export function BatteryCabinetPanel({
   const [creating, setCreating] = useState(false);
   const [actingSerial, setActingSerial] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [transferSerial, setTransferSerial] = useState<string | null>(null);
+  const [transferTargetId, setTransferTargetId] = useState<string>("");
+
+  function startTransferBattery(b: BatteryItem) {
+    const others = stations.filter((s) => s.id !== b.stationId);
+    setTransferSerial(b.batterySerial);
+    setTransferTargetId(others[0]?.id ? String(others[0].id) : "");
+    setError(null);
+  }
 
   const [query, setQuery] = useState("");
   const [stationFilter, setStationFilter] = useState("ALL");
@@ -396,7 +413,7 @@ export function BatteryCabinetPanel({
                     {b.cycleCount} / 1.000
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                       {canCharge && (
                         <button
                           type="button"
@@ -411,6 +428,62 @@ export function BatteryCabinetPanel({
                           <Zap className="h-3.5 w-3.5" />
                           <span>Sạc đầy 100%</span>
                         </button>
+                      )}
+                      {onTransferBattery && stations.length > 1 && !isInUse && (
+                        transferSerial === b.batterySerial ? (
+                          <div className="inline-flex items-center gap-1">
+                            <select
+                              aria-label="Chọn trạm đích cho pin"
+                              value={transferTargetId}
+                              disabled={disabled}
+                              onChange={(e) => setTransferTargetId(e.target.value)}
+                              className="h-8 rounded-lg border border-[#00B5AD] bg-white px-2 text-xs text-[#0F172A] focus:outline-none"
+                            >
+                              {stations
+                                .filter((s) => s.id !== b.stationId)
+                                .map((s) => (
+                                  <option key={s.id} value={String(s.id)}>
+                                    {s.name}
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={disabled || !transferTargetId}
+                              onClick={() =>
+                                void runAction(b.batterySerial, async () => {
+                                  await onTransferBattery(
+                                    b.batterySerial,
+                                    Number(transferTargetId)
+                                  );
+                                  setTransferSerial(null);
+                                })
+                              }
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-2.5 text-xs font-semibold text-white transition hover:bg-[#009B94] disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Chuyển</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => setTransferSerial(null)}
+                              className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#475569] hover:bg-[#F5F7F9]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => startTransferBattery(b)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#F0FBFA] px-2.5 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-50"
+                          >
+                            <ArrowRightLeft className="h-3.5 w-3.5" />
+                            <span>Chuyển trạm</span>
+                          </button>
+                        )
                       )}
                       {!isInUse && (
                         <button
