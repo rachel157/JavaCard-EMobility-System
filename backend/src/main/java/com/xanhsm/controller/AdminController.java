@@ -212,6 +212,22 @@ public class AdminController {
         return ApiResponse.ok(adminService.getAuditLogs(q, action, role, from, to));
     }
 
+    @GetMapping("/wallet-transactions")
+    public ApiResponse<Map<String, Object>> getWalletTransactions(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String txType,
+            @RequestParam(required = false) String verified,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to
+    ) {
+        return ApiResponse.ok(adminService.getWalletTransactionsAudit(q, txType, verified, from, to));
+    }
+
+    @GetMapping("/security-center")
+    public ApiResponse<Map<String, Object>> getSecurityCenter() {
+        return ApiResponse.ok(adminService.getSecurityCenter());
+    }
+
     @GetMapping("/batteries")
     public ApiResponse<List<Map<String, Object>>> listBatteries(
             @AuthenticationPrincipal StaffPrincipal principal

@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
@@ -15,6 +16,7 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -36,6 +38,40 @@ public class IssuerKeyService {
     public IssuerKeyService(JdbcTemplate jdbcTemplate, PukCryptoService cryptoService) {
         this.jdbcTemplate = jdbcTemplate;
         this.cryptoService = cryptoService;
+    }
+
+    public Map<String, Object> getPublicKeyInfo() {
+        RSAPublicKey pub = (RSAPublicKey) getOrInitKeyPair().getPublic();
+        byte[] encoded = pub.getEncoded();
+        String fingerprint;
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(encoded);
+            StringBuilder sb = new StringBuilder(hash.length * 3);
+            for (int i = 0; i < hash.length; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format("%02X", hash[i]));
+            }
+            fingerprint = sb.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException("Không thể tính SHA-256 fingerprint của khóa Issuer.", ex);
+        }
+        byte[] mod = stripLeadingZero(pub.getModulus().toByteArray());
+        StringBuilder modPreview = new StringBuilder();
+        int previewLen = Math.min(16, mod.length);
+        for (int i = 0; i < previewLen; i++) {
+            modPreview.append(String.format("%02X", mod[i]));
+        }
+
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("keyName", KEY_NAME);
+        info.put("algorithm", "RSA");
+        info.put("keySizeBits", pub.getModulus().bitLength());
+        info.put("signatureAlgorithm", "SHA1withRSA");
+        info.put("storageProtection", "AES-256-GCM (Server)");
+        info.put("fingerprintSha256", fingerprint);
+        info.put("publicKeyBase64", Base64.getEncoder().encodeToString(encoded));
+        info.put("modulusHexPreview", modPreview.toString() + "...");
+        return info;
     }
 
     public byte[] getPublicKeyApduPayload() {

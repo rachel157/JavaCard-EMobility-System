@@ -17,6 +17,7 @@ import com.xanhsm.entity.RentalSession;
 import com.xanhsm.entity.StaffAccount;
 import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
+import com.xanhsm.entity.WalletTransaction;
 import com.xanhsm.repository.BatteryRepository;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
@@ -25,6 +26,7 @@ import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
+import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.security.StaffPrincipal;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -54,6 +56,15 @@ public class AdminService {
     private static final Set<String> VALID_ROLES = Set.of("STAFF", "ADMIN");
     private static final Set<String> VALID_VEHICLE_STATUSES = Set.of("AVAILABLE", "MAINTENANCE", "RENTED");
     private static final Set<String> VALID_STATION_STATUSES = Set.of("ACTIVE", "INACTIVE");
+    private static final List<String> SENSITIVE_AUDIT_ACTIONS = List.of(
+            "RESET_PUK",
+            "OVERWRITE_CARD",
+            "FORCE_CLOSE_VEHICLE",
+            "RESET_STAFF_PASSWORD",
+            "LOCK_CARD",
+            "DELETE_CARD",
+            "UPDATE_STAFF_STATUS"
+    );
 
     private final StationRepository stationRepository;
     private final StaffAccountRepository staffAccountRepository;
@@ -62,7 +73,9 @@ public class AdminService {
     private final VehicleRepository vehicleRepository;
     private final BatteryRepository batteryRepository;
     private final RentalSessionRepository rentalSessionRepository;
+    private final WalletTransactionRepository walletTransactionRepository;
     private final CardAuditLogRepository auditLogRepository;
+    private final IssuerKeyService issuerKeyService;
     private final PasswordEncoder passwordEncoder;
 
     public AdminService(
@@ -73,7 +86,9 @@ public class AdminService {
             VehicleRepository vehicleRepository,
             BatteryRepository batteryRepository,
             RentalSessionRepository rentalSessionRepository,
+            WalletTransactionRepository walletTransactionRepository,
             CardAuditLogRepository auditLogRepository,
+            IssuerKeyService issuerKeyService,
             PasswordEncoder passwordEncoder
     ) {
         this.stationRepository = stationRepository;
@@ -83,7 +98,9 @@ public class AdminService {
         this.vehicleRepository = vehicleRepository;
         this.batteryRepository = batteryRepository;
         this.rentalSessionRepository = rentalSessionRepository;
+        this.walletTransactionRepository = walletTransactionRepository;
         this.auditLogRepository = auditLogRepository;
+        this.issuerKeyService = issuerKeyService;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -925,6 +942,161 @@ public class AdminService {
             m.put("createdAt", log.getCreatedAt() != null ? log.getCreatedAt().toString() : null);
             out.add(m);
         }
+        return out;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getWalletTransactionsAudit(
+            String q,
+            String txType,
+            String verified,
+            String from,
+            String to
+    ) {
+        String normalizedQ = trim(q);
+        String normalizedType = trim(txType).toUpperCase();
+        String normalizedVerified = trim(verified).toLowerCase();
+        Instant fromInstant = parseDateStart(from, "from");
+        Instant toExclusiveInstant = parseDateEndExclusive(to, "to");
+
+        List<Long> matchingCustomerIds = normalizedQ.isEmpty()
+                ? List.of()
+                : customerRepository.findIdsMatchingQuery("%" + normalizedQ.toLowerCase() + "%");
+
+        Specification<WalletTransaction> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (!normalizedType.isEmpty() && !"ALL".equals(normalizedType)) {
+                predicates.add(cb.equal(cb.upper(root.get("txType")), normalizedType));
+            }
+            if ("true".equals(normalizedVerified)) {
+                predicates.add(cb.isTrue(root.get("signatureVerified")));
+            } else if ("false".equals(normalizedVerified)) {
+                predicates.add(cb.isFalse(root.get("signatureVerified")));
+            }
+            if (fromInstant != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("txTimestamp"), fromInstant));
+            }
+            if (toExclusiveInstant != null) {
+                predicates.add(cb.lessThan(root.get("txTimestamp"), toExclusiveInstant));
+            }
+            if (!normalizedQ.isEmpty()) {
+                String pattern = "%" + normalizedQ.toLowerCase() + "%";
+                List<Predicate> searchOr = new ArrayList<>();
+                searchOr.add(cb.like(cb.lower(root.get("cardUid")), pattern));
+                searchOr.add(cb.like(cb.lower(root.get("serverNonceHex")), pattern));
+                if (!matchingCustomerIds.isEmpty()) {
+                    searchOr.add(root.get("customerId").in(matchingCustomerIds));
+                }
+                predicates.add(cb.or(searchOr.toArray(new Predicate[0])));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        List<WalletTransaction> rows = walletTransactionRepository.findAll(
+                spec,
+                PageRequest.of(0, 200, Sort.by(Sort.Order.desc("txTimestamp"), Sort.Order.desc("id")))
+        ).getContent();
+
+        Set<Long> customerIds = new java.util.HashSet<>();
+        for (WalletTransaction tx : rows) {
+            if (tx.getCustomerId() != null) customerIds.add(tx.getCustomerId());
+        }
+        Map<Long, String[]> customerMap = new LinkedHashMap<>();
+        if (!customerIds.isEmpty()) {
+            for (Object[] r : customerRepository.findSummariesByIds(customerIds)) {
+                customerMap.put((Long) r[0], new String[] { (String) r[1], (String) r[2] });
+            }
+        }
+        Map<Long, String> stationNameMap = new LinkedHashMap<>();
+        for (Station s : stationRepository.findAll()) {
+            stationNameMap.put(s.getId(), s.getName());
+        }
+
+        long verifiedCount = 0;
+        long failedCount = 0;
+        long totalTopup = 0;
+        long totalPaid = 0;
+        long totalRedeem = 0;
+
+        List<Map<String, Object>> txDtos = new ArrayList<>(rows.size());
+        for (WalletTransaction tx : rows) {
+            if (tx.isSignatureVerified()) verifiedCount++;
+            else failedCount++;
+
+            if ("TOPUP".equalsIgnoreCase(tx.getTxType())) totalTopup += tx.getAmount();
+            else if ("PAY_RENTAL".equalsIgnoreCase(tx.getTxType())) totalPaid += tx.getAmount();
+            else if ("REDEEM_ECO".equalsIgnoreCase(tx.getTxType())) totalRedeem += tx.getAmount();
+
+            String[] cSummary = customerMap.get(tx.getCustomerId());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", tx.getId());
+            m.put("cardUid", tx.getCardUid());
+            m.put("customerCode", cSummary != null ? cSummary[0] : null);
+            m.put("customerName", cSummary != null ? cSummary[1] : null);
+            m.put("stationId", tx.getStationId());
+            m.put("stationName", tx.getStationId() != null ? stationNameMap.get(tx.getStationId()) : null);
+            m.put("txType", tx.getTxType());
+            m.put("txCounter", tx.getTxCounter());
+            m.put("amount", tx.getAmount());
+            m.put("balanceBefore", tx.getBalanceBefore());
+            m.put("balanceAfter", tx.getBalanceAfter());
+            m.put("txTimestamp", tx.getTxTimestamp() != null ? tx.getTxTimestamp().toString() : null);
+            m.put("serverNonceHex", tx.getServerNonceHex());
+            m.put("rsaSignatureBase64", tx.getRsaSignatureBase64());
+            m.put("signatureVerified", tx.isSignatureVerified());
+            txDtos.add(m);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalCount", rows.size());
+        summary.put("verifiedCount", verifiedCount);
+        summary.put("failedCount", failedCount);
+        summary.put("totalTopup", totalTopup);
+        summary.put("totalPaid", totalPaid);
+        summary.put("totalRedeem", totalRedeem);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("summary", summary);
+        result.put("transactions", txDtos);
+        return result;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getSecurityCenter() {
+        Specification<CardAuditLog> sensitiveSpec = (root, query, cb) ->
+                cb.upper(root.get("action")).in(SENSITIVE_AUDIT_ACTIONS);
+
+        List<CardAuditLog> logs = auditLogRepository.findAll(
+                sensitiveSpec,
+                PageRequest.of(0, 30, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id")))
+        ).getContent();
+
+        Map<Long, String> staffNameMap = new LinkedHashMap<>();
+        for (StaffAccount staff : staffAccountRepository.findAll()) {
+            staffNameMap.put(staff.getId(), staff.getFullName());
+        }
+
+        List<Map<String, Object>> sensitiveDtos = new ArrayList<>(logs.size());
+        for (CardAuditLog log : logs) {
+            String actorName = log.getActorStaffId() != null
+                    ? staffNameMap.getOrDefault(log.getActorStaffId(), "Nhân viên #" + log.getActorStaffId())
+                    : ("CUSTOMER".equalsIgnoreCase(log.getActorRole()) ? "Khách hàng" : "Hệ thống");
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", log.getId());
+            m.put("cardUid", log.getCardUid());
+            m.put("actorName", actorName);
+            m.put("actorRole", log.getActorRole());
+            m.put("action", log.getAction());
+            m.put("details", log.getDetails());
+            m.put("createdAt", log.getCreatedAt() != null ? log.getCreatedAt().toString() : null);
+            sensitiveDtos.add(m);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("issuerKey", issuerKeyService.getPublicKeyInfo());
+        out.put("sensitiveActions", SENSITIVE_AUDIT_ACTIONS);
+        out.put("sensitiveAuditCount", sensitiveDtos.size());
+        out.put("recentSensitiveLogs", sensitiveDtos);
         return out;
     }
 
