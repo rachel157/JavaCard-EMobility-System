@@ -174,10 +174,14 @@ public class BatteryService {
         return mapBattery(b);
     }
 
+    public Optional<Battery> validateCabinetBatteryForSwap(String newBatSerial, String vehicleId) {
+        return validateCabinetBatteryForSwap(newBatSerial, vehicleId, null);
+    }
+
     /**
      * Kiểm tra điều kiện đổi pin TRƯỚC khi gọi chip 0x32 để tránh lệch EEPROM & DB.
      */
-    public Optional<Battery> validateCabinetBatteryForSwap(String newBatSerial, String vehicleId) {
+    public Optional<Battery> validateCabinetBatteryForSwap(String newBatSerial, String vehicleId, Long expectedStationId) {
         Optional<Battery> opt = batteryRepository.findByIdForUpdate(newBatSerial);
         if (opt.isPresent()) {
             Battery bat = opt.get();
@@ -196,6 +200,11 @@ public class BatteryService {
             }
             if (bat.getStation() == null || !"ACTIVE".equalsIgnoreCase(bat.getStation().getStatus())) {
                 throw new FieldValidationException("newBatterySerial", "Trạm chứa pin " + newBatSerial + " hiện không hoạt động.");
+            }
+            if (expectedStationId != null && !expectedStationId.equals(bat.getStation().getId())) {
+                throw new FieldValidationException("newBatterySerial",
+                        "Pin " + newBatSerial + " thuộc trạm " + bat.getStation().getName()
+                                + ", không nằm trong tủ sạc tại trạm hiện tại.");
             }
             return opt;
         }

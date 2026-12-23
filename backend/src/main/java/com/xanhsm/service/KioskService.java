@@ -590,7 +590,8 @@ public class KioskService {
         }
 
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
-        batteryService.validateCabinetBatteryForSwap(newBat, vehicleId);
+        Station swapStation = getDefaultStation();
+        batteryService.validateCabinetBatteryForSwap(newBat, vehicleId, swapStation != null ? swapStation.getId() : null);
 
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
@@ -599,7 +600,6 @@ public class KioskService {
         long earnedPoints = ((Number) swapRes.get("earnedPoints")).longValue();
         long ecoPoints = ((Number) swapRes.get("ecoPoints")).longValue();
 
-        Station swapStation = getDefaultStation();
         vehicleRepository.findById(vehicleId).ifPresent(vehicle -> {
             short newBatSoc = batteryService.completeSwapInDb(oldBat, newBat, returnedSoc, vehicle, swapStation);
             vehicle.setBatterySerial(newBat);
