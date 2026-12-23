@@ -3,7 +3,9 @@ package com.xanhsm.service;
 import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.CreateStaffRequest;
+import com.xanhsm.dto.ResetStaffPasswordRequest;
 import com.xanhsm.dto.TransferStationRequest;
+import com.xanhsm.dto.UpdateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
 import com.xanhsm.dto.UpsertStationRequest;
 import com.xanhsm.dto.UpsertVehicleRequest;
@@ -290,6 +292,82 @@ public class AdminService {
         );
 
         return mapStaff(account);
+    }
+
+    @Transactional
+    public Map<String, Object> updateStaff(
+            StaffPrincipal admin,
+            Long staffId,
+            UpdateStaffRequest req
+    ) {
+        if (req == null) {
+            throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
+        }
+        StaffAccount account = staffAccountRepository.findById(staffId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản nhân viên."));
+
+        String fullName = req.fullName() != null ? req.fullName().trim() : account.getFullName();
+        String role = req.role() != null && !req.role().isBlank()
+                ? req.role().trim().toUpperCase()
+                : account.getRole();
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validateFullName("fullName", fullName, errors);
+        if (!VALID_ROLES.contains(role)) {
+            errors.put("role", "Vai trò không hợp lệ (chọn STAFF hoặc ADMIN).");
+        }
+        if (admin != null && admin.id().equals(staffId) && !"ADMIN".equals(role)) {
+            errors.put("role", "Không thể tự hạ vai trò tài khoản quản trị đang đăng nhập.");
+        }
+        if ("STAFF".equals(role) && req.stationId() == null) {
+            errors.put("stationId", "Vui lòng chọn trạm phụ trách cho nhân viên quầy.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        Station station = null;
+        if (req.stationId() != null) {
+            station = stationRepository.findById(req.stationId())
+                    .orElseThrow(() -> new FieldValidationException("stationId", "Không tìm thấy trạm được chọn."));
+        }
+
+        account.setFullName(fullName);
+        account.setRole(role);
+        account.setStation(station);
+        account = staffAccountRepository.save(account);
+
+        writeAuditLog(
+                null,
+                admin,
+                "UPDATE_STAFF",
+                "Cập nhật nhân sự " + account.getUsername() + " (" + role
+                        + (station != null ? " · " + station.getName() : " · Toàn hệ thống") + ")"
+        );
+        return mapStaff(account);
+    }
+
+    @Transactional
+    public void resetStaffPassword(
+            StaffPrincipal admin,
+            Long staffId,
+            ResetStaffPasswordRequest req
+    ) {
+        String newPassword = req != null ? req.newPassword() : null;
+        Map<String, String> errors = new LinkedHashMap<>();
+        ValidationRules.validatePassword("newPassword", newPassword, errors);
+        ValidationRules.throwIfErrors(errors);
+
+        StaffAccount account = staffAccountRepository.findById(staffId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản nhân viên."));
+
+        account.setPasswordHash(passwordEncoder.encode(newPassword));
+        staffAccountRepository.save(account);
+
+        writeAuditLog(
+                null,
+                admin,
+                "RESET_STAFF_PASSWORD",
+                "Quản trị viên đặt lại mật khẩu cho tài khoản " + account.getUsername()
+        );
     }
 
     @Transactional(readOnly = true)
