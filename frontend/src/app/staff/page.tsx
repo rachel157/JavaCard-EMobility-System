@@ -418,7 +418,7 @@ export default function StaffCounterPage() {
     setSnapshot(res.admin);
     showToast(
       "success",
-      `Đã nạp ${amount.toLocaleString("vi-VN")}₫ vào ví thẻ (TX #${res.transaction.txCounter} · Xác thực 2 chiều RSA-1024).`
+      `Đã nạp ${amount.toLocaleString("vi-VN")}₫ vào ví thẻ thành công (Mã GD #${res.transaction.txCounter}).`
     );
     return res.transaction;
   }
@@ -792,7 +792,7 @@ export default function StaffCounterPage() {
                     {oneTimePuk.label}
                   </p>
                   <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#B45309]">
-                    <span>Mã PUK (chỉ hiển thị 1 lần duy nhất, DB lưu BCrypt 1 chiều, KHÔNG lưu trên chip):</span>
+                    <span>Mã PUK (chỉ hiển thị 1 lần duy nhất, vui lòng ghi lại và bàn giao cho khách):</span>
                     <span className="rounded-lg bg-white px-3 py-1 font-mono text-base font-extrabold tracking-widest text-[#0F172A] ring-1 ring-[#F59E0B]/40">
                       {oneTimePuk.puk}
                     </span>
@@ -833,7 +833,7 @@ export default function StaffCounterPage() {
                       <span className="font-mono font-bold">
                         {issuedBanner.cardUid}
                       </span>{" "}
-                      · Khóa RSA-1024 đã lưu CSDL · PUK đã mã hóa bảo mật (xem trong bảng danh sách thẻ khi cần). Rút thẻ và hướng dẫn khách sang Trạm Khách Hàng để tự tạo mã PIN lần đầu.
+                      · Thẻ đã sẵn sàng sử dụng. Rút thẻ và hướng dẫn khách sang Trạm Khách Hàng để tự tạo mã PIN lần đầu.
                     </p>
                   </div>
                 </div>

@@ -201,7 +201,7 @@ export function BatteryCabinetPanel({
                 Thêm pin mới vào tủ sạc
               </h3>
               <p className="text-xs text-[#64748B]">
-                Tiêu chí Sẵn sàng (AVAILABLE): trong tủ trạm ACTIVE · pin ≥ 90% · không bảo trì · &lt; 1.000 chu kỳ.
+                Tiêu chí Sẵn sàng: trong tủ tại trạm đang hoạt động · pin ≥ 90% · không bảo trì · &lt; 1.000 chu kỳ.
               </p>
             </div>
           </div>

@@ -723,7 +723,7 @@ export default function AdminPortalPage() {
               }`}
             >
               <ShieldCheck className="h-4 w-4" />
-              <span>Ví &amp; Bảo mật RSA</span>
+              <span>Ví &amp; Bảo mật</span>
             </button>
           </div>
 
@@ -754,7 +754,7 @@ export default function AdminPortalPage() {
                     Mã PUK mới cấp lại 1 lần cho thẻ {oneTimePuk.cardUid}
                   </p>
                   <p className="mt-1 flex items-center gap-2 text-[#B45309]">
-                    <span>Lưu lại ngay (DB chỉ lưu BCrypt 1 chiều):</span>
+                    <span>Vui lòng lưu lại ngay (chỉ hiển thị 1 lần duy nhất):</span>
                     <span className="rounded-lg bg-white px-3 py-1 font-mono text-sm font-extrabold tracking-widest text-[#0F172A] ring-1 ring-[#F59E0B]/40">
                       {oneTimePuk.puk}
                     </span>

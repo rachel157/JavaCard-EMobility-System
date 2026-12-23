@@ -223,7 +223,7 @@ export function CardSupportPanel({
                 {currentCardRecord.hasPublicKey && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#059669]">
                     <ShieldCheck className="h-3 w-3" />
-                    RSA-1024 · AES-128
+                    Đã kích hoạt bảo mật
                   </span>
                 )}
               </div>
@@ -233,10 +233,6 @@ export function CardSupportPanel({
                   <span className="font-mono font-semibold text-[#0F172A]">
                     {currentCardRecord.cardUid}
                   </span>
-                </span>
-                <span>·</span>
-                <span className="font-semibold text-[#007F79]">
-                  Xác thực quản trị: Issuer RSA-1024 (không lưu PUK trên chip)
                 </span>
               </p>
             </div>
@@ -345,7 +341,7 @@ export function CardSupportPanel({
                 Đổi gói thành viên
               </h3>
               <p className="text-xs text-[#64748B]">
-                Ký lệnh trực tiếp bằng Issuer Private Key (không cần nhập PUK).
+                Cập nhật trực tiếp bằng tài khoản nhân viên (không cần mã PUK).
               </p>
             </div>
           </div>
@@ -407,14 +403,14 @@ export function CardSupportPanel({
               </span>
               <div>
                 <h3 className="text-sm font-bold text-[#0F172A]">
-                  Nạp tiền vào ví thẻ (Xác thực 2 chiều RSA-1024 + Atomic)
+                  Nạp tiền vào ví thẻ
                 </h3>
                 <p className="text-xs text-[#64748B]">
-                  Số dư hiện tại trên chip:{" "}
+                  Số dư hiện tại:{" "}
                   <strong className="text-[#007F79]">
                     {(card.walletBalance ?? 0).toLocaleString("vi-VN")} đ
                   </strong>
-                  {typeof card.txCounter === "number" ? ` · TX #${card.txCounter}` : ""}
+                  {typeof card.txCounter === "number" ? ` · Mã GD #${card.txCounter}` : ""}
                 </p>
               </div>
             </div>
@@ -492,7 +488,7 @@ export function CardSupportPanel({
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-[#10B981]" />
                 <span className="font-semibold">
-                  Nạp +{lastTopUpTx.amount.toLocaleString("vi-VN")}đ thành công · Đã xác thực chữ ký RSA-1024 (TX #{lastTopUpTx.txCounter})
+                  Nạp +{lastTopUpTx.amount.toLocaleString("vi-VN")}đ thành công (Mã GD #{lastTopUpTx.txCounter})
                 </span>
               </div>
               <span className="font-bold">
@@ -515,7 +511,7 @@ export function CardSupportPanel({
                   Ghi đè / Cấp lại thẻ mới trên phôi cũ
                 </h3>
                 <p className="text-xs text-[#64748B]">
-                  Thu hồi bản ghi thẻ cũ, sinh cặp khóa RSA-1024 mới, mã thẻ mới theo đơn vị/ngày và ghi thông tin chủ thẻ mới lên chip.
+                  Thu hồi thẻ cũ, cấp mã thẻ mới theo trạm/ngày và ghi thông tin chủ thẻ mới lên thẻ.
                 </p>
               </div>
             </div>

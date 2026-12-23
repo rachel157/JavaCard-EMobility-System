@@ -656,7 +656,7 @@ public class CardGatewayService {
         checkSw(r);
         byte[] data = r.getData();
         if (data.length < 6) {
-            throw new IllegalStateException("Không thể đọc khóa công khai RSA từ thẻ.");
+            throw new IllegalStateException("Không thể đọc thông tin xác thực từ thẻ.");
         }
         try {
             int modLen = ((data[0] & 0xFF) << 8) | (data[1] & 0xFF);
@@ -669,7 +669,7 @@ public class CardGatewayService {
             PublicKey pubKey = KeyFactory.getInstance("RSA").generatePublic(spec);
             return Base64.getEncoder().encodeToString(pubKey.getEncoded());
         } catch (Exception ex) {
-            throw new IllegalStateException("Không thể giải mã khóa công khai RSA từ thẻ.", ex);
+            throw new IllegalStateException("Không thể xác thực dữ liệu bảo mật của thẻ.", ex);
         }
     }
 
@@ -692,13 +692,13 @@ public class CardGatewayService {
             verifier.update(challenge);
             if (!verifier.verify(sigBytes)) {
                 throw new IllegalStateException(
-                        "Xác thực chữ ký số RSA của thẻ thất bại! Thẻ không hợp lệ hoặc có dấu hiệu giả mạo.");
+                        "Xác thực thẻ thất bại! Thẻ không hợp lệ hoặc có dấu hiệu giả mạo.");
             }
         } catch (IllegalStateException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new IllegalStateException(
-                    "Xác thực chữ ký số RSA của thẻ thất bại! Vui lòng kiểm tra lại thẻ.", ex);
+                    "Xác thực thẻ thất bại! Vui lòng kiểm tra lại thẻ.", ex);
         }
     }
 
@@ -988,7 +988,7 @@ public class CardGatewayService {
             throw new IllegalArgumentException("Thời gian giao dịch không hợp lệ.");
         }
         if (serverNonce8 == null || serverNonce8.length != 8) {
-            throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
+            throw new IllegalArgumentException("Phiên giao dịch không hợp lệ, vui lòng thử lại.");
         }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream(16);
@@ -1068,7 +1068,7 @@ public class CardGatewayService {
             throw new IllegalArgumentException("Số tiền nạp không hợp lệ.");
         }
         if (serverNonce8 == null || serverNonce8.length != 8) {
-            throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
+            throw new IllegalArgumentException("Phiên giao dịch không hợp lệ, vui lòng thử lại.");
         }
         byte[] uidBytes = readCurrentCardUidBytes(side);
         byte[] cardNonce = getAdminChallenge(side);

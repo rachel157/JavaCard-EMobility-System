@@ -385,7 +385,7 @@ export default function CustomerKioskPage() {
     applyState(res.state);
     showToast(
       "success",
-      `Đã đổi ${res.transaction.pointsRedeemed} Eco-Points sang +${res.transaction.creditedVnd.toLocaleString("vi-VN")} đ vào ví (RSA hợp lệ, TX #${res.transaction.txCounter}).`
+      `Đã đổi ${res.transaction.pointsRedeemed} Eco-Points sang +${res.transaction.creditedVnd.toLocaleString("vi-VN")} đ vào ví (Mã GD #${res.transaction.txCounter}).`
     );
   }
 

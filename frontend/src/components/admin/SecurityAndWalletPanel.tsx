@@ -4,7 +4,6 @@ import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  Copy,
   Download,
   KeyRound,
   Loader2,
@@ -62,6 +61,27 @@ function formatDateTime(iso: string | null | undefined): string {
   });
 }
 
+function formatSensitiveAction(action: string): string {
+  switch (action) {
+    case "RESET_PUK":
+      return "Cấp lại mã PUK";
+    case "OVERWRITE_CARD":
+      return "Ghi đè / Cấp lại thẻ";
+    case "FORCE_CLOSE_VEHICLE":
+      return "Đóng cưỡng chế chuyến";
+    case "RESET_STAFF_PASSWORD":
+      return "Đặt lại mật khẩu nhân sự";
+    case "LOCK_CARD":
+      return "Khóa thẻ";
+    case "DELETE_CARD":
+      return "Thu hồi / Xóa thẻ";
+    case "UPDATE_STAFF_STATUS":
+      return "Khóa / Mở tài khoản nhân sự";
+    default:
+      return action;
+  }
+}
+
 function formatTxType(txType: string): { label: string; cls: string } {
   switch ((txType || "").toUpperCase()) {
     case "TOPUP":
@@ -83,13 +103,11 @@ export function SecurityAndWalletPanel({
   onWalletFilterChange,
 }: SecurityAndWalletPanelProps) {
   const [draft, setDraft] = useState<WalletAuditFilterState>(walletFilter);
-  const [copiedFp, setCopiedFp] = useState(false);
 
   useEffect(() => {
     setDraft(walletFilter);
   }, [walletFilter]);
 
-  const issuer = securityData?.issuerKey;
   const sensitiveLogs = securityData?.recentSensitiveLogs ?? [];
   const summary = walletAudit?.summary;
   const txs = walletAudit?.transactions ?? [];
@@ -100,32 +118,20 @@ export function SecurityAndWalletPanel({
     onWalletFilterChange(next);
   }
 
-  async function handleCopyFingerprint() {
-    if (!issuer?.fingerprintSha256) return;
-    try {
-      await navigator.clipboard.writeText(issuer.fingerprintSha256);
-      setCopiedFp(true);
-      setTimeout(() => setCopiedFp(false), 1800);
-    } catch {
-      // ignore clipboard errors in non-HTTPS environments
-    }
-  }
-
   function handleExportWalletCsv() {
     downloadCsv(
-      `xanhsm-giao-dich-vi-rsa-${new Date().toISOString().slice(0, 10)}.csv`,
+      `xanhsm-giao-dich-vi-${new Date().toISOString().slice(0, 10)}.csv`,
       [
         "Thời gian",
         "Mã thẻ",
         "Khách hàng",
         "Trạm",
-        "Loại GD",
-        "TX Counter",
+        "Loại giao dịch",
+        "Mã giao dịch",
         "Số tiền (VND)",
         "Số dư trước",
         "Số dư sau",
-        "Nonce (Hex)",
-        "Xác thực RSA",
+        "Trạng thái xác thực",
       ],
       txs.map((t) => [
         formatDateTime(t.txTimestamp),
@@ -133,19 +139,18 @@ export function SecurityAndWalletPanel({
         t.customerName ?? "",
         t.stationName ?? "",
         formatTxType(t.txType).label,
-        t.txCounter,
+        `#${t.txCounter}`,
         t.amount,
         t.balanceBefore,
         t.balanceAfter,
-        t.serverNonceHex,
-        t.signatureVerified ? "Hợp lệ" : "Không hợp lệ",
+        t.signatureVerified ? "Hợp lệ" : "Cảnh báo",
       ])
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* Section 1: Issuer RSA-1024 Key & Sensitive Operations */}
+      {/* Section 1: Sensitive Security Operations */}
       <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4">
           <div className="flex items-center gap-2.5">
@@ -154,69 +159,20 @@ export function SecurityAndWalletPanel({
             </span>
             <div>
               <h2 className="text-sm font-bold text-[#0F172A]">
-                Trung tâm Bảo mật — Khóa Issuer RSA-1024
+                Giám sát thao tác nhạy cảm ({sensitiveLogs.length})
               </h2>
               <p className="text-xs text-[#64748B]">
-                Khóa công khai nạp trên EEPROM chip để xác thực lệnh quản trị (Mở khóa PIN, Đổi hạng, Nạp tiền 2 chiều). Private Key chỉ lưu mã hóa AES-256-GCM tại Server.
+                Theo dõi các thao tác quan trọng như cấp lại PUK, khóa/thu hồi thẻ, đóng cưỡng chế chuyến đi và đặt lại mật khẩu nhân sự.
               </p>
             </div>
           </div>
         </div>
 
-        {issuer ? (
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-              <p className="text-[11px] font-medium text-[#64748B]">Định danh khóa</p>
-              <p className="mt-1 font-mono text-xs font-bold text-[#0F172A]">
-                {issuer.keyName}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#007F79]">
-                {issuer.algorithm}-{issuer.keySizeBits} · {issuer.signatureAlgorithm}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-              <p className="text-[11px] font-medium text-[#64748B]">Bảo vệ Private Key</p>
-              <p className="mt-1 text-xs font-bold text-[#059669]">
-                {issuer.storageProtection}
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#64748B]">
-                Không lưu PUK / Private Key trên chip
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:col-span-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-medium text-[#64748B]">
-                  SHA-256 Fingerprint (Public Key)
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyFingerprint()}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#475569] hover:border-[#00B5AD] hover:text-[#007F79]"
-                >
-                  <Copy className="h-3 w-3" />
-                  <span>{copiedFp ? "Đã sao chép" : "Sao chép"}</span>
-                </button>
-              </div>
-              <p className="mt-1 break-all font-mono text-[11px] font-semibold text-[#0F172A]">
-                {issuer.fingerprintSha256}
-              </p>
-            </div>
-          </div>
-        ) : (
-          <p className="mt-4 text-xs text-[#64748B]">Đang tải thông tin khóa bảo mật...</p>
-        )}
-
-        {/* Recent Sensitive Logs */}
-        <div className="mt-5">
-          <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
-            <AlertTriangle className="h-3.5 w-3.5 text-[#D97706]" />
-            <span>Thao tác nhạy cảm gần nhất ({sensitiveLogs.length})</span>
-          </h3>
+        <div className="mt-4">
           {sensitiveLogs.length === 0 ? (
-            <p className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs text-[#64748B]">
-              Chưa ghi nhận thao tác nhạy cảm nào (RESET_PUK, OVERWRITE_CARD, FORCE_CLOSE_VEHICLE, LOCK_CARD...).
+            <p className="flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs text-[#64748B]">
+              <AlertTriangle className="h-3.5 w-3.5 text-[#D97706]" />
+              <span>Chưa ghi nhận thao tác nhạy cảm nào.</span>
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
@@ -240,9 +196,9 @@ export function SecurityAndWalletPanel({
                         {log.actorName}
                       </td>
                       <td className="px-3 py-2">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FFFBEB] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#B45309]">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FFFBEB] px-2.5 py-0.5 text-[11px] font-semibold text-[#B45309]">
                           <KeyRound className="h-3 w-3" />
-                          {log.action}
+                          {formatSensitiveAction(log.action)}
                         </span>
                       </td>
                       <td className="px-3 py-2 font-mono text-[#475569]">
@@ -258,7 +214,7 @@ export function SecurityAndWalletPanel({
         </div>
       </section>
 
-      {/* Section 2: Wallet & RSA Transaction Reconciliation */}
+      {/* Section 2: Wallet Transaction Reconciliation */}
       <section className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E2E8F0] px-5 py-4">
           <div className="flex items-center gap-2.5">
@@ -267,10 +223,10 @@ export function SecurityAndWalletPanel({
             </span>
             <div>
               <h2 className="text-sm font-bold text-[#0F172A]">
-                Đối soát Giao dịch Ví &amp; Chữ ký số RSA-1024 ({txs.length})
+                Đối soát giao dịch ví ({txs.length})
               </h2>
               <p className="text-xs text-[#64748B]">
-                Kiểm chứng toàn bộ giao dịch nạp tiền, thanh toán cước và quy đổi Eco-Points có chữ ký RSA từ chip.
+                Theo dõi toàn bộ giao dịch nạp tiền, thanh toán cước và quy đổi điểm thưởng trong hệ thống.
               </p>
             </div>
           </div>
@@ -320,13 +276,13 @@ export function SecurityAndWalletPanel({
             </p>
           </div>
           <div>
-            <p className="text-[11px] text-[#64748B]">Chữ ký RSA hợp lệ</p>
+            <p className="text-[11px] text-[#64748B]">Giao dịch hợp lệ</p>
             <p className="text-sm font-bold text-[#0F172A]">
               <span className="text-[#059669]">{summary?.verifiedCount ?? 0}</span> /{" "}
               {summary?.totalCount ?? 0}
               {(summary?.failedCount ?? 0) > 0 && (
                 <span className="ml-1.5 text-xs text-[#DC2626]">
-                  ({summary?.failedCount} lỗi)
+                  ({summary?.failedCount} cảnh báo)
                 </span>
               )}
             </p>
@@ -347,7 +303,7 @@ export function SecurityAndWalletPanel({
               type="text"
               value={draft.q}
               onChange={(e) => setDraft((p) => ({ ...p, q: e.target.value }))}
-              placeholder="Tìm mã thẻ, khách hàng, nonce..."
+              placeholder="Tìm mã thẻ, khách hàng..."
               className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white pr-3 pl-9 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none"
             />
           </div>
@@ -358,21 +314,21 @@ export function SecurityAndWalletPanel({
             onChange={(e) => applyFilter({ ...draft, txType: e.target.value })}
             className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
           >
-            <option value="ALL">Tất cả loại GD</option>
+            <option value="ALL">Tất cả loại giao dịch</option>
             <option value="TOPUP">Nạp tiền ví</option>
             <option value="PAY_RENTAL">Thanh toán cước</option>
             <option value="REDEEM_ECO">Đổi Eco-Points</option>
           </select>
 
           <select
-            aria-label="Lọc trạng thái chữ ký RSA"
+            aria-label="Lọc trạng thái xác thực"
             value={draft.verified}
             onChange={(e) => applyFilter({ ...draft, verified: e.target.value })}
             className="h-9 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none"
           >
-            <option value="ALL">Tất cả chữ ký</option>
-            <option value="true">RSA Hợp lệ</option>
-            <option value="false">RSA Không hợp lệ</option>
+            <option value="ALL">Tất cả trạng thái</option>
+            <option value="true">Hợp lệ</option>
+            <option value="false">Cảnh báo</option>
           </select>
 
           <input
@@ -409,16 +365,16 @@ export function SecurityAndWalletPanel({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-left text-xs">
+            <table className="w-full min-w-[820px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E2E8F0] bg-[#F5F7F9]/70 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
                   <th className="px-4 py-3">Thời gian</th>
                   <th className="px-4 py-3">Thẻ / Khách hàng</th>
-                  <th className="px-4 py-3">Loại GD</th>
+                  <th className="px-4 py-3">Loại giao dịch</th>
                   <th className="px-4 py-3 text-right">Số tiền</th>
                   <th className="px-4 py-3 text-right">Số dư sau GD</th>
-                  <th className="px-4 py-3">Counter / Nonce</th>
-                  <th className="px-4 py-3">Chữ ký RSA</th>
+                  <th className="px-4 py-3">Mã giao dịch</th>
+                  <th className="px-4 py-3">Trạng thái</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -453,10 +409,7 @@ export function SecurityAndWalletPanel({
                         {formatVnd(t.balanceAfter)}
                       </td>
                       <td className="px-4 py-3 font-mono text-[11px] text-[#475569]">
-                        <div>TX #{t.txCounter}</div>
-                        <div className="text-[10px] text-[#94A3B8]">
-                          {t.serverNonceHex}
-                        </div>
+                        #{t.txCounter}
                       </td>
                       <td className="px-4 py-3">
                         {t.signatureVerified ? (
@@ -467,7 +420,7 @@ export function SecurityAndWalletPanel({
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF2F2] px-2.5 py-0.5 text-[11px] font-semibold text-[#DC2626]">
                             <XCircle className="h-3.5 w-3.5" />
-                            Không hợp lệ
+                            Cảnh báo
                           </span>
                         )}
                       </td>

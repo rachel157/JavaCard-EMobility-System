@@ -286,7 +286,7 @@ export function CardListTable({
               ({pendingResetCard.fullName})
             </p>
             <p className="mt-0.5 text-[11px] text-[#475569]">
-              Mã PUK cũ sẽ bị vô hiệu hóa ngay. Nhập mật khẩu đăng nhập của bạn để xác nhận (ghi Audit Log):
+              Mã PUK cũ sẽ bị vô hiệu hóa ngay. Nhập mật khẩu đăng nhập của bạn để xác nhận (hệ thống sẽ lưu nhật ký):
             </p>
             {resetError && (
               <p className="mt-1 text-[11px] font-semibold text-[#DC2626]">{resetError}</p>
@@ -450,7 +450,7 @@ export function CardListTable({
                       {c.hasPublicKey && (
                         <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-[#007F79]">
                           <ShieldCheck className="h-3 w-3" />
-                          RSA-1024 · AES-128
+                          Đã bảo mật
                         </span>
                       )}
                     </td>
@@ -480,7 +480,7 @@ export function CardListTable({
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-semibold text-[#475569]">
                         <ShieldCheck className="h-3 w-3 text-[#00B5AD]" />
-                        BCrypt (Server)
+                        Đã bảo mật
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">

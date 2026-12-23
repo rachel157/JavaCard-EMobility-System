@@ -370,12 +370,12 @@ export function RentalPanel({
                 <ShieldCheck className="h-4 w-4 shrink-0 text-[#10B981]" />
                 <span className="font-semibold">
                   {receipt.signatureVerified !== false
-                    ? "Đã xác thực chữ ký số RSA-1024"
-                    : "Chưa xác thực chữ ký số"}
+                    ? "Giao dịch đã được xác thực"
+                    : "Chưa xác thực giao dịch"}
                 </span>
                 {receipt.txCounter !== undefined && (
                   <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px]">
-                    TX #{receipt.txCounter}
+                    Mã GD #{receipt.txCounter}
                   </span>
                 )}
               </div>
@@ -498,7 +498,7 @@ export function RentalPanel({
               ) : (
                 <Leaf className="h-3.5 w-3.5" />
               )}
-              <span>Đổi sang ví (RSA)</span>
+              <span>Đổi sang ví</span>
             </button>
           </form>
         )}
@@ -863,28 +863,28 @@ export function RentalPanel({
             </span>
             <div>
               <h3 className="text-sm font-bold text-[#0F172A]">
-                5 giao dịch gần nhất trên chip (EEPROM)
+                5 giao dịch gần nhất trên thẻ
               </h3>
               <p className="text-xs text-[#64748B]">
-                Lưu vết xoay vòng trực tiếp trong bộ nhớ thẻ JavaCard — không phụ thuộc CSDL
+                Lưu trực tiếp trên thẻ thành viên
               </p>
             </div>
           </div>
           <span className="inline-flex items-center rounded-full border border-[#00B5AD]/35 bg-[#E6F8F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#007F79]">
-            On-Card Log ({chipTxLogs.length}/5)
+            Lưu trên thẻ ({chipTxLogs.length}/5)
           </span>
         </div>
 
         {chipTxLogs.length === 0 ? (
           <p className="mt-4 rounded-xl bg-[#F5F7F9] px-4 py-3 text-xs text-[#64748B]">
-            Chưa có giao dịch ví điện tử nào được ghi trên EEPROM của thẻ.
+            Chưa có giao dịch ví điện tử nào trên thẻ.
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E2E8F0] text-[#64748B]">
-                  <th className="pb-2 pr-3 font-semibold">#TX</th>
+                  <th className="pb-2 pr-3 font-semibold">Mã GD</th>
                   <th className="pb-2 pr-3 font-semibold">Loại giao dịch</th>
                   <th className="pb-2 pr-3 text-right font-semibold">Số tiền</th>
                   <th className="pb-2 pr-3 text-right font-semibold">Số dư sau GD</th>

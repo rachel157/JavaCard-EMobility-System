@@ -206,7 +206,7 @@ public class KioskService {
         }
 
         cardUid = syncCardPinState(side);
-        logCustomerAction(cardUid, "CREATE_PIN", "Thiết lập mã PIN mới & sinh Master Key AES-128");
+        logCustomerAction(cardUid, "CREATE_PIN", "Thiết lập mã PIN mới cho thẻ");
         return buildState(side);
     }
 
@@ -492,7 +492,7 @@ public class KioskService {
                     cardEntity.getPublicKey(), cardUid, (byte) 0x02, txCounter, finalFee, newBalance, returnTs, nonce, sigBytes
             );
             if (!verified) {
-                throw new IllegalStateException("Chữ ký số RSA-1024 của biên lai thanh toán không hợp lệ!");
+                throw new IllegalStateException("Xác thực giao dịch thanh toán thất bại!");
             }
         }
         receipt.put("signatureVerified", verified);
@@ -620,7 +620,7 @@ public class KioskService {
 
         logCustomerAction(cardUid, "SWAP_BATTERY",
                 "Đổi pin xe " + vehicleId + " (" + oldBat + " -> " + newBat
-                        + ", SoC trả: " + returnedSoc + "%, +" + earnedPoints + " Eco-Points)");
+                        + ", Pin trả lại: " + returnedSoc + "%, +" + earnedPoints + " Eco-Points)");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("earnedPoints", earnedPoints);
@@ -668,7 +668,7 @@ public class KioskService {
                     cardEntity.getPublicKey(), cardUid, (byte) 0x03, txCounter, creditedVnd, newBalance, tsSec, nonce, sigBytes
             );
             if (!verified) {
-                throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch quy đổi Eco-Points không hợp lệ!");
+                throw new IllegalStateException("Xác thực giao dịch quy đổi điểm thưởng thất bại!");
             }
         }
 

@@ -112,7 +112,7 @@ export function CardIssuancePanel({
               Phát hành thẻ thành viên mới
             </h2>
             <p className="text-xs text-[#64748B]">
-              Hệ thống tự nạp Issuer RSA Public Key lên thẻ và sinh mã PUK ngẫu nhiên (lưu BCrypt 1 chiều trên Server, hiển thị 1 lần).
+              Hệ thống tự kích hoạt bảo mật cho thẻ và cấp mã PUK ngẫu nhiên (chỉ hiển thị 1 lần duy nhất).
             </p>
           </div>
         </div>

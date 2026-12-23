@@ -255,7 +255,7 @@ public class StaffCardService {
                 cardUid,
                 principal,
                 "ISSUE_CARD",
-                "Phát hành thẻ " + cardUid + " (Issuer RSA-1024 + AES-128, BCrypt PUK) cho " + fullName + " (" + resolvedCode + ") - Hạng " + CardGatewayService.tierName(tier)
+                "Phát hành thẻ " + cardUid + " cho " + fullName + " (" + resolvedCode + ") - Hạng " + CardGatewayService.tierName(tier)
         );
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -412,7 +412,7 @@ public class StaffCardService {
         card.setPinTries((short) 3);
         cardRepository.save(card);
 
-        writeAuditLog(cardUid, principal, "UNBLOCK_PIN", "Mở khóa mã PIN thẻ (xác thực BCrypt PUK + ký RSA Issuer)");
+        writeAuditLog(cardUid, principal, "UNBLOCK_PIN", "Mở khóa mã PIN thẻ");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("state", kioskService.buildState(ADMIN_SIDE));
@@ -445,7 +445,7 @@ public class StaffCardService {
         cardRepository.save(card);
 
         writeAuditLog(card.getCardUid(), principal, "RESET_PUK",
-                "Cấp lại mã PUK mới (lưu BCrypt 1 chiều) cho thẻ " + card.getCardUid());
+                "Cấp lại mã PUK mới cho thẻ " + card.getCardUid());
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("cardUid", card.getCardUid());
@@ -488,7 +488,7 @@ public class StaffCardService {
         }
 
         writeAuditLog(cardUid, principal, "CHANGE_TIER",
-                "Cập nhật hạng thẻ sang " + CardGatewayService.tierName(tier) + " (ký RSA Issuer)");
+                "Cập nhật hạng thẻ sang " + CardGatewayService.tierName(tier));
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("state", kioskService.buildState(ADMIN_SIDE));
@@ -671,7 +671,7 @@ public class StaffCardService {
                     card.getPublicKey(), cardUid, (byte) 0x01, txCounter, amount, newBalance, tsSec, nonce, sigBytes
             );
             if (!verified) {
-                throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch nạp tiền không hợp lệ!");
+                throw new IllegalStateException("Xác thực giao dịch nạp tiền thất bại!");
             }
         }
 
