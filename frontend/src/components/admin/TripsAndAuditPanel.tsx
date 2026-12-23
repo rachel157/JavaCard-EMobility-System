@@ -71,7 +71,9 @@ const AUDIT_ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "CREATE_STATION", label: "Thêm trạm mới" },
   { value: "UPDATE_STATION", label: "Cập nhật trạm" },
   { value: "CREATE_STAFF", label: "Tạo nhân sự" },
-  { value: "UPDATE_STAFF_STATUS", label: "Cập nhật nhân sự" },
+  { value: "UPDATE_STAFF", label: "Cập nhật thông tin nhân sự" },
+  { value: "RESET_STAFF_PASSWORD", label: "Đặt lại mật khẩu nhân sự" },
+  { value: "UPDATE_STAFF_STATUS", label: "Khóa / Mở tài khoản nhân sự" },
 ];
 
 export interface TripsAndAuditPanelProps {
@@ -147,8 +149,12 @@ function formatActionLabel(action: string): string {
       return "Cập nhật trạm";
     case "CREATE_STAFF":
       return "Tạo nhân sự";
+    case "UPDATE_STAFF":
+      return "Cập nhật thông tin nhân sự";
+    case "RESET_STAFF_PASSWORD":
+      return "Đặt lại mật khẩu nhân sự";
     case "UPDATE_STAFF_STATUS":
-      return "Cập nhật nhân sự";
+      return "Khóa / Mở tài khoản nhân sự";
     case "UPDATE_STAFF_PROFILE":
       return "Cập nhật hồ sơ nhân sự";
     case "UPDATE_STAFF_AVATAR":

@@ -273,6 +273,48 @@ export interface AuditLogItem {
   createdAt: string | null;
 }
 
+export interface AdminDashboardOverview {
+  totalStations: number;
+  activeStations: number;
+  totalVehicles: number;
+  availableVehicles: number;
+  rentedVehicles: number;
+  maintenanceVehicles: number;
+  totalBatteries: number;
+  availableBatteries: number;
+  chargingBatteries: number;
+  inUseBatteries: number;
+  maintenanceBatteries: number;
+  activeCards: number;
+  lockedCards: number;
+  totalTrips: number;
+  activeTrips: number;
+  totalRevenue: number;
+}
+
+export interface AdminStationKpi {
+  stationId: number;
+  code: string;
+  name: string;
+  status: string;
+  vehiclesTotal: number;
+  vehiclesAvailable: number;
+  vehiclesRented: number;
+  vehiclesMaintenance: number;
+  batteriesAvailable: number;
+  batteriesCharging: number;
+  batteriesInUse: number;
+  batteriesMaintenance: number;
+  activeCards: number;
+  totalTrips: number;
+  revenue: number;
+}
+
+export interface AdminDashboardData {
+  overview: AdminDashboardOverview;
+  stations: AdminStationKpi[];
+}
+
 export interface CustomerAppProfile {
   id: number;
   customerCode: string;

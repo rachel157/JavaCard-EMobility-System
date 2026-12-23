@@ -23,7 +23,7 @@ export interface CardListTableProps {
   busy?: boolean;
   showStationColumn?: boolean;
   onResetPuk?: (cardUid: string, staffPassword: string) => Promise<void>;
-  onPlugCard: (cardUid: string) => void;
+  onPlugCard?: (cardUid: string) => void;
   onLockCard?: (cardUid: string) => Promise<void>;
   onUnlockCard?: (cardUid: string) => Promise<void>;
   onDeleteCard?: (cardUid: string) => Promise<void>;
@@ -509,7 +509,7 @@ export function CardListTable({
                           <span className="inline-flex rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] px-2 py-1 text-[11px] font-semibold text-[#B45309]">
                             Ở trạm khách
                           </span>
-                        ) : c.inTray ? (
+                        ) : c.inTray && onPlugCard ? (
                           <button
                             type="button"
                             disabled={rowActionDisabled}

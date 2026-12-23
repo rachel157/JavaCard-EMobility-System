@@ -3,6 +3,9 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  Check,
+  Edit3,
+  KeyRound,
   Loader2,
   Lock,
   RotateCcw,
@@ -11,6 +14,7 @@ import {
   Unlock,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { filterStaff, hasActiveFilter } from "@/lib/listFilters";
@@ -29,6 +33,12 @@ export interface CreateStaffPayload {
   stationId: number | null;
 }
 
+export interface UpdateStaffPayload {
+  fullName: string;
+  role: "STAFF" | "ADMIN";
+  stationId: number | null;
+}
+
 export interface StaffManagementPanelProps {
   staffList: StaffAccountItem[];
   stations: StationItem[];
@@ -36,6 +46,8 @@ export interface StaffManagementPanelProps {
   busy?: boolean;
   onCreateStaff: (payload: CreateStaffPayload) => Promise<void>;
   onToggleStaffStatus: (id: number, active: boolean) => Promise<void>;
+  onUpdateStaff?: (id: number, payload: UpdateStaffPayload) => Promise<void>;
+  onResetStaffPassword?: (id: number, newPassword: string) => Promise<void>;
 }
 
 export function StaffManagementPanel({
@@ -45,6 +57,8 @@ export function StaffManagementPanel({
   busy = false,
   onCreateStaff,
   onToggleStaffStatus,
+  onUpdateStaff,
+  onResetStaffPassword,
 }: StaffManagementPanelProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -58,6 +72,75 @@ export function StaffManagementPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [rowActionError, setRowActionError] = useState<string | null>(null);
+
+  const [editingStaffId, setEditingStaffId] = useState<number | null>(null);
+  const [editFullName, setEditFullName] = useState("");
+  const [editRole, setEditRole] = useState<"STAFF" | "ADMIN">("STAFF");
+  const [editStationId, setEditStationId] = useState("");
+
+  const [resetPwStaffId, setResetPwStaffId] = useState<number | null>(null);
+  const [resetPwValue, setResetPwValue] = useState("");
+
+  function startEditStaff(item: StaffAccountItem) {
+    setResetPwStaffId(null);
+    setRowActionError(null);
+    setEditingStaffId(item.id);
+    setEditFullName(item.fullName);
+    setEditRole(item.role);
+    setEditStationId(item.stationId != null ? String(item.stationId) : "");
+  }
+
+  async function saveEditStaff(item: StaffAccountItem) {
+    if (!onUpdateStaff) return;
+    const nameErr = validateFullName(editFullName);
+    if (nameErr) {
+      setRowActionError(nameErr);
+      return;
+    }
+    if (editRole === "STAFF" && !editStationId) {
+      setRowActionError("Vui lòng chọn trạm phụ trách cho nhân viên quầy.");
+      return;
+    }
+    setRowActionError(null);
+    setTogglingId(item.id);
+    try {
+      await onUpdateStaff(item.id, {
+        fullName: editFullName.trim(),
+        role: editRole,
+        stationId: editStationId ? Number(editStationId) : null,
+      });
+      setEditingStaffId(null);
+    } catch (err) {
+      setRowActionError(
+        err instanceof ApiError ? err.message : "Không thể cập nhật nhân sự."
+      );
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  async function confirmResetPassword(item: StaffAccountItem) {
+    if (!onResetStaffPassword) return;
+    const passErr = validatePassword(resetPwValue);
+    if (passErr) {
+      setRowActionError(passErr);
+      return;
+    }
+    setRowActionError(null);
+    setTogglingId(item.id);
+    try {
+      await onResetStaffPassword(item.id, resetPwValue);
+      setResetPwStaffId(null);
+      setResetPwValue("");
+    } catch (err) {
+      setRowActionError(
+        err instanceof ApiError ? err.message : "Không thể đặt lại mật khẩu."
+      );
+    } finally {
+      setTogglingId(null);
+    }
+  }
 
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("ALL");
@@ -451,6 +534,13 @@ export function StaffManagementPanel({
           </select>
         </div>
 
+        {rowActionError && (
+          <div className="mx-5 mt-3 flex items-center gap-2 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-medium text-[#991B1B]">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{rowActionError}</span>
+          </div>
+        )}
+
         {filteredStaff.length === 0 ? (
           <div className="px-6 py-10 text-center text-sm text-[#64748B]">
             Không tìm thấy tài khoản nào khớp với bộ lọc hiện tại.
@@ -471,6 +561,8 @@ export function StaffManagementPanel({
             <tbody className="divide-y divide-[#E2E8F0]">
               {filteredStaff.map((item) => {
                 const isSelf = item.id === currentUserId;
+                const isEditingRow = editingStaffId === item.id;
+                const isResettingPw = resetPwStaffId === item.id;
                 return (
                   <tr
                     key={item.id}
@@ -508,10 +600,36 @@ export function StaffManagementPanel({
                       </div>
                     </td>
                     <td className="px-4 py-3 font-medium text-[#0F172A]">
-                      {item.fullName}
+                      {isEditingRow ? (
+                        <input
+                          type="text"
+                          value={editFullName}
+                          onChange={(e) => setEditFullName(e.target.value)}
+                          className="h-8 w-44 rounded-lg border border-[#00B5AD] bg-white px-2 text-xs text-[#0F172A] focus:outline-none"
+                        />
+                      ) : (
+                        item.fullName
+                      )}
                     </td>
                     <td className="px-4 py-3">
-                      {item.role === "ADMIN" ? (
+                      {isEditingRow ? (
+                        <select
+                          value={editRole}
+                          disabled={isSelf}
+                          onChange={(e) => {
+                            const nextRole =
+                              e.target.value === "ADMIN" ? "ADMIN" : "STAFF";
+                            setEditRole(nextRole);
+                            if (nextRole === "ADMIN") setEditStationId("");
+                            else if (!editStationId && stations[0]?.id)
+                              setEditStationId(String(stations[0].id));
+                          }}
+                          className="h-8 rounded-lg border border-[#00B5AD] bg-white px-2 text-xs text-[#0F172A] focus:outline-none disabled:opacity-60"
+                        >
+                          <option value="STAFF">Nhân viên</option>
+                          <option value="ADMIN">Quản trị viên</option>
+                        </select>
+                      ) : item.role === "ADMIN" ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#E6F8F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#007F79]">
                           <ShieldCheck className="h-3 w-3" />
                           Quản trị viên
@@ -523,7 +641,26 @@ export function StaffManagementPanel({
                       )}
                     </td>
                     <td className="px-4 py-3 text-[#475569]">
-                      {item.stationName || "Toàn hệ thống"}
+                      {isEditingRow ? (
+                        <select
+                          value={editStationId}
+                          onChange={(e) => setEditStationId(e.target.value)}
+                          className="h-8 rounded-lg border border-[#00B5AD] bg-white px-2 text-xs text-[#0F172A] focus:outline-none"
+                        >
+                          {editRole === "ADMIN" ? (
+                            <option value="">Toàn hệ thống</option>
+                          ) : (
+                            <option value="">-- Chọn trạm --</option>
+                          )}
+                          {stations.map((s) => (
+                            <option key={s.id} value={String(s.id)}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        item.stationName || "Toàn hệ thống"
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       {item.active ? (
@@ -537,30 +674,117 @@ export function StaffManagementPanel({
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        disabled={busy || isSelf || togglingId === item.id}
-                        onClick={() => void handleToggle(item)}
-                        title={
-                          isSelf
-                            ? "Không thể tự khóa tài khoản đang đăng nhập"
-                            : undefined
-                        }
-                        className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                          item.active
-                            ? "border border-[#EF4444]/30 bg-[#FEF2F2] text-[#EF4444] hover:bg-[#FEE2E2]"
-                            : "border border-[#10B981]/30 bg-[#ECFDF5] text-[#059669] hover:bg-[#D1FAE5]"
-                        }`}
-                      >
-                        {togglingId === item.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : item.active ? (
-                          <Lock className="h-3.5 w-3.5" />
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {isEditingRow ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy || togglingId === item.id}
+                              onClick={() => void saveEditStaff(item)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-2.5 text-xs font-semibold text-white hover:bg-[#009B94] disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Lưu</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || togglingId === item.id}
+                              onClick={() => {
+                                setEditingStaffId(null);
+                                setRowActionError(null);
+                              }}
+                              className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#475569]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        ) : isResettingPw ? (
+                          <>
+                            <input
+                              type="password"
+                              value={resetPwValue}
+                              placeholder="Mật khẩu mới (≥6)"
+                              onChange={(e) => setResetPwValue(e.target.value)}
+                              className="h-8 w-36 rounded-lg border border-[#00B5AD] bg-white px-2 text-xs text-[#0F172A] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy || togglingId === item.id}
+                              onClick={() => void confirmResetPassword(item)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00B5AD] px-2.5 text-xs font-semibold text-white hover:bg-[#009B94] disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Đặt MK</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || togglingId === item.id}
+                              onClick={() => {
+                                setResetPwStaffId(null);
+                                setResetPwValue("");
+                                setRowActionError(null);
+                              }}
+                              className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#475569]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         ) : (
-                          <Unlock className="h-3.5 w-3.5" />
+                          <>
+                            {onUpdateStaff && (
+                              <button
+                                type="button"
+                                disabled={busy || togglingId !== null}
+                                onClick={() => startEditStaff(item)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] transition hover:border-[#00B5AD] hover:text-[#007F79] disabled:opacity-50"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                <span>Sửa</span>
+                              </button>
+                            )}
+                            {onResetStaffPassword && (
+                              <button
+                                type="button"
+                                disabled={busy || togglingId !== null}
+                                onClick={() => {
+                                  setEditingStaffId(null);
+                                  setRowActionError(null);
+                                  setResetPwStaffId(item.id);
+                                  setResetPwValue("");
+                                }}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#00B5AD]/40 bg-[#F0FBFA] px-2.5 text-xs font-semibold text-[#007F79] transition hover:bg-[#D1F2F0] disabled:opacity-50"
+                              >
+                                <KeyRound className="h-3.5 w-3.5" />
+                                <span>Đặt lại MK</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy || isSelf || togglingId === item.id}
+                              onClick={() => void handleToggle(item)}
+                              title={
+                                isSelf
+                                  ? "Không thể tự khóa tài khoản đang đăng nhập"
+                                  : undefined
+                              }
+                              className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                item.active
+                                  ? "border border-[#EF4444]/30 bg-[#FEF2F2] text-[#EF4444] hover:bg-[#FEE2E2]"
+                                  : "border border-[#10B981]/30 bg-[#ECFDF5] text-[#059669] hover:bg-[#D1FAE5]"
+                              }`}
+                            >
+                              {togglingId === item.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : item.active ? (
+                                <Lock className="h-3.5 w-3.5" />
+                              ) : (
+                                <Unlock className="h-3.5 w-3.5" />
+                              )}
+                              <span>{item.active ? "Khóa" : "Mở khóa"}</span>
+                            </button>
+                          </>
                         )}
-                        <span>{item.active ? "Khóa" : "Mở khóa"}</span>
-                      </button>
+                      </div>
                     </td>
                   </tr>
                 );

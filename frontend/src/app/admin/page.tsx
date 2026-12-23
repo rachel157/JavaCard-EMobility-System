@@ -8,6 +8,7 @@ import {
   Bike,
   CreditCard,
   History,
+  LayoutDashboard,
   Loader2,
   MapPin,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
 import { Toast, type ToastMessage, type ToastType } from "@/components/Toast";
 import { StaffProfileModal } from "@/components/StaffProfileModal";
 import { XanhHeader } from "@/components/XanhHeader";
+import { CardListTable } from "@/components/admin/CardListTable";
 import {
   FleetTable,
   type VehicleUpsertPayload,
@@ -23,7 +25,9 @@ import {
 import {
   StaffManagementPanel,
   type CreateStaffPayload,
+  type UpdateStaffPayload,
 } from "@/components/admin/StaffManagementPanel";
+import { StationDashboardPanel } from "@/components/admin/StationDashboardPanel";
 import {
   StationManagementPanel,
   type StationUpsertPayload,
@@ -38,16 +42,18 @@ import {
 import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
 import { ApiError, apiRequest, subscribeSync } from "@/lib/api";
 import type {
+  AdminDashboardData,
   AdminVehicleItem,
   AuditLogItem,
   BatteryItem,
+  IssuedCardRecord,
   StaffAccountItem,
   StaffUser,
   StationItem,
   TripsReport,
 } from "@/types/kiosk";
 
-type AdminTab = "fleet" | "batteries" | "stations" | "staff" | "trips";
+type AdminTab = "overview" | "cards" | "fleet" | "batteries" | "stations" | "staff" | "trips";
 
 export default function AdminPortalPage() {
   const router = useRouter();
@@ -57,7 +63,10 @@ export default function AdminPortalPage() {
   const [authChecking, setAuthChecking] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>("fleet");
+  const [activeTab, setActiveTab] = useState<AdminTab>("overview");
+  const [dashboard, setDashboard] = useState<AdminDashboardData | null>(null);
+  const [allCards, setAllCards] = useState<IssuedCardRecord[]>([]);
+  const [oneTimePuk, setOneTimePuk] = useState<{ cardUid: string; puk: string } | null>(null);
   const [stations, setStations] = useState<StationItem[]>([]);
   const [adminVehicles, setAdminVehicles] = useState<AdminVehicleItem[]>([]);
   const [batteries, setBatteries] = useState<BatteryItem[]>([]);
@@ -108,23 +117,35 @@ export default function AdminPortalPage() {
     async (silent = false) => {
       if (!silent) setBusy(true);
       try {
-        const [stationData, vehicleData, batteryData, staffData, tripsData, logsData] =
-          await Promise.all([
-            apiRequest<StationItem[]>("admin", "GET", "/api/admin/stations"),
-            apiRequest<AdminVehicleItem[]>("admin", "GET", "/api/admin/vehicles"),
-            apiRequest<BatteryItem[]>("admin", "GET", "/api/admin/batteries"),
-            apiRequest<StaffAccountItem[]>("admin", "GET", "/api/admin/staff"),
-            apiRequest<TripsReport>(
-              "admin",
-              "GET",
-              buildTripsUrl(tripsPageRef.current, tripsFilterRef.current)
-            ),
-            apiRequest<AuditLogItem[]>(
-              "admin",
-              "GET",
-              buildAuditUrl(auditFilterRef.current)
-            ),
-          ]);
+        const [
+          dashboardData,
+          cardsData,
+          stationData,
+          vehicleData,
+          batteryData,
+          staffData,
+          tripsData,
+          logsData,
+        ] = await Promise.all([
+          apiRequest<AdminDashboardData>("admin", "GET", "/api/admin/dashboard"),
+          apiRequest<IssuedCardRecord[]>("admin", "GET", "/api/admin/cards"),
+          apiRequest<StationItem[]>("admin", "GET", "/api/admin/stations"),
+          apiRequest<AdminVehicleItem[]>("admin", "GET", "/api/admin/vehicles"),
+          apiRequest<BatteryItem[]>("admin", "GET", "/api/admin/batteries"),
+          apiRequest<StaffAccountItem[]>("admin", "GET", "/api/admin/staff"),
+          apiRequest<TripsReport>(
+            "admin",
+            "GET",
+            buildTripsUrl(tripsPageRef.current, tripsFilterRef.current)
+          ),
+          apiRequest<AuditLogItem[]>(
+            "admin",
+            "GET",
+            buildAuditUrl(auditFilterRef.current)
+          ),
+        ]);
+        setDashboard(dashboardData);
+        setAllCards(cardsData);
         setStations(stationData);
         setAdminVehicles(vehicleData);
         setBatteries(batteryData);
@@ -422,6 +443,58 @@ export default function AdminPortalPage() {
     showToast("success", `Đã tạo tài khoản ${payload.username} thành công.`);
   }
 
+  async function handleUpdateStaff(id: number, payload: UpdateStaffPayload) {
+    await apiRequest<StaffAccountItem>(
+      "admin",
+      "PUT",
+      `/api/admin/staff/${id}`,
+      payload
+    );
+    await refreshAdminResources(true);
+    showToast("success", "Đã cập nhật thông tin & trạm phụ trách nhân sự.");
+  }
+
+  async function handleResetStaffPassword(id: number, newPassword: string) {
+    await apiRequest<boolean>(
+      "admin",
+      "POST",
+      `/api/admin/staff/${id}/reset-password`,
+      { newPassword }
+    );
+    await refreshAdminResources(true);
+    showToast("success", "Đã đặt lại mật khẩu nhân sự thành công.");
+  }
+
+  async function handleAdminLockCard(cardUid: string) {
+    await apiRequest("admin", "POST", `/api/admin/cards/${encodeURIComponent(cardUid)}/lock`);
+    await refreshAdminResources(true);
+    showToast("info", `Đã khóa thẻ ${cardUid}.`);
+  }
+
+  async function handleAdminUnlockCard(cardUid: string) {
+    await apiRequest("admin", "POST", `/api/admin/cards/${encodeURIComponent(cardUid)}/unlock`);
+    await refreshAdminResources(true);
+    showToast("success", `Đã mở khóa thẻ ${cardUid}.`);
+  }
+
+  async function handleAdminDeleteCard(cardUid: string) {
+    await apiRequest("admin", "DELETE", `/api/admin/cards/${encodeURIComponent(cardUid)}`);
+    await refreshAdminResources(true);
+    showToast("success", `Đã thu hồi (xóa) thẻ ${cardUid}.`);
+  }
+
+  async function handleAdminResetPuk(cardUid: string, staffPassword: string) {
+    const res = await apiRequest<{ cardUid: string; newPukOnce: string }>(
+      "admin",
+      "POST",
+      `/api/admin/cards/${encodeURIComponent(cardUid)}/reset-puk`,
+      { staffPassword }
+    );
+    setOneTimePuk({ cardUid: res.cardUid, puk: res.newPukOnce });
+    await refreshAdminResources(true);
+    showToast("success", `Đã cấp lại mã PUK mới cho thẻ ${res.cardUid} (chỉ hiển thị 1 lần).`);
+  }
+
   async function handleToggleStaffStatus(id: number, active: boolean) {
     try {
       await apiRequest<StaffAccountItem>(
@@ -485,6 +558,32 @@ export default function AdminPortalPage() {
           className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3"
         >
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab("overview")}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "overview"
+                  ? "bg-[#00B5AD] text-white shadow-xs"
+                  : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#F0FBFA] hover:text-[#007F79]"
+              }`}
+            >
+              <LayoutDashboard className="h-4 w-4" />
+              <span>Tổng quan</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("cards")}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "cards"
+                  ? "bg-[#00B5AD] text-white shadow-xs"
+                  : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#F0FBFA] hover:text-[#007F79]"
+              }`}
+            >
+              <CreditCard className="h-4 w-4" />
+              <span>Quản lý thẻ ({allCards.length})</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setActiveTab("fleet")}
@@ -562,6 +661,50 @@ export default function AdminPortalPage() {
           </button>
         </nav>
 
+        {activeTab === "overview" && (
+          <StationDashboardPanel
+            dashboard={dashboard}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        )}
+
+        {activeTab === "cards" && (
+          <div className="space-y-4">
+            {oneTimePuk && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#F59E0B]/50 bg-[#FFFBEB] px-5 py-3.5 text-xs">
+                <div>
+                  <p className="font-bold text-[#92400E]">
+                    Mã PUK mới cấp lại 1 lần cho thẻ {oneTimePuk.cardUid}
+                  </p>
+                  <p className="mt-1 flex items-center gap-2 text-[#B45309]">
+                    <span>Lưu lại ngay (DB chỉ lưu BCrypt 1 chiều):</span>
+                    <span className="rounded-lg bg-white px-3 py-1 font-mono text-sm font-extrabold tracking-widest text-[#0F172A] ring-1 ring-[#F59E0B]/40">
+                      {oneTimePuk.puk}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOneTimePuk(null)}
+                  className="rounded-lg border border-[#F59E0B]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+                >
+                  Đã lưu, ẩn mã
+                </button>
+              </div>
+            )}
+            <CardListTable
+              cards={allCards}
+              stations={stations}
+              showStationColumn={true}
+              busy={busy}
+              onResetPuk={handleAdminResetPuk}
+              onLockCard={handleAdminLockCard}
+              onUnlockCard={handleAdminUnlockCard}
+              onDeleteCard={handleAdminDeleteCard}
+            />
+          </div>
+        )}
+
         {activeTab === "fleet" && (
           <FleetTable
             vehicles={adminVehicles}
@@ -604,6 +747,8 @@ export default function AdminPortalPage() {
             busy={busy}
             onCreateStaff={handleCreateStaff}
             onToggleStaffStatus={handleToggleStaffStatus}
+            onUpdateStaff={handleUpdateStaff}
+            onResetStaffPassword={handleResetStaffPassword}
           />
         )}
 
