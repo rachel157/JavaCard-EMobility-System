@@ -59,6 +59,9 @@ public class StaffAccount {
     @Column(name = "active", nullable = false)
     private boolean active = true;
 
+    @Column(name = "token_version", nullable = false)
+    private int tokenVersion = 0;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -199,5 +202,17 @@ public class StaffAccount {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public int getTokenVersion() {
+        return tokenVersion;
+    }
+
+    public void setTokenVersion(int tokenVersion) {
+        this.tokenVersion = tokenVersion;
+    }
+
+    public void bumpTokenVersion() {
+        this.tokenVersion = this.tokenVersion + 1;
     }
 }

@@ -429,6 +429,10 @@ public class AdminService {
         StaffAccount account = staffAccountRepository.findById(staffId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản nhân viên."));
 
+        if (account.isActive() != req.active()) {
+            // Khóa/mở khóa tài khoản -> thu hồi các token đã cấp (B1-4)
+            account.bumpTokenVersion();
+        }
         account.setActive(req.active());
         account = staffAccountRepository.save(account);
 
@@ -478,6 +482,12 @@ public class AdminService {
                     .orElseThrow(() -> new FieldValidationException("stationId", "Không tìm thấy trạm được chọn."));
         }
 
+        Long oldStationId = account.getStation() != null ? account.getStation().getId() : null;
+        Long newStationId = station != null ? station.getId() : null;
+        if (!role.equals(account.getRole()) || !java.util.Objects.equals(oldStationId, newStationId)) {
+            // Đổi vai trò / đổi trạm -> token cũ (mang quyền cũ) bị thu hồi ngay (B1-4)
+            account.bumpTokenVersion();
+        }
         account.setFullName(fullName);
         account.setRole(role);
         account.setStation(station);
@@ -508,6 +518,7 @@ public class AdminService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tài khoản nhân viên."));
 
         account.setPasswordHash(passwordEncoder.encode(newPassword));
+        account.bumpTokenVersion();
         staffAccountRepository.save(account);
 
         writeAuditLog(
@@ -1044,6 +1055,7 @@ public class AdminService {
             m.put("serverNonceHex", tx.getServerNonceHex());
             m.put("rsaSignatureBase64", tx.getRsaSignatureBase64());
             m.put("signatureVerified", tx.isSignatureVerified());
+            m.put("status", tx.getStatus());
             txDtos.add(m);
         }
 

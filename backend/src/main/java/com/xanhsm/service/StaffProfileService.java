@@ -44,7 +44,16 @@ public class StaffProfileService {
         this.avatarStorageService = avatarStorageService;
     }
 
-    public record UpdatedStaffProfile(Map<String, Object> profile, StaffPrincipal refreshedPrincipal) {
+    public record UpdatedStaffProfile(Map<String, Object> profile, StaffPrincipal refreshedPrincipal, int tokenVersion) {
+    }
+
+    /** Thu hồi toàn bộ token JWT đã cấp cho tài khoản (đăng xuất mọi nơi) — B1-4. */
+    @Transactional
+    public void revokeTokens(Long staffId) {
+        staffAccountRepository.findById(staffId).ifPresent(account -> {
+            account.bumpTokenVersion();
+            staffAccountRepository.save(account);
+        });
     }
 
     @Transactional(readOnly = true)
@@ -91,7 +100,7 @@ public class StaffProfileService {
         writeAuditLog(account, "UPDATE_STAFF_PROFILE", "Cập nhật hồ sơ cá nhân (" + account.getUsername() + ")");
 
         StaffPrincipal refreshedPrincipal = fullNameChanged ? toPrincipal(account) : null;
-        return new UpdatedStaffProfile(mapProfile(account), refreshedPrincipal);
+        return new UpdatedStaffProfile(mapProfile(account), refreshedPrincipal, account.getTokenVersion());
     }
 
     @Transactional(readOnly = true)
@@ -139,8 +148,12 @@ public class StaffProfileService {
         return mapProfile(account);
     }
 
+    /**
+     * Đổi mật khẩu: tăng token_version để thu hồi các phiên cũ. Trả về token_version mới để cấp lại cookie
+     * cho chính phiên hiện tại.
+     */
     @Transactional
-    public void changePassword(StaffPrincipal principal, StaffChangePasswordRequest req) {
+    public int changePassword(StaffPrincipal principal, StaffChangePasswordRequest req) {
         if (req == null) {
             throw new IllegalArgumentException("Vui lòng nhập đầy đủ thông tin đổi mật khẩu.");
         }
@@ -159,10 +172,12 @@ public class StaffProfileService {
         }
 
         account.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        account.bumpTokenVersion();
         account.setUpdatedAt(Instant.now());
         staffAccountRepository.save(account);
 
         writeAuditLog(account, "CHANGE_STAFF_PASSWORD", "Đổi mật khẩu tài khoản (" + account.getUsername() + ")");
+        return account.getTokenVersion();
     }
 
     public Map<String, Object> mapProfile(StaffAccount account) {

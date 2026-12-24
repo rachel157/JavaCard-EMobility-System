@@ -20,6 +20,7 @@ import com.xanhsm.service.StaffProfileService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
@@ -35,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
@@ -74,7 +76,7 @@ public class StaffController {
     ) {
         StaffProfileService.UpdatedStaffProfile updated = staffProfileService.updateProfile(principal, request);
         if (updated.refreshedPrincipal() != null) {
-            String token = jwtService.generateToken(updated.refreshedPrincipal());
+            String token = jwtService.generateToken(updated.refreshedPrincipal(), updated.tokenVersion());
             ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.COOKIE_NAME, token, JwtService.EXPIRATION);
             response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
         }
@@ -90,7 +92,16 @@ public class StaffController {
     }
 
     @GetMapping("/avatar/{staffId}")
-    public ResponseEntity<byte[]> getStaffAvatar(@PathVariable Long staffId) {
+    public ResponseEntity<byte[]> getStaffAvatar(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable Long staffId
+    ) {
+        // B1-15: chỉ chính chủ hoặc ADMIN (UI chỉ hiển thị ảnh của bản thân / danh sách nhân sự ở trang Admin)
+        boolean allowed = principal != null
+                && (principal.id().equals(staffId) || "ADMIN".equals(principal.role()));
+        if (!allowed) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem ảnh đại diện của nhân sự khác.");
+        }
         byte[] avatar = staffProfileService.getAvatarBytes(staffId);
         if (avatar == null || avatar.length == 0) {
             return ResponseEntity.notFound().build();
@@ -104,9 +115,14 @@ public class StaffController {
     @PostMapping("/profile/change-password")
     public ApiResponse<Boolean> changeProfilePassword(
             @AuthenticationPrincipal StaffPrincipal principal,
-            @RequestBody(required = false) StaffChangePasswordRequest request
+            @RequestBody(required = false) StaffChangePasswordRequest request,
+            HttpServletResponse response
     ) {
-        staffProfileService.changePassword(principal, request);
+        int newVersion = staffProfileService.changePassword(principal, request);
+        // Các phiên cũ bị thu hồi; cấp lại cookie mới cho phiên hiện tại
+        String token = jwtService.generateToken(principal, newVersion);
+        ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.COOKIE_NAME, token, JwtService.EXPIRATION);
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
         return ApiResponse.ok(Boolean.TRUE);
     }
 
