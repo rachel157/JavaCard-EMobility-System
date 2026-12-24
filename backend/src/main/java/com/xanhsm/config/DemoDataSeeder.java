@@ -14,6 +14,7 @@ import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
@@ -37,6 +38,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
     private final PasswordEncoder passwordEncoder;
+    private final PasswordEncoder secretCodeEncoder;
 
     public DemoDataSeeder(
             StationRepository stationRepository,
@@ -45,7 +47,8 @@ public class DemoDataSeeder implements ApplicationRunner {
             CardRepository cardRepository,
             RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            @Qualifier("secretCodeEncoder") PasswordEncoder secretCodeEncoder
     ) {
         this.stationRepository = stationRepository;
         this.staffAccountRepository = staffAccountRepository;
@@ -54,6 +57,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
         this.passwordEncoder = passwordEncoder;
+        this.secretCodeEncoder = secretCodeEncoder;
     }
 
     @Override
@@ -76,7 +80,11 @@ public class DemoDataSeeder implements ApplicationRunner {
         StaffAccount staffHk = ensureStaff("nhanvien_hk", "Staff@123", "Nhân viên Quầy Hoàn Kiếm", stHk);
         StaffAccount staffMd = ensureStaff("nhanvien_md", "Staff@123", "Nhân viên Quầy Mỹ Đình", stMd);
 
-        // 2. Seed demo customers (with App login password Customer@123) and issued cards across 3 stations
+        // 2. Seed demo customers
+        //    LƯU Ý (B1-8): các thẻ XSM0000x dưới đây CHỈ là hồ sơ minh họa trong CSDL — KHÔNG có chip thật/chip ảo
+        //    tương ứng (khay thẻ ảo luôn khởi tạo phôi trắng), nên cố ý để public_key = NULL. Mọi giao dịch giá trị
+        //    (thuê/trả/đổi pin/quy đổi/nạp tiền) với các thẻ này bị từ chối "Thẻ chưa đăng ký khóa công khai".
+        //    Muốn demo giao dịch thật: phát hành thẻ mới tại Quầy Nhân viên (khóa công khai được lưu tự động). (with App login password Customer@123) and issued cards across 3 stations
         Customer c1 = ensureCustomer("KH-CG01", "Nguyễn Minh Anh", "12/04/1998", "001098001001",
                 "0901000001", "minhanh@xanhsm.test");
         Customer c2 = ensureCustomer("KH-CG02", "Trần Quốc Bảo", "25/09/1995", "001095001002",
@@ -147,6 +155,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             Customer c = new Customer();
             c.setCustomerCode(code);
             c.setFullName(fullName);
+            // R2-3: CCCD/ngày sinh được mã hóa AES-256-GCM khi lưu (converter) + chỉ mục mù id_number_hmac (listener)
             c.setDob(dob);
             c.setIdNumber(idNumber);
             c.setPhone(phone);
@@ -174,7 +183,8 @@ public class DemoDataSeeder implements ApplicationRunner {
             card.setStation(station);
             card.setIssuedBy(issuer != null ? issuer.getId() : null);
             card.setTier(tier);
-            card.setPukCode(passwordEncoder.encode(puk));
+            card.setPukCode(secretCodeEncoder.encode(puk));
+            card.setPublicKey(null); // không có chip đi kèm -> không thể giao dịch giá trị (xem ghi chú ở trên)
             card.setHasPin(hasPin);
             card.setPinLocked(pinLocked);
             card.setPinTries((short) 3);

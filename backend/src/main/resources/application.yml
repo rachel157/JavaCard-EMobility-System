@@ -26,11 +26,47 @@ spring:
 
 xanhsm:
   station:
-    code: ST-HN-01
+    # Mã trạm mà Kiosk này thuộc về (B1-6). Có thể ghi đè bằng xanhsm.kiosk.station-id.
+    code: ${KIOSK_STATION_CODE:ST-HN-01}
+  kiosk:
+    # Khóa thiết bị Kiosk gửi qua header X-Kiosk-Key (B1-1). Bắt buộc ngoài profile dev.
+    api-key: ${KIOSK_API_KEY:}
+    # (Tùy chọn) ID trạm của Kiosk; để trống -> dùng xanhsm.station.code.
+    station-id: ${KIOSK_STATION_ID:}
+  issuer:
+    # Khóa gốc niêm phong khóa riêng Issuer RSA trong CSDL (B1-12). Bắt buộc ngoài profile dev.
+    key-secret: ${ISSUER_KEY_SECRET:}
+  pii:
+    # R2-3: khóa AES-256-GCM mã hóa CCCD/ngày sinh khách hàng và khóa HMAC chỉ mục mù CCCD.
+    # Bắt buộc ngoài profile dev, mỗi giá trị >= 32 ký tự và phải khác nhau. Mất khóa = mất dữ liệu PII.
+    key-secret: ${PII_KEY_SECRET:}
+    index-secret: ${PII_INDEX_SECRET:}
   jwt:
     secret: ${JWT_SECRET}
   cookie:
-    secure: ${COOKIE_SECURE:false}
+    secure: ${COOKIE_SECURE:true}
+  security:
+    password:
+      # R2-5: BCrypt cost cho mật khẩu nhân viên/khách hàng (hash cost cũ vẫn xác minh & được băm lại khi đăng nhập)
+      bcrypt-cost: ${PASSWORD_BCRYPT_COST:12}
+    puk:
+      # R2-1: sai PUK 5 lần liên tiếp (theo thẻ / theo nhân viên) -> khóa mở khóa PIN 15 phút
+      max-failures: 5
+      lock-minutes: 15
+    login:
+      max-failures: 5
+      lock-minutes: 5
+    # Danh sách IP reverse-proxy tin cậy (Next.js) được phép chuyển tiếp X-Forwarded-For
+    trusted-proxies: ${TRUSTED_PROXIES:127.0.0.1,0:0:0:0:0:0:0:1,::1}
+    default-accounts:
+      # B1-13: ngoài profile dev, xoay/vô hiệu hóa tài khoản mặc định admin/nhanvien còn mật khẩu gốc
+      enforce: true
+      admin-initial-password: ${XANHSM_ADMIN_INITIAL_PASSWORD:}
+      staff-initial-password: ${XANHSM_STAFF_INITIAL_PASSWORD:}
+  topup:
+    staff-max-per-tx: ${TOPUP_STAFF_MAX_PER_TX:5000000}
+    staff-max-per-day: ${TOPUP_STAFF_MAX_PER_DAY:20000000}
+    admin-max-per-tx: ${TOPUP_ADMIN_MAX_PER_TX:50000000}
   storage:
     r2:
       enabled: ${R2_ENABLED:true}

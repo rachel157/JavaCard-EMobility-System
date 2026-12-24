@@ -1,3 +1,20 @@
+# ======================================================================
+# CHỈ DÙNG CHO MÔI TRƯỜNG PHÁT TRIỂN (profile dev) — KHÔNG dùng khi triển khai thật.
+# Các giá trị mặc định dưới đây công khai trong mã nguồn.
+# ======================================================================
 xanhsm:
   jwt:
     secret: ${JWT_SECRET:xanh-sm-dev-jwt-secret-key-at-least-32-bytes-long-2026}
+  cookie:
+    # Dev chạy http://localhost nên tắt cờ Secure
+    secure: ${COOKIE_SECURE:false}
+  kiosk:
+    api-key: ${KIOSK_API_KEY:xanh-sm-dev-kiosk-key-2026}
+  issuer:
+    # Giữ NGUYÊN khóa dẫn xuất như trước đây (trước kia lấy từ JWT secret) để khóa Issuer
+    # đã lưu trong CSDL dev vẫn giải mã được.
+    key-secret: ${ISSUER_KEY_SECRET:${xanhsm.puk.secret:${xanhsm.jwt.secret}}}
+  pii:
+    # R2-3: khóa mã hóa PII mặc định CHỈ CHO DEV (công khai trong mã nguồn)
+    key-secret: ${PII_KEY_SECRET:xanh-sm-dev-pii-aes-key-secret-2026-not-for-prod}
+    index-secret: ${PII_INDEX_SECRET:xanh-sm-dev-pii-hmac-index-secret-2026-not-for-prod}
