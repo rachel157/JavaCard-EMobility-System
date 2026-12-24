@@ -155,6 +155,39 @@ export function validatePassword(v: string): string | null {
   return null;
 }
 
+/**
+ * Customer app password policy (mirrors backend ValidationRules.checkCustomerPassword):
+ * 8–128 characters, at least one letter and at least one digit.
+ * Used for register, activation and the new password on change-password.
+ * Login input is NOT checked with this rule so legacy accounts can still sign in.
+ */
+export function validateCustomerPassword(v: string): string | null {
+  const value = v ?? "";
+  if (
+    value.length < 8 ||
+    value.length > 128 ||
+    !/\p{L}/u.test(value) ||
+    !/\p{Nd}/u.test(value)
+  ) {
+    return "Mật khẩu phải có ít nhất 8 ký tự, gồm cả chữ cái và chữ số.";
+  }
+  return null;
+}
+
+/** Activation code issued once by staff: 10 chars from A–Z2–9 (no 0/O/1/I). */
+const ACTIVATION_CODE_REGEX = /^[A-HJ-NP-Z2-9]{10}$/;
+
+export function normalizeActivationCode(v: string): string {
+  return (v ?? "").replace(/[\s-]/g, "").toUpperCase();
+}
+
+export function validateActivationCode(v: string): string | null {
+  if (!ACTIVATION_CODE_REGEX.test(normalizeActivationCode(v))) {
+    return "Mã kích hoạt gồm 10 ký tự (chữ in hoa và số) do nhân viên cấp khi phát hành thẻ.";
+  }
+  return null;
+}
+
 export function validatePhone(v: string): string | null {
   const trimmed = (v ?? "").trim();
   if (!PHONE_REGEX.test(trimmed)) {

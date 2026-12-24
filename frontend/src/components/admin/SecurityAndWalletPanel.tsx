@@ -49,6 +49,11 @@ function formatVnd(amount: number | null | undefined): string {
   return `${(amount ?? 0).toLocaleString("vi-VN")} đ`;
 }
 
+/** ECO_REWARD (đổi pin): amount / balanceAfter là Eco-Points, không phải VND. */
+function formatPoints(points: number | null | undefined): string {
+  return `${(points ?? 0).toLocaleString("vi-VN")} điểm`;
+}
+
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -70,8 +75,28 @@ function formatTxType(txType: string): { label: string; cls: string } {
       return { label: "Thanh toán cước", cls: "bg-[#EFF6FF] text-[#1D4ED8]" };
     case "REDEEM_ECO":
       return { label: "Đổi Eco-Points", cls: "bg-[#FFFBEB] text-[#B45309]" };
+    case "ECO_REWARD":
+      return { label: "Thưởng Eco-Points (đổi pin)", cls: "bg-[#F0FDF4] text-[#15803D]" };
     default:
       return { label: txType, cls: "bg-[#F1F5F9] text-[#475569]" };
+  }
+}
+
+function formatTxStatus(status: string | null | undefined): {
+  label: string;
+  cls: string;
+} {
+  const normalized = (status || "COMPLETED").toUpperCase();
+  switch (normalized) {
+    case "COMPLETED":
+      return { label: "Hoàn tất", cls: "bg-[#ECFDF5] text-[#059669]" };
+    case "PENDING_RECONCILIATION":
+      return {
+        label: "Chờ đối soát (thẻ đã khóa)",
+        cls: "bg-[#FFFBEB] text-[#B45309]",
+      };
+    default:
+      return { label: normalized, cls: "bg-[#F1F5F9] text-[#475569]" };
   }
 }
 
@@ -126,6 +151,7 @@ export function SecurityAndWalletPanel({
         "Số dư sau",
         "Nonce (Hex)",
         "Xác thực RSA",
+        "Trạng thái",
       ],
       txs.map((t) => [
         formatDateTime(t.txTimestamp),
@@ -139,6 +165,7 @@ export function SecurityAndWalletPanel({
         t.balanceAfter,
         t.serverNonceHex,
         t.signatureVerified ? "Hợp lệ" : "Không hợp lệ",
+        t.status ?? "COMPLETED",
       ])
     );
   }
@@ -362,6 +389,7 @@ export function SecurityAndWalletPanel({
             <option value="TOPUP">Nạp tiền ví</option>
             <option value="PAY_RENTAL">Thanh toán cước</option>
             <option value="REDEEM_ECO">Đổi Eco-Points</option>
+            <option value="ECO_REWARD">Thưởng Eco-Points (đổi pin)</option>
           </select>
 
           <select
@@ -409,7 +437,7 @@ export function SecurityAndWalletPanel({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-left text-xs">
+            <table className="w-full min-w-[980px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E2E8F0] bg-[#F5F7F9]/70 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
                   <th className="px-4 py-3">Thời gian</th>
@@ -419,11 +447,13 @@ export function SecurityAndWalletPanel({
                   <th className="px-4 py-3 text-right">Số dư sau GD</th>
                   <th className="px-4 py-3">Counter / Nonce</th>
                   <th className="px-4 py-3">Chữ ký RSA</th>
+                  <th className="px-4 py-3">Trạng thái</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {txs.map((t) => {
                   const typeMeta = formatTxType(t.txType);
+                  const statusMeta = formatTxStatus(t.status);
                   return (
                     <tr key={t.id} className="hover:bg-[#F8FAFC]">
                       <td className="px-4 py-3 whitespace-nowrap text-[#475569]">
@@ -447,10 +477,10 @@ export function SecurityAndWalletPanel({
                       </td>
                       <td className="px-4 py-3 text-right font-bold text-[#0F172A]">
                         {t.txType === "PAY_RENTAL" ? "-" : "+"}
-                        {formatVnd(t.amount)}
+                        {t.txType === "ECO_REWARD" ? formatPoints(t.amount) : formatVnd(t.amount)}
                       </td>
                       <td className="px-4 py-3 text-right font-semibold text-[#475569]">
-                        {formatVnd(t.balanceAfter)}
+                        {t.txType === "ECO_REWARD" ? formatPoints(t.balanceAfter) : formatVnd(t.balanceAfter)}
                       </td>
                       <td className="px-4 py-3 font-mono text-[11px] text-[#475569]">
                         <div>TX #{t.txCounter}</div>
@@ -470,6 +500,13 @@ export function SecurityAndWalletPanel({
                             Không hợp lệ
                           </span>
                         )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusMeta.cls}`}
+                        >
+                          {statusMeta.label}
+                        </span>
                       </td>
                     </tr>
                   );

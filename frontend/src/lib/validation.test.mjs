@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  normalizeActivationCode,
+  validateActivationCode,
   validateAvatarFile,
+  validateCustomerPassword,
   validateCustomerCode,
   validateDob,
   validateFullName,
@@ -164,4 +167,30 @@ test("formatCardUid preserves structured hyphenated UIDs and formats raw hex UID
   assert.equal(formatCardUid("ST01-261218-0001"), "ST01-261218-0001");
   assert.equal(formatCardUid("XSM00001"), "XSM0 0001");
   assert.equal(formatCardUid(""), "—");
+});
+
+test("validateCustomerPassword requires 8+ chars with at least one letter and one digit", () => {
+  assert.equal(validateCustomerPassword("abc12345"), null);
+  assert.equal(validateCustomerPassword("Matkhau2026"), null);
+  assert.equal(validateCustomerPassword("Mậtkhẩu9x"), null);
+
+  const msg = "Mật khẩu phải có ít nhất 8 ký tự, gồm cả chữ cái và chữ số.";
+  assert.equal(validateCustomerPassword("abc1234"), msg);
+  assert.equal(validateCustomerPassword("12345678"), msg);
+  assert.equal(validateCustomerPassword("abcdefgh"), msg);
+  assert.equal(validateCustomerPassword("!!!!@@@@"), msg);
+  assert.equal(validateCustomerPassword(""), msg);
+  assert.equal(validateCustomerPassword("a1".repeat(64) + "x"), msg);
+  assert.equal(validateCustomerPassword("a1".repeat(64)), null);
+});
+
+test("validateActivationCode accepts 10-char codes from the issued alphabet", () => {
+  assert.equal(validateActivationCode("ABCDEFGH23"), null);
+  assert.equal(validateActivationCode("abcde-fgh23"), null);
+  assert.equal(normalizeActivationCode(" abcde fgh-23 "), "ABCDEFGH23");
+
+  assert.ok(validateActivationCode(""));
+  assert.ok(validateActivationCode("ABCDEFGH2"));
+  assert.ok(validateActivationCode("ABCDEFGH0O"));
+  assert.ok(validateActivationCode("ABCDEFGH1I"));
 });

@@ -901,7 +901,12 @@ export function RentalPanel({
                         ? "Thanh toán thuê xe"
                         : log.txType === "REDEEM_ECO"
                           ? "Đổi Eco-Points sang ví"
-                          : log.txType;
+                          : log.txType === "ECO_REWARD"
+                            ? "Thưởng Eco-Points (đổi pin)"
+                            : log.txType;
+                  const isPoints = log.txType === "ECO_REWARD";
+                  const fmt = (v: number) =>
+                    isPoints ? `${v.toLocaleString("vi-VN")} điểm` : formatVnd(v);
                   return (
                     <tr key={log.txCounter} className="text-[#0F172A]">
                       <td className="py-2.5 pr-3 font-mono font-semibold text-[#475569]">
@@ -914,10 +919,10 @@ export function RentalPanel({
                         }`}
                       >
                         {isDebit ? "-" : "+"}
-                        {formatVnd(log.amount)}
+                        {fmt(log.amount)}
                       </td>
                       <td className="py-2.5 pr-3 text-right font-semibold">
-                        {formatVnd(log.balanceAfter)}
+                        {fmt(log.balanceAfter)}
                       </td>
                       <td className="py-2.5 text-right text-[#64748B]">
                         {formatCheckoutTime(log.timestamp)}

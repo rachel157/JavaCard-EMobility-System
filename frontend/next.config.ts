@@ -1,18 +1,9 @@
 import type { NextConfig } from "next";
 
-const backendUrl = (
-  process.env.BACKEND_URL || "http://127.0.0.1:8090"
-).replace(/\/+$/, "");
-
-const nextConfig: NextConfig = {
-  async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${backendUrl}/api/:path*`,
-      },
-    ];
-  },
-};
+// All /api/* traffic is proxied to the backend by src/middleware.ts, which also
+// injects the server-only kiosk device key (KIOSK_API_KEY). Do NOT add the key
+// (or anything secret) to `env` here: values in `env` are inlined into client
+// bundles.
+const nextConfig: NextConfig = {};
 
 export default nextConfig;

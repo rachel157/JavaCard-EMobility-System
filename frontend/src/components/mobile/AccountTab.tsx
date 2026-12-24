@@ -23,7 +23,7 @@ import {
   validateDob,
   validateFullName,
   validateOptionalEmail,
-  validatePassword,
+  validateCustomerPassword,
   validatePhone,
 } from "@/lib/validation";
 import type { CustomerAppOverview } from "@/types/kiosk";
@@ -183,9 +183,9 @@ export function AccountTab({
     setPasswordSuccess(null);
 
     const errors: Record<string, string> = {};
-    const oldErr = validatePassword(oldPassword);
-    if (oldErr) errors.oldPassword = oldErr;
-    const newErr = validatePassword(newPassword);
+    // Current password: presence only (legacy accounts may predate the 8+ letter/digit rule).
+    if (!oldPassword) errors.oldPassword = "Vui lòng nhập mật khẩu hiện tại.";
+    const newErr = validateCustomerPassword(newPassword);
     if (newErr) errors.newPassword = newErr;
     if (!newErr && oldPassword === newPassword) {
       errors.newPassword = "Mật khẩu mới không được trùng với mật khẩu hiện tại.";

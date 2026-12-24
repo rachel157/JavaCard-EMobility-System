@@ -35,7 +35,7 @@ import {
   type VehicleUpsertPayload,
 } from "@/components/admin/FleetTable";
 import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
-import { ApiError, apiRequest, subscribeSync, uploadAvatar } from "@/lib/api";
+import { ApiError, apiRequest, subscribeSync, uploadAvatar, isSessionExpired } from "@/lib/api";
 import type {
   BatteryItem,
   IssuedCardRecord,
@@ -50,6 +50,10 @@ type StaffTab = "cards" | "fleet" | "batteries";
 interface IssueCardResponse {
   issued: IssuedCardRecord;
   issuedPukOnce?: string;
+  /** App activation code, returned exactly once (null if the customer already has an app account). */
+  issuedActivationCodeOnce?: string | null;
+  /** ISO-8601 instant, null when no code was issued. */
+  activationCodeExpiresAt?: string | null;
   state: KioskState;
   admin: StaffSnapshot;
 }
@@ -69,6 +73,19 @@ interface TopUpWalletResponse {
 interface StaffCardActionResponse {
   state: KioskState;
   admin: StaffSnapshot;
+}
+
+function formatActivationExpiry(expiresAt: string | null): string {
+  if (!expiresAt) return "—";
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return expiresAt;
+  return date.toLocaleString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
 }
 
 export default function StaffCounterPage() {
@@ -91,6 +108,12 @@ export default function StaffCounterPage() {
   const [oneTimePuk, setOneTimePuk] = useState<{
     cardUid: string;
     puk: string;
+    label: string;
+  } | null>(null);
+  const [oneTimeActivation, setOneTimeActivation] = useState<{
+    cardUid: string;
+    code: string;
+    expiresAt: string | null;
     label: string;
   } | null>(null);
   const [prefilledPuk, setPrefilledPuk] = useState("");
@@ -131,7 +154,7 @@ export default function StaffCounterPage() {
         setSnapshot(staffSnapshot);
         setBatteries(batteryList);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/staff/login");
           return;
         }
@@ -161,7 +184,7 @@ export default function StaffCounterPage() {
         await refreshCounterData(true);
       } catch (err) {
         if (!active) return;
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/staff/login");
           return;
         }
@@ -398,11 +421,26 @@ export default function StaffCounterPage() {
       setPrefilledPuk(res.issuedPukOnce);
       setPrefillVersion((v) => v + 1);
     }
+    applyOneTimeActivation(res, `Mã kích hoạt App cấp 1 lần cho ${res.issued.fullName} (thẻ ${res.issued.cardUid})`);
     await refreshCounterData(true);
     showToast(
       "success",
       `Phát hành thẻ ${res.issued.cardUid} (Mã KH: ${res.issued.customerId}) cho ${res.issued.fullName} thành công!`
     );
+  }
+
+  function applyOneTimeActivation(res: IssueCardResponse, label: string) {
+    if (res.issuedActivationCodeOnce) {
+      setOneTimeActivation({
+        cardUid: res.issued.cardUid,
+        code: res.issuedActivationCodeOnce,
+        expiresAt: res.activationCodeExpiresAt ?? null,
+        label,
+      });
+    } else {
+      // Customer already has an app account: no code is issued, hide any stale one.
+      setOneTimeActivation(null);
+    }
   }
 
   async function handleTopUpWallet(
@@ -490,6 +528,7 @@ export default function StaffCounterPage() {
       setPrefilledPuk(res.issuedPukOnce);
       setPrefillVersion((v) => v + 1);
     }
+    applyOneTimeActivation(res, `Mã kích hoạt App cấp 1 lần cho ${res.issued.fullName} (thẻ mới ${res.issued.cardUid})`);
     await refreshCounterData(true);
     showToast(
       "success",
@@ -820,6 +859,44 @@ export default function StaffCounterPage() {
               </div>
             )}
 
+            {oneTimeActivation && (
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-[#0EA5E9]/50 bg-[#F0F9FF] px-5 py-4">
+                <div>
+                  <p className="text-xs font-bold text-[#075985]">
+                    {oneTimeActivation.label}
+                  </p>
+                  <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#0369A1]">
+                    <span>Mã kích hoạt App (chỉ hiển thị 1 lần, Server lưu BCrypt, dùng 1 lần):</span>
+                    <span className="rounded-lg bg-white px-3 py-1 font-mono text-base font-extrabold tracking-widest text-[#0F172A] ring-1 ring-[#0EA5E9]/40">
+                      {oneTimeActivation.code}
+                    </span>
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#0369A1]">
+                    Hết hạn: {formatActivationExpiry(oneTimeActivation.expiresAt)} · Giao trực tiếp cho khách để kích hoạt tại mục &quot;Kích hoạt từ thẻ&quot; trên App.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(oneTimeActivation.code);
+                      showToast("info", "Đã sao chép mã kích hoạt.");
+                    }}
+                    className="inline-flex h-9 items-center rounded-xl bg-[#0284C7] px-3.5 text-xs font-semibold text-white transition hover:bg-[#0369A1]"
+                  >
+                    Sao chép mã
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOneTimeActivation(null)}
+                    className="inline-flex h-9 items-center rounded-xl border border-[#0EA5E9]/40 bg-white px-3.5 text-xs font-semibold text-[#075985] hover:bg-[#E0F2FE]"
+                  >
+                    Đã giao / Đóng
+                  </button>
+                </div>
+              </div>
+            )}
+
             {issuedBanner && (
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#10B981]/30 bg-[#ECFDF5] px-5 py-4">
                 <div className="flex items-start gap-3">
@@ -833,7 +910,7 @@ export default function StaffCounterPage() {
                       <span className="font-mono font-bold">
                         {issuedBanner.cardUid}
                       </span>{" "}
-                      · Khóa RSA-1024 đã lưu CSDL · PUK đã mã hóa bảo mật (xem trong bảng danh sách thẻ khi cần). Rút thẻ và hướng dẫn khách sang Trạm Khách Hàng để tự tạo mã PIN lần đầu.
+                      · Khóa công khai RSA-1024 của thẻ đã lưu CSDL · PUK chỉ hiển thị 1 lần ở trên (Server lưu BCrypt 1 chiều, không thể tra cứu lại — nếu mất, dùng chức năng cấp lại PUK). Rút thẻ và hướng dẫn khách sang Trạm Khách Hàng để tự tạo mã PIN lần đầu.
                     </p>
                   </div>
                 </div>

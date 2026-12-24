@@ -6,19 +6,47 @@ import type {
   StaffUser,
 } from "@/types/kiosk";
 
+const KIOSK_DEVICE_ERROR_PREFIX = "Thiết bị Kiosk chưa được xác thực";
+
 export class ApiError extends Error {
   status: number;
   fieldErrors?: Record<string, string>;
+  /**
+   * True when the backend rejected the *kiosk device key* (server misconfiguration:
+   * KIOSK_API_KEY missing/wrong on the Next.js server), as opposed to an expired
+   * user session. Both are HTTP 401, but only the latter should send the user
+   * back to a login page.
+   */
+  kioskDeviceRejected: boolean;
 
   constructor(message: string, status: number, fieldErrors?: Record<string, string>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.fieldErrors = fieldErrors;
+    this.kioskDeviceRejected =
+      status === 401 && message.startsWith(KIOSK_DEVICE_ERROR_PREFIX);
   }
 }
 
+/** 401 caused by an expired/revoked login session (not by the kiosk device key). */
+export function isSessionExpired(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401 && !err.kioskDeviceRejected;
+}
+
 const SYNC_CHANNEL_NAME = "xanhsm-kiosk-sync";
+
+/**
+ * Anti-CSRF marker required by the backend (RequestedWithFilter) on every
+ * non-GET /api/** request, including login and multipart uploads. A cross-site
+ * form/navigation cannot set a custom header, and a cross-origin fetch that sets
+ * it would need a CORS preflight the backend never grants.
+ *
+ * NOTE: the kiosk device key (X-Kiosk-Key) is NOT set here. It is injected
+ * server-side by src/middleware.ts so it never reaches browser JavaScript.
+ */
+export const REQUESTED_WITH_HEADER = "X-Requested-With";
+export const REQUESTED_WITH_VALUE = "XanhSM";
 const DEFAULT_ERROR_MESSAGE = "Không thể kết nối đến hệ thống. Vui lòng thử lại.";
 
 export async function apiRequest<T>(
@@ -30,6 +58,9 @@ export async function apiRequest<T>(
   const headers: Record<string, string> = {
     "X-Kiosk-Side": side,
   };
+  if (method.toUpperCase() !== "GET" && method.toUpperCase() !== "HEAD") {
+    headers[REQUESTED_WITH_HEADER] = REQUESTED_WITH_VALUE;
+  }
 
   let payload: string | undefined;
   if (body !== undefined) {
@@ -60,11 +91,7 @@ export async function apiRequest<T>(
   if (!response.ok || !envelope || !envelope.ok) {
     const message =
       envelope?.error ||
-      (response.status === 401
-        ? "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
-        : response.status === 403
-          ? "Bạn không có quyền thực hiện thao tác này."
-          : DEFAULT_ERROR_MESSAGE);
+      fallbackMessageForStatus(response.status, DEFAULT_ERROR_MESSAGE);
     throw new ApiError(message, response.status, envelope?.fieldErrors);
   }
 
@@ -88,6 +115,7 @@ export async function uploadAvatar(
       method: "POST",
       headers: {
         "X-Kiosk-Side": side,
+        [REQUESTED_WITH_HEADER]: REQUESTED_WITH_VALUE,
       },
       credentials: "include",
       body: formData,
@@ -105,7 +133,8 @@ export async function uploadAvatar(
   }
 
   if (!response.ok || !envelope || !envelope.ok) {
-    const message = envelope?.error || "Không thể tải ảnh đại diện lên thẻ.";
+    const message = envelope?.error ||
+      fallbackMessageForStatus(response.status, "Không thể tải ảnh đại diện lên thẻ.");
     throw new ApiError(message, response.status, envelope?.fieldErrors);
   }
 
@@ -123,6 +152,7 @@ export async function uploadCustomerAvatar(
   try {
     response = await fetch("/api/customer/avatar", {
       method: "POST",
+      headers: { [REQUESTED_WITH_HEADER]: REQUESTED_WITH_VALUE },
       credentials: "include",
       body: formData,
       cache: "no-store",
@@ -140,7 +170,8 @@ export async function uploadCustomerAvatar(
 
   if (!response.ok || !envelope || !envelope.ok) {
     const message =
-      envelope?.error || "Không thể tải ảnh đại diện lên hệ thống.";
+      envelope?.error ||
+      fallbackMessageForStatus(response.status, "Không thể tải ảnh đại diện lên hệ thống.");
     throw new ApiError(message, response.status, envelope?.fieldErrors);
   }
 
@@ -156,6 +187,7 @@ export async function uploadStaffAvatar(file: File): Promise<StaffUser> {
   try {
     response = await fetch("/api/staff/profile/avatar", {
       method: "POST",
+      headers: { [REQUESTED_WITH_HEADER]: REQUESTED_WITH_VALUE },
       credentials: "include",
       body: formData,
       cache: "no-store",
@@ -173,12 +205,30 @@ export async function uploadStaffAvatar(file: File): Promise<StaffUser> {
 
   if (!response.ok || !envelope || !envelope.ok) {
     const message =
-      envelope?.error || "Không thể tải ảnh đại diện lên Cloudflare R2.";
+      envelope?.error ||
+      fallbackMessageForStatus(response.status, "Không thể tải ảnh đại diện lên Cloudflare R2.");
     throw new ApiError(message, response.status, envelope?.fieldErrors);
   }
 
   broadcastSync("admin", "/api/staff/profile/avatar");
   return envelope.data as StaffUser;
+}
+
+/**
+ * Used only when the backend did not send a JSON envelope with an `error`
+ * (the backend's own messages, e.g. the Vietnamese 429 throttle text, always win).
+ */
+export function fallbackMessageForStatus(status: number, fallback: string): string {
+  switch (status) {
+    case 401:
+      return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
+    case 403:
+      return "Bạn không có quyền thực hiện thao tác này.";
+    case 429:
+      return "Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ít phút.";
+    default:
+      return fallback;
+  }
 }
 
 interface SyncMessage {

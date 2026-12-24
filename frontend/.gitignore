@@ -1,0 +1,3 @@
+# Local env files may contain the real KIOSK_API_KEY — never commit them.
+.env
+.env*.local
