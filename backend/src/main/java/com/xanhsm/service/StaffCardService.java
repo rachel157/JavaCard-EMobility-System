@@ -24,7 +24,10 @@ import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.repository.WalletTransactionRepository;
+import com.xanhsm.security.PukUnblockThrottleService;
 import com.xanhsm.security.StaffPrincipal;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -67,6 +70,15 @@ public class StaffCardService {
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
     private final WalletTransactionRepository walletTransactionRepository;
+    private final PasswordEncoder secretCodeEncoder;
+    private final ActivationCodeService activationCodeService;
+    private final ReconciliationService reconciliationService;
+    private final SecurityAuditService securityAuditService;
+    private final PukUnblockThrottleService pukThrottle;
+    private final PiiCryptoService piiCrypto;
+    private final long staffMaxTopUpPerTx;
+    private final long staffMaxTopUpPerDay;
+    private final long adminMaxTopUpPerTx;
 
     public StaffCardService(
             CardGatewayService cardGateway,
@@ -80,7 +92,16 @@ public class StaffCardService {
             VehicleRepository vehicleRepository,
             RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository,
-            WalletTransactionRepository walletTransactionRepository
+            WalletTransactionRepository walletTransactionRepository,
+            @Qualifier("secretCodeEncoder") PasswordEncoder secretCodeEncoder,
+            ActivationCodeService activationCodeService,
+            ReconciliationService reconciliationService,
+            SecurityAuditService securityAuditService,
+            PukUnblockThrottleService pukThrottle,
+            PiiCryptoService piiCrypto,
+            @Value("${xanhsm.topup.staff-max-per-tx:5000000}") long staffMaxTopUpPerTx,
+            @Value("${xanhsm.topup.staff-max-per-day:20000000}") long staffMaxTopUpPerDay,
+            @Value("${xanhsm.topup.admin-max-per-tx:50000000}") long adminMaxTopUpPerTx
     ) {
         this.cardGateway = cardGateway;
         this.kioskService = kioskService;
@@ -94,6 +115,15 @@ public class StaffCardService {
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
         this.walletTransactionRepository = walletTransactionRepository;
+        this.secretCodeEncoder = secretCodeEncoder;
+        this.activationCodeService = activationCodeService;
+        this.reconciliationService = reconciliationService;
+        this.securityAuditService = securityAuditService;
+        this.pukThrottle = pukThrottle;
+        this.piiCrypto = piiCrypto;
+        this.staffMaxTopUpPerTx = staffMaxTopUpPerTx;
+        this.staffMaxTopUpPerDay = staffMaxTopUpPerDay;
+        this.adminMaxTopUpPerTx = adminMaxTopUpPerTx;
     }
 
     @Transactional(readOnly = true)
@@ -229,9 +259,12 @@ public class StaffCardService {
             );
         }
         String resolvedCode = customer.getCustomerCode();
+        // B1-11: mã kích hoạt ứng dụng dùng 1 lần (null nếu khách đã có tài khoản ứng dụng)
+        String activationCode = activationCodeService.issueFor(customer);
 
         String nextCardUid = generateStructuredCardUid(issuingStation);
-        String cardUid = cardGateway.issueCard(ADMIN_SIDE, tier, resolvedCode, fullName, dob, idNumber, nextCardUid);
+        String cardUid = cardGateway.issueCard(ADMIN_SIDE, tier, nextCardUid, fullName);
+        // Hồ sơ/ảnh không ghi ở bước phát hành: được đẩy từ CSDL sau khi khách tạo PIN (KioskService.createPin)
         String publicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
         Customer savedCustomer = customerRepository.save(customer);
@@ -241,7 +274,7 @@ public class StaffCardService {
         card.setCustomer(savedCustomer);
         card.setStation(issuingStation);
         card.setTier((short) tier);
-        card.setPukCode(passwordEncoder.encode(resolvedPuk));
+        card.setPukCode(secretCodeEncoder.encode(resolvedPuk));
         card.setPublicKey(publicKeyBase64);
         card.setHasPin(false);
         card.setPinLocked(false);
@@ -261,6 +294,9 @@ public class StaffCardService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("issued", mapCard(card));
         result.put("issuedPukOnce", resolvedPuk);
+        result.put("issuedActivationCodeOnce", activationCode);
+        result.put("activationCodeExpiresAt", activationCode != null && savedCustomer.getActivationCodeExpiresAt() != null
+                ? savedCustomer.getActivationCodeExpiresAt().toString() : null);
         result.put("state", kioskService.buildState(ADMIN_SIDE));
         result.put("admin", getStaffSnapshot(principal));
         return result;
@@ -285,12 +321,26 @@ public class StaffCardService {
 
         String oldCardUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
         Optional<Card> oldCardOpt = oldCardUid.isEmpty() ? Optional.empty() : cardRepository.findByCardUid(oldCardUid);
+        if (oldCardOpt.isEmpty() && !isAdmin(principal)) {
+            // B1-7: thẻ không có hồ sơ trong CSDL (không rõ nguồn gốc/trạm) chỉ Quản trị viên được ghi đè
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Thẻ này chưa có hồ sơ trong hệ thống. Chỉ Quản trị viên mới được ghi đè thẻ không rõ nguồn gốc.");
+        }
         if (oldCardOpt.isPresent()) {
             Card oldCard = oldCardOpt.get();
             assertCardInStaffScope(principal, oldCard);
             if (rentalSessionRepository.existsByCardUidAndStatus(oldCardUid, "ACTIVE")
                     || vehicleRepository.existsByCurrentCardUid(oldCardUid)) {
                 throw new IllegalStateException("Không thể ghi đè thẻ đang có giao dịch thuê xe chưa hoàn tất.");
+            }
+            // WIPE xóa ví/Eco-Points trên chip: không cho ghi đè khi thẻ còn giá trị (tránh khách mất tiền)
+            if (oldCard.getWalletBalance() > 0 || oldCard.getEcoPoints() > 0) {
+                throw new IllegalStateException(String.format(
+                        "Thẻ còn số dư %,d đ và %,d điểm Eco-Points. Cần tất toán/hoàn tiền cho khách trước khi ghi đè thẻ.",
+                        oldCard.getWalletBalance(), oldCard.getEcoPoints()));
+            }
+            if (walletTransactionRepository.existsByCardUidAndStatus(oldCardUid, "PENDING_RECONCILIATION")) {
+                throw new IllegalStateException("Thẻ còn giao dịch chờ đối soát. Cần xử lý đối soát trước khi ghi đè thẻ.");
             }
         }
 
@@ -332,11 +382,10 @@ public class StaffCardService {
             );
         }
         String resolvedCode = customer.getCustomerCode();
+        String activationCode = activationCodeService.issueFor(customer);
 
         String newCardUid = generateStructuredCardUid(issuingStation);
-        String writtenUid = cardGateway.overwriteCard(
-                ADMIN_SIDE, tier, resolvedCode, fullName, dob, idNumber, newCardUid
-        );
+        String writtenUid = cardGateway.overwriteCard(ADMIN_SIDE, tier, newCardUid, fullName);
         String newPublicKeyBase64 = cardGateway.getCardPublicKeyBase64(ADMIN_SIDE);
 
         if (oldCardOpt.isPresent()) {
@@ -352,7 +401,7 @@ public class StaffCardService {
         newCard.setCustomer(savedCustomer);
         newCard.setStation(issuingStation);
         newCard.setTier((short) tier);
-        newCard.setPukCode(passwordEncoder.encode(resolvedNewPuk));
+        newCard.setPukCode(secretCodeEncoder.encode(resolvedNewPuk));
         newCard.setPublicKey(newPublicKeyBase64);
         newCard.setHasPin(false);
         newCard.setPinLocked(false);
@@ -372,6 +421,9 @@ public class StaffCardService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("issued", mapCard(newCard));
         result.put("issuedPukOnce", resolvedNewPuk);
+        result.put("issuedActivationCodeOnce", activationCode);
+        result.put("activationCodeExpiresAt", activationCode != null && savedCustomer.getActivationCodeExpiresAt() != null
+                ? savedCustomer.getActivationCodeExpiresAt().toString() : null);
         result.put("replacedCardUid", oldCardUid);
         result.put("state", kioskService.buildState(ADMIN_SIDE));
         result.put("admin", getStaffSnapshot(principal));
@@ -399,10 +451,33 @@ public class StaffCardService {
             throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
         }
 
+        // R2-1: chống dò PUK — kiểm tra khóa tạm (theo UID thẻ và theo nhân viên) TRƯỚC khi so PUK
+        String cardKey = PukUnblockThrottleService.cardKey(cardUid);
+        String staffKey = PukUnblockThrottleService.staffKey(principal.id());
+        try {
+            pukThrottle.assertNotLocked(cardKey, staffKey);
+        } catch (ResponseStatusException locked) {
+            securityAuditService.recordCardEvent(cardUid, principal.id(), principal.role(), "PUK_UNBLOCK_THROTTLED",
+                    "Từ chối mở khóa PIN: chức năng mở khóa đang bị tạm khóa do nhập sai PUK quá nhiều lần");
+            throw locked;
+        }
+
         // Xác thực PUK qua mã băm một chiều BCrypt trên Server (thẻ không lưu PUK)
         if (card.getPukCode() == null || !passwordEncoder.matches(puk, card.getPukCode())) {
+            boolean nowLocked = pukThrottle.recordFailure(cardKey, staffKey);
+            securityAuditService.recordCardEvent(cardUid, principal.id(), principal.role(),
+                    nowLocked ? "PUK_UNBLOCK_LOCKED" : "PUK_UNBLOCK_FAILED",
+                    nowLocked
+                            ? "Nhập sai PUK " + pukThrottle.getMaxFailures() + " lần liên tiếp — khóa chức năng mở khóa PIN "
+                                    + pukThrottle.getLockDuration().toMinutes() + " phút"
+                            : "Nhập sai mã PUK khi mở khóa PIN");
+            if (nowLocked) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                        PukUnblockThrottleService.MSG_LOCKED_PREFIX + pukThrottle.getLockDuration().toMinutes() + " phút.");
+            }
             throw new FieldValidationException("puk", "Mã PUK không chính xác. Nếu khách làm mất PUK, vui lòng dùng chức năng Cấp lại PUK.");
         }
+        pukThrottle.recordSuccess(cardKey, staffKey);
 
         // PUK hợp lệ -> Server ký lệnh UNBLOCK_PIN bằng Issuer Private Key (kèm cardNonce 16B của chip)
         cardGateway.unblockPin(ADMIN_SIDE);
@@ -410,6 +485,8 @@ public class StaffCardService {
         card.setHasPin(false);
         card.setPinLocked(false);
         card.setPinTries((short) 3);
+        // Chip đã xóa hồ sơ & ảnh (Master Key cũ bị hủy); chúng được đẩy lại từ CSDL sau CREATE_PIN + VERIFY_PIN
+        card.setHasAvatar(false);
         cardRepository.save(card);
 
         writeAuditLog(cardUid, principal, "UNBLOCK_PIN", "Mở khóa mã PIN thẻ (xác thực BCrypt PUK + ký RSA Issuer)");
@@ -441,7 +518,7 @@ public class StaffCardService {
         }
 
         String newPuk = CardGatewayService.generateRandomPuk();
-        card.setPukCode(passwordEncoder.encode(newPuk));
+        card.setPukCode(secretCodeEncoder.encode(newPuk));
         cardRepository.save(card);
 
         writeAuditLog(card.getCardUid(), principal, "RESET_PUK",
@@ -462,30 +539,27 @@ public class StaffCardService {
         }
         ValidationRules.throwIfErrors(errors);
 
-        if (cardGateway.isConnected(ADMIN_SIDE)) {
-            Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
-            String preUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
-            if (!preUid.isEmpty()) {
-                cardRepository.findByCardUid(preUid).ifPresent(card -> {
-                    assertCardInStaffScope(principal, card);
-                    if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
-                        throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
-                    }
-                });
-            }
+        // B1-7: luôn kiểm tra hồ sơ & phạm vi trạm — thẻ không có trong CSDL bị từ chối
+        if (!cardGateway.isConnected(ADMIN_SIDE)) {
+            throw new IllegalStateException("Vui lòng cắm thẻ cần đổi hạng tại Quầy Nhân viên.");
+        }
+        Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
+        String cardUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
+        if (cardUid.isEmpty()) {
+            throw new IllegalStateException("Thẻ hiện tại là phôi trắng, chưa được phát hành.");
+        }
+        Card card = cardRepository.findByCardUid(cardUid)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ thẻ trong hệ thống."));
+        assertCardInStaffScope(principal, card);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị xóa khỏi hệ thống.");
         }
 
         int tier = req.tier();
         cardGateway.setTier(ADMIN_SIDE, tier);
 
-        Map<String, Object> status = cardGateway.getCardStatus(ADMIN_SIDE);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-        if (!cardUid.isEmpty()) {
-            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-                card.setTier((short) tier);
-                cardRepository.save(card);
-            });
-        }
+        card.setTier((short) tier);
+        cardRepository.save(card);
 
         writeAuditLog(cardUid, principal, "CHANGE_TIER",
                 "Cập nhật hạng thẻ sang " + CardGatewayService.tierName(tier) + " (ký RSA Issuer)");
@@ -639,6 +713,9 @@ public class StaffCardService {
         if (amount < 1_000L || amount > 50_000_000L || amount % 1_000L != 0L) {
             throw new FieldValidationException("amount", "Số tiền nạp phải từ 1.000₫ đến 50.000.000₫ và là bội số của 1.000₫.");
         }
+        if (principal == null || principal.id() == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập lại.");
+        }
         if (!cardGateway.isConnected(ADMIN_SIDE)) {
             throw new IllegalStateException("Vui lòng cắm thẻ cần nạp tiền tại Quầy Nhân viên.");
         }
@@ -647,7 +724,6 @@ public class StaffCardService {
             throw new IllegalStateException("Thẻ hiện tại là phôi trắng, chưa thể nạp tiền.");
         }
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-        long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
 
         Card card = cardRepository.findByCardUid(cardUid)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ thẻ trong hệ thống."));
@@ -655,6 +731,11 @@ public class StaffCardService {
         if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
             throw new IllegalStateException("Thẻ đã bị thu hồi/xóa, không thể nạp tiền.");
         }
+        // B1-8: không có khóa công khai thì không thể xác minh biên lai -> từ chối thay vì ghi "verified"
+        if (card.getPublicKey() == null || card.getPublicKey().isBlank()) {
+            throw new IllegalStateException(KioskService.ERR_NO_PUBLIC_KEY);
+        }
+        enforceTopUpLimits(principal, cardUid, amount);
 
         long tsSec = java.time.Instant.now().getEpochSecond();
         byte[] nonce = CardGatewayService.generateNonce8();
@@ -664,15 +745,22 @@ public class StaffCardService {
         long newBalance = ((Number) chipResp.get("newBalance")).longValue();
         byte[] sigBytes = (byte[]) chipResp.get("signatureBytes");
         String sigBase64 = String.valueOf(chipResp.get("signatureBase64"));
+        // Quầy không có PIN khách nên không đọc được GET_BALANCE: số dư trước suy ra từ biên lai đã ký (newBalance - amount)
+        long balanceBefore = newBalance - amount;
+        Long txStationId = card.getStation() != null ? card.getStation().getId() : null;
 
-        boolean verified = true;
-        if (card.getPublicKey() != null && !card.getPublicKey().isBlank()) {
-            verified = cardGateway.verifyTransactionSignature(
-                    card.getPublicKey(), cardUid, (byte) 0x01, txCounter, amount, newBalance, tsSec, nonce, sigBytes
-            );
-            if (!verified) {
-                throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch nạp tiền không hợp lệ!");
-            }
+        // B1-9: chip đã cộng tiền — lỗi xác minh/ghi DB phía sau phải để lại bản ghi đối soát + khóa thẻ
+        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+                new ReconciliationService.ChipCommit(cardUid, "TOPUP", txCounter, amount, balanceBefore, newBalance,
+                        null, java.time.Instant.ofEpochSecond(tsSec), CardGatewayService.toHex(nonce), sigBase64,
+                        txStationId, principal.id(), principal.role()));
+
+        boolean verified = cardGateway.verifyTransactionSignature(
+                card.getPublicKey(), cardUid, (byte) 0x01, txCounter, amount, newBalance, tsSec, nonce, sigBytes
+        );
+        if (!verified) {
+            reconReason.set("Chữ ký RSA của biên lai nạp tiền không hợp lệ");
+            throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch nạp tiền không hợp lệ! Thẻ đã bị khóa để đối soát.");
         }
 
         card.setWalletBalance(newBalance);
@@ -682,8 +770,8 @@ public class StaffCardService {
         WalletTransaction tx = new WalletTransaction();
         tx.setCardUid(cardUid);
         tx.setCustomerId(card.getCustomer().getId());
-        tx.setStationId(card.getStation() != null ? card.getStation().getId() : null);
-        tx.setActorStaffId(principal != null ? principal.id() : null);
+        tx.setStationId(txStationId);
+        tx.setActorStaffId(principal.id());
         tx.setTxType("TOPUP");
         tx.setTxCounter(txCounter);
         tx.setAmount((int) amount);
@@ -692,7 +780,8 @@ public class StaffCardService {
         tx.setTxTimestamp(java.time.Instant.ofEpochSecond(tsSec));
         tx.setServerNonceHex(CardGatewayService.toHex(nonce));
         tx.setRsaSignatureBase64(sigBase64);
-        tx.setSignatureVerified(verified);
+        tx.setSignatureVerified(true);
+        tx.setStatus(ReconciliationService.STATUS_COMPLETED);
         walletTransactionRepository.save(tx);
 
         writeAuditLog(
@@ -728,7 +817,7 @@ public class StaffCardService {
             String idNumber,
             Station issuingStation
     ) {
-        Optional<Customer> byId = customerRepository.findByIdNumber(idNumber);
+        Optional<Customer> byId = customerRepository.findByIdNumberHmac(piiCrypto.blindIndex(idNumber));
         if (requestedCode == null || requestedCode.isEmpty()) {
             if (byId.isPresent()) {
                 Customer existing = byId.get();
@@ -844,9 +933,52 @@ public class StaffCardService {
         return card;
     }
 
+    private static boolean isAdmin(StaffPrincipal principal) {
+        return principal != null && "ADMIN".equals(principal.role());
+    }
+
+    /**
+     * B1-14: hạn mức nạp tiền. STAFF: tối đa {@code staffMaxTopUpPerTx}/lần và {@code staffMaxTopUpPerDay}/ngày
+     * (theo ngày giờ Việt Nam); ADMIN: tối đa {@code adminMaxTopUpPerTx}/lần. Vượt hạn mức -> 403 + nhật ký.
+     */
+    private void enforceTopUpLimits(StaffPrincipal principal, String cardUid, long amount) {
+        boolean admin = isAdmin(principal);
+        long perTx = admin ? adminMaxTopUpPerTx : staffMaxTopUpPerTx;
+        if (amount > perTx) {
+            securityAuditService.recordCardEvent(cardUid, principal.id(), principal.role(), "TOPUP_LIMIT_EXCEEDED",
+                    "Từ chối nạp " + amount + " VND: vượt hạn mức " + perTx + " VND/lần của " + principal.role());
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Số tiền nạp vượt hạn mức cho phép (" + String.format("%,d", perTx).replace(',', '.')
+                            + "₫/lần đối với " + (admin ? "Quản trị viên" : "Nhân viên") + ").");
+        }
+        if (!admin) {
+            java.time.Instant startOfDay = LocalDate.now(VN_ZONE).atStartOfDay(VN_ZONE).toInstant();
+            long used = walletTransactionRepository.sumTopUpByStaffSince(principal.id(), startOfDay);
+            if (used + amount > staffMaxTopUpPerDay) {
+                securityAuditService.recordCardEvent(cardUid, principal.id(), principal.role(), "TOPUP_LIMIT_EXCEEDED",
+                        "Từ chối nạp " + amount + " VND: vượt hạn mức ngày " + staffMaxTopUpPerDay
+                                + " VND (đã nạp hôm nay " + used + " VND)");
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Vượt hạn mức nạp tiền trong ngày của nhân viên ("
+                                + String.format("%,d", staffMaxTopUpPerDay).replace(',', '.') + "₫/ngày, đã nạp "
+                                + String.format("%,d", used).replace(',', '.') + "₫).");
+            }
+        }
+    }
+
+    /**
+     * B1-7: ADMIN không gắn trạm = toàn hệ thống; mọi tài khoản khác chỉ thao tác thẻ thuộc đúng trạm của mình.
+     * Không có principal hoặc STAFF không gắn trạm -> từ chối (fail closed).
+     */
     private void assertCardInStaffScope(StaffPrincipal principal, Card card) {
-        if (principal == null || principal.stationId() == null) {
-            return;
+        if (principal == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập lại.");
+        }
+        if (principal.stationId() == null) {
+            if (isAdmin(principal)) {
+                return;
+            }
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Tài khoản chưa được gán trạm phụ trách.");
         }
         Long cardStationId = card.getStation() != null ? card.getStation().getId() : null;
         if (!principal.stationId().equals(cardStationId)) {

@@ -52,7 +52,10 @@ public class KioskService {
     private final RentalSessionRepository rentalSessionRepository;
     private final CardAuditLogRepository auditLogRepository;
     private final WalletTransactionRepository walletTransactionRepository;
+    private final ReconciliationService reconciliationService;
+    private final PiiCryptoService piiCrypto;
     private final String defaultStationCode;
+    private final Long kioskStationId;
 
     public KioskService(
             CardGatewayService cardGateway,
@@ -66,7 +69,10 @@ public class KioskService {
             RentalSessionRepository rentalSessionRepository,
             CardAuditLogRepository auditLogRepository,
             WalletTransactionRepository walletTransactionRepository,
-            @Value("${xanhsm.station.code:ST-HN-01}") String defaultStationCode
+            ReconciliationService reconciliationService,
+            PiiCryptoService piiCrypto,
+            @Value("${xanhsm.station.code:ST-HN-01}") String defaultStationCode,
+            @Value("${xanhsm.kiosk.station-id:}") String kioskStationId
     ) {
         this.cardGateway = cardGateway;
         this.avatarImageService = avatarImageService;
@@ -79,8 +85,20 @@ public class KioskService {
         this.rentalSessionRepository = rentalSessionRepository;
         this.auditLogRepository = auditLogRepository;
         this.walletTransactionRepository = walletTransactionRepository;
+        this.reconciliationService = reconciliationService;
+        this.piiCrypto = piiCrypto;
         this.defaultStationCode = defaultStationCode;
+        this.kioskStationId = (kioskStationId == null || kioskStationId.isBlank())
+                ? null : Long.valueOf(kioskStationId.trim());
     }
+
+    public static final String ERR_NO_PUBLIC_KEY = "Thẻ chưa đăng ký khóa công khai — cần phát hành lại";
+    /** Ngưỡng SoC trả lại để chip cộng Eco-Points (khớp ECO_MIN_SOC_PERCENT trong applet). */
+    public static final int ECO_MIN_SOC_PERCENT = 15;
+    /** B1-10: mỗi thẻ chỉ được nhận thưởng Eco-Points khi đổi pin tối đa 1 lần / 10 phút. */
+    /** R2-2: loại giao dịch DB cho biên lai đổi pin (TX type 0x04 trên thẻ); amount/balance_* tính bằng Eco-Points. */
+    public static final String TX_TYPE_ECO_REWARD = "ECO_REWARD";
+    public static final java.time.Duration ECO_REWARD_COOLDOWN = java.time.Duration.ofMinutes(10);
 
     @Transactional(readOnly = true)
     public Map<String, Object> buildState(String side) {
@@ -93,11 +111,16 @@ public class KioskService {
         state.put("connected", connected);
         state.put("blockedBy", cardGateway.getSelectedSlotBusyBy(resolvedSide));
         state.put("readers", cardGateway.listReaders(resolvedSide));
-        state.put("simCards", cardGateway.listVirtualCards(resolvedSide));
+        boolean staffSide = "admin".equals(resolvedSide);
+        List<Map<String, Object>> simCards = cardGateway.listVirtualCards(resolvedSide);
+        if (!staffSide) {
+            simCards = maskSimCards(simCards);
+        }
+        state.put("simCards", simCards);
         state.put("activeSlotId", cardGateway.getActiveSlotId(resolvedSide));
-        state.put("fleet", buildFleetList());
-        Long defaultStationId = stationRepository.findByCode(defaultStationCode).map(Station::getId).orElse(null);
-        state.put("availableBatteries", batteryService.listAvailableAtStation(defaultStationId));
+        state.put("fleet", buildFleetList(staffSide));
+        Long kioskStation = findKioskStation().map(Station::getId).orElse(null);
+        state.put("availableBatteries", batteryService.listAvailableAtStation(kioskStation));
 
         Map<String, Object> cardStatus = null;
         Map<String, Object> info = null;
@@ -110,6 +133,14 @@ public class KioskService {
             if (!connectedUid.isEmpty()) {
                 cardRepository.findByCardUid(connectedUid).ifPresent(c -> {
                     fetchedStatus.put("dbStatus", c.getStatus());
+                    // Ví/điểm chỉ đọc được từ chip trong phiên PIN; phía Quầy (không có PIN khách) hiển thị bản sao CSDL
+                    // (được cập nhật từ biên lai đã ký của chip ở mỗi giao dịch).
+                    if (staffSide && !Boolean.TRUE.equals(fetchedStatus.get("walletReadable"))) {
+                        fetchedStatus.put("walletBalance", c.getWalletBalance());
+                        fetchedStatus.put("txCounter", c.getTxCounter());
+                        fetchedStatus.put("ecoPoints", c.getEcoPoints());
+                        fetchedStatus.put("walletSource", "DB_MIRROR");
+                    }
                     fetchedStatus.put("hasPublicKey", c.getPublicKey() != null && !c.getPublicKey().isBlank());
                     String customerAvatarUrl = c.getCustomer() != null ? c.getCustomer().getAvatarUrl() : null;
                     fetchedStatus.put("avatarUrl", customerAvatarUrl);
@@ -179,30 +210,24 @@ public class KioskService {
         ValidationRules.validatePin(pin);
         cardGateway.createPin(side, pin);
 
-        // Nếu tạo lại PIN sau khi Admin mở khóa PUK (chip đã xóa dữ liệu mã hóa cũ theo Phương án 1),
-        // tự động đồng bộ lại hồ sơ & ảnh đại diện từ CSDL xuống chip để mã hóa bằng Master Key mới.
-        Map<String, Object> postStatus = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(postStatus.getOrDefault("cardUid", ""));
-        if (!Boolean.TRUE.equals(postStatus.get("hasInfo")) && !cardUid.isEmpty()) {
-            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-                Customer customer = card.getCustomer();
+        // Applet: CREATE_PIN để phiên ở trạng thái chưa đăng nhập & thẻ chưa có hồ sơ/ảnh (ISSUE không mang hồ sơ,
+        // UNBLOCK xóa hồ sơ). Backend VERIFY_PIN bằng chính PIN vừa tạo, đẩy hồ sơ + ảnh từ CSDL (mã hóa bằng
+        // Master Key mới) rồi LOGOUT — khách đăng nhập lại bằng PIN mới như trước.
+        String cardUid = String.valueOf(cardGateway.getCardStatus(side).getOrDefault("cardUid", ""));
+        Optional<Card> dbCard = cardUid.isEmpty() ? Optional.empty() : cardRepository.findByCardUid(cardUid);
+        if (dbCard.isPresent()) {
+            try {
                 cardGateway.verifyPin(side, pin);
-                try {
-                    cardGateway.saveInfo(
-                            side,
-                            customer.getCustomerCode(),
-                            customer.getFullName(),
-                            customer.getDob(),
-                            customer.getIdNumber()
-                    );
-                    byte[] avatarBytes = customer.getAvatarBytes();
-                    if (avatarBytes != null && avatarBytes.length > 0) {
-                        cardGateway.setAvatar(side, avatarBytes);
-                    }
-                } finally {
+                pushProfileFromDb(side, dbCard.get());
+            } catch (RuntimeException ex) {
+                // PIN đã được tạo trên chip; lần VERIFY_PIN kế tiếp sẽ tự đồng bộ lại (xem verifyPin)
+                logCustomerAction(cardUid, "PROFILE_PUSH_FAILED",
+                        "Không thể ghi hồ sơ/ảnh từ CSDL xuống chip sau khi tạo PIN: " + ex.getMessage());
+            } finally {
+                if (cardGateway.isConnected(side)) {
                     cardGateway.logout(side);
                 }
-            });
+            }
         }
 
         cardUid = syncCardPinState(side);
@@ -221,6 +246,15 @@ public class KioskService {
             if (cardGateway.isConnected(side)) {
                 syncCardPinState(side);
             }
+        }
+        // Tự phục hồi: thẻ đã có PIN nhưng chưa có hồ sơ (ví dụ lần đẩy sau CREATE_PIN bị gián đoạn) -> đẩy lại từ CSDL
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        if (Boolean.TRUE.equals(status.get("authenticated")) && !Boolean.TRUE.equals(status.get("hasInfo"))
+                && !cardUid.isEmpty()) {
+            cardRepository.findByCardUid(cardUid)
+                    .filter(c -> !"DELETED".equalsIgnoreCase(c.getStatus()))
+                    .ifPresent(c -> pushProfileFromDb(side, c));
         }
         return buildState(side);
     }
@@ -260,12 +294,12 @@ public class KioskService {
     }
 
     public Map<String, Object> getInfo(String side) {
+        assertCardActiveAndAuthentic(side);
         return cardGateway.readInfo(side);
     }
 
     @Transactional
     public Map<String, Object> saveInfo(String side, UpdateInfoRequest req) {
-        assertCardActiveAndAuthentic(side);
         if (req == null) {
             throw new IllegalArgumentException("Vui lòng nhập thông tin cần cập nhật.");
         }
@@ -284,19 +318,27 @@ public class KioskService {
         String dob = req.dob().trim();
         String idNumber = req.idNumber().trim();
 
-        Map<String, Object> currentInfo = cardGateway.readInfo(side);
+        // R2-4: kiểm tra định dạng dữ liệu (thuần đầu vào) trước, rồi mới chạm thẻ: thẻ phải có trong CSDL + AUTH
+        assertCardActiveAndAuthentic(side);
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        requireCustomerPinSession(status);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        Optional<Card> cardOpt = cardUid.isEmpty() ? Optional.empty() : cardRepository.findByCardUid(cardUid);
+
         if (customerId.isEmpty()) {
-            customerId = String.valueOf(currentInfo.get("customerId"));
+            if (Boolean.TRUE.equals(status.get("hasInfo"))) {
+                customerId = String.valueOf(cardGateway.readInfo(side).get("customerId"));
+            } else if (cardOpt.isPresent()) {
+                customerId = cardOpt.get().getCustomer().getCustomerCode();
+            } else {
+                throw new FieldValidationException("customerId", "Vui lòng nhập mã khách hàng.");
+            }
         }
 
-        Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-
-        Optional<Card> cardOpt = cardUid.isEmpty() ? Optional.empty() : cardRepository.findByCardUid(cardUid);
         if (cardOpt.isPresent()) {
             Customer currentCustomer = cardOpt.get().getCustomer();
 
-            Optional<Customer> byIdNumber = customerRepository.findByIdNumber(idNumber);
+            Optional<Customer> byIdNumber = customerRepository.findByIdNumberHmac(piiCrypto.blindIndex(idNumber));
             if (byIdNumber.isPresent() && !byIdNumber.get().getId().equals(currentCustomer.getId())) {
                 throw new FieldValidationException("idNumber", "Số CCCD / GPLX này đã được đăng ký cho khách hàng khác.");
             }
@@ -326,6 +368,7 @@ public class KioskService {
         assertCardActiveAndAuthentic(side);
         AvatarImageService.ProcessedAvatar processed = avatarImageService.processForChipAndCloud(file);
         Map<String, Object> status = cardGateway.getCardStatus(side);
+        requireCustomerPinSession(status);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
 
         Card card = !cardUid.isEmpty() ? cardRepository.findByCardUid(cardUid).orElse(null) : null;
@@ -371,35 +414,41 @@ public class KioskService {
             return null;
         }
         Map<String, Object> status = cardGateway.getCardStatus(side);
-        if (!Boolean.TRUE.equals(status.get("isIssued"))) {
+        if (!Boolean.TRUE.equals(status.get("isIssued")) || !Boolean.TRUE.equals(status.get("authenticated"))) {
             return null;
+        }
+        try {
+            assertCardActiveAndAuthentic(side);
+        } catch (RuntimeException ex) {
+            return null; // R2-4: thẻ lạ / bị khóa / không qua AUTH -> không trả ảnh
         }
         byte[] bytes = cardGateway.getAvatar(side);
         return (bytes == null || bytes.length == 0) ? null : bytes;
     }
 
     public Map<String, Object> getRental(String side) {
+        assertCardActiveAndAuthentic(side, true);
         return cardGateway.getRentalState(side);
     }
 
     @Transactional
     public Map<String, Object> rentVehicle(String side, RentRequest req) {
-        assertCardActiveAndAuthentic(side);
         if (req == null || req.vehicleId() == null || req.vehicleId().isBlank()) {
             throw new FieldValidationException("vehicleId", "Vui lòng chọn xe điện cần thuê.");
         }
+        Card card = requireValueCard(side, false);
+        String cardUid = card.getCardUid();
         String vehicleId = req.vehicleId().trim();
-        Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-        if (cardUid.isEmpty()) {
-            throw new IllegalStateException("Thẻ chưa được phát hành hoặc không hợp lệ.");
-        }
-        Card card = cardRepository.findByCardUid(cardUid)
-                .orElseThrow(() -> new IllegalStateException("Thẻ chưa được đăng ký trong hệ thống."));
+        Station kioskStation = getKioskStation();
 
         Vehicle vehicle = vehicleRepository.findByIdForUpdate(vehicleId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy xe điện này tại trạm."));
 
+        // B1-6: chỉ cho thuê xe đang đỗ tại đúng trạm của Kiosk này
+        Long vehicleStationId = vehicle.getStation() != null ? vehicle.getStation().getId() : null;
+        if (!kioskStation.getId().equals(vehicleStationId)) {
+            throw new IllegalStateException("Xe điện này không thuộc trạm hiện tại, không thể thuê tại Kiosk này.");
+        }
         if (!"AVAILABLE".equalsIgnoreCase(vehicle.getStatus())) {
             throw new IllegalStateException("Xe điện này hiện không sẵn sàng để thuê.");
         }
@@ -418,13 +467,12 @@ public class KioskService {
         vehicle.setRentedAt(checkoutAt);
         vehicleRepository.saveAndFlush(vehicle);
 
-        Station startStation = vehicle.getStation() != null ? vehicle.getStation() : getDefaultStation();
         RentalSession session = new RentalSession();
         session.setCustomerId(card.getCustomer().getId());
         session.setCardUid(cardUid);
         session.setVehicleId(vehicle.getVehicleId());
         session.setBatterySerial(vehicle.getBatterySerial());
-        session.setStartStationId(startStation.getId());
+        session.setStartStationId(kioskStation.getId());
         session.setCheckoutAt(checkoutAt);
         session.setStatus("ACTIVE");
         rentalSessionRepository.saveAndFlush(session);
@@ -432,13 +480,15 @@ public class KioskService {
         // Nếu ghi chip thất bại, @Transactional tự động rollback toàn bộ DB trên
         cardGateway.rentVehicle(side, vehicle.getVehicleId(), vehicle.getBatterySerial(), nowSec);
 
-        logCustomerAction(cardUid, "RENT", "Nhận xe điện " + vehicle.getVehicleId());
+        logCustomerAction(cardUid, "RENT", "Nhận xe điện " + vehicle.getVehicleId() + " tại " + kioskStation.getName());
         return buildState(side);
     }
 
     @Transactional
     public Map<String, Object> returnVehicle(String side, ReturnRequest req) {
-        verifyCardAuthenticityOnly(side);
+        // Cho phép trả xe kể cả khi thẻ đang bị khóa (để thu hồi xe), nhưng thẻ phải có trong CSDL và có khóa công khai
+        Card cardEntity = requireValueCard(side, true);
+        String cardUid = cardEntity.getCardUid();
         if (req == null || !Boolean.TRUE.equals(req.dockLocked())) {
             throw new IllegalStateException("Vui lòng khóa xe chắc chắn vào trạm sạc trước khi trả xe.");
         }
@@ -457,9 +507,9 @@ public class KioskService {
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
         long checkoutTs = ((Number) rental.getOrDefault("checkoutTs", 0L)).longValue();
         long returnTs = Math.max(Instant.now().getEpochSecond(), checkoutTs);
+        Station endStation = getKioskStation();
 
         Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
         long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
         int cardTier = ((Number) status.getOrDefault("tier", 0)).intValue();
 
@@ -484,30 +534,39 @@ public class KioskService {
         long finalFee = ((Number) receipt.get("finalFee")).longValue();
         long newBalance = ((Number) receipt.get("newBalance")).longValue();
         long txCounter = ((Number) receipt.get("txCounter")).longValue();
+        // Số dư trước giao dịch suy ra từ biên lai đã ký (newBalance + finalFee)
+        balanceBefore = newBalance + finalFee;
 
-        Card cardEntity = cardUid.isEmpty() ? null : cardRepository.findByCardUid(cardUid).orElse(null);
-        boolean verified = true;
-        if (cardEntity != null && cardEntity.getPublicKey() != null && !cardEntity.getPublicKey().isBlank()) {
-            verified = cardGateway.verifyTransactionSignature(
-                    cardEntity.getPublicKey(), cardUid, (byte) 0x02, txCounter, finalFee, newBalance, returnTs, nonce, sigBytes
-            );
-            if (!verified) {
-                throw new IllegalStateException("Chữ ký số RSA-1024 của biên lai thanh toán không hợp lệ!");
-            }
+        // B1-9: chip đã trừ tiền — mọi lỗi từ đây trở đi phải để lại dấu vết đối soát
+        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+                new ReconciliationService.ChipCommit(cardUid, "PAY_RENTAL", txCounter, finalFee, balanceBefore,
+                        newBalance, null, Instant.ofEpochSecond(returnTs), CardGatewayService.toHex(nonce), sigBase64,
+                        endStation.getId(), null, "CUSTOMER"));
+
+        boolean verified = cardGateway.verifyTransactionSignature(
+                cardEntity.getPublicKey(), cardUid, (byte) 0x02, txCounter, finalFee, newBalance, returnTs, nonce, sigBytes
+        );
+        if (!verified) {
+            reconReason.set("Chữ ký RSA của biên lai thanh toán không hợp lệ");
+            throw new IllegalStateException("Chữ ký số RSA-1024 của biên lai thanh toán không hợp lệ!");
         }
-        receipt.put("signatureVerified", verified);
+        receipt.put("signatureVerified", true);
         receipt.put("vehicleId", vehicleId);
         receipt.put("batterySerial", expectedBat);
         receipt.put("checkoutTs", checkoutTs);
 
+        // B1-6: xe (và pin đang gắn) chuyển về trạm trả xe
         vehicleRepository.findById(vehicleId).ifPresent(vehicle -> {
             vehicle.setStatus("AVAILABLE");
             vehicle.setCurrentCardUid(null);
             vehicle.setRentedAt(null);
+            vehicle.setStation(endStation);
             vehicleRepository.save(vehicle);
+            if (vehicle.getBatterySerial() != null) {
+                batteryService.relocateAttachedBattery(vehicle.getBatterySerial(), endStation);
+            }
         });
 
-        Station endStation = getDefaultStation();
         Long completedSessionId = null;
         Optional<RentalSession> activeSessionOpt =
                 rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE");
@@ -527,30 +586,30 @@ public class KioskService {
             completedSessionId = session.getId();
         }
 
-        if (cardEntity != null) {
-            cardEntity.setWalletBalance(newBalance);
-            cardEntity.setTxCounter(txCounter);
-            cardRepository.save(cardEntity);
+        cardEntity.setWalletBalance(newBalance);
+        cardEntity.setTxCounter(txCounter);
+        cardRepository.save(cardEntity);
 
-            WalletTransaction tx = new WalletTransaction();
-            tx.setCardUid(cardUid);
-            tx.setCustomerId(cardEntity.getCustomer().getId());
-            tx.setStationId(endStation.getId());
-            tx.setRentalSessionId(completedSessionId);
-            tx.setTxType("PAY_RENTAL");
-            tx.setTxCounter(txCounter);
-            tx.setAmount((int) finalFee);
-            tx.setBalanceBefore(balanceBefore);
-            tx.setBalanceAfter(newBalance);
-            tx.setTxTimestamp(Instant.ofEpochSecond(returnTs));
-            tx.setServerNonceHex(CardGatewayService.toHex(nonce));
-            tx.setRsaSignatureBase64(sigBase64);
-            tx.setSignatureVerified(verified);
-            walletTransactionRepository.save(tx);
-        }
+        WalletTransaction tx = new WalletTransaction();
+        tx.setCardUid(cardUid);
+        tx.setCustomerId(cardEntity.getCustomer().getId());
+        tx.setStationId(endStation.getId());
+        tx.setRentalSessionId(completedSessionId);
+        tx.setTxType("PAY_RENTAL");
+        tx.setTxCounter(txCounter);
+        tx.setAmount((int) finalFee);
+        tx.setBalanceBefore(balanceBefore);
+        tx.setBalanceAfter(newBalance);
+        tx.setTxTimestamp(Instant.ofEpochSecond(returnTs));
+        tx.setServerNonceHex(CardGatewayService.toHex(nonce));
+        tx.setRsaSignatureBase64(sigBase64);
+        tx.setSignatureVerified(true);
+        tx.setStatus(ReconciliationService.STATUS_COMPLETED);
+        walletTransactionRepository.save(tx);
 
         logCustomerAction(cardUid, "RETURN",
-                "Trả xe điện " + vehicleId + " - Thanh toán: " + finalFee + " VND (Số dư còn: " + newBalance + " VND, TX #" + txCounter + ")");
+                "Trả xe điện " + vehicleId + " tại " + endStation.getName() + " - Thanh toán: " + finalFee
+                        + " VND (Số dư còn: " + newBalance + " VND, TX #" + txCounter + ")");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("receipt", receipt);
@@ -560,7 +619,6 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> swapBattery(String side, SwapBatteryRequest req) {
-        assertCardActiveAndAuthentic(side);
         if (req == null) {
             throw new IllegalArgumentException("Vui lòng nhập thông tin đổi pin.");
         }
@@ -579,6 +637,8 @@ public class KioskService {
             throw new FieldValidationException("returnedSoc", "Dung lượng pin trả lại phải từ 0% đến 100%.");
         }
         int returnedSoc = req.returnedSoc();
+        Card card = requireValueCard(side, false);
+        String cardUid = card.getCardUid();
 
         Map<String, Object> rental = cardGateway.getRentalState(side);
         if (!Boolean.TRUE.equals(rental.get("renting"))) {
@@ -590,41 +650,104 @@ public class KioskService {
         }
 
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
-        Station swapStation = getDefaultStation();
-        batteryService.validateCabinetBatteryForSwap(newBat, vehicleId, swapStation != null ? swapStation.getId() : null);
+        Vehicle vehicle = vehicleRepository.findByIdForUpdate(vehicleId)
+                .orElseThrow(() -> new IllegalStateException("Không tìm thấy xe điện đang thuê trong hệ thống."));
+        // B1-10: pin cũ phải đúng là pin hệ thống ghi nhận đang gắn trên xe; xe phải đang được thuê bởi thẻ này
+        if (!cardUid.equals(vehicle.getCurrentCardUid())) {
+            throw new IllegalStateException("Xe điện này không được ghi nhận đang thuê bởi thẻ hiện tại.");
+        }
+        if (!oldBat.equals(vehicle.getBatterySerial())) {
+            throw new FieldValidationException("oldBatterySerial", "Mã seri pin cũ không khớp với pin hệ thống ghi nhận trên xe.");
+        }
+        int handoutSoc = batteryService.getHandoutSoc(oldBat, vehicle);
+        if (returnedSoc > handoutSoc) {
+            throw new FieldValidationException("returnedSoc",
+                    "Dung lượng pin trả lại (" + returnedSoc + "%) không thể cao hơn lúc nhận pin (" + handoutSoc + "%).");
+        }
 
-        Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        Station swapStation = getKioskStation();
+        batteryService.validateCabinetBatteryForSwap(newBat, vehicleId, swapStation.getId());
 
-        Map<String, Object> swapRes = cardGateway.swapBattery(side, oldBat, newBat, returnedSoc);
+        boolean rewardBearing = returnedSoc >= ECO_MIN_SOC_PERCENT;
+        Instant now = Instant.now();
+        if (rewardBearing && card.getLastEcoRewardAt() != null
+                && now.isBefore(card.getLastEcoRewardAt().plus(ECO_REWARD_COOLDOWN))) {
+            long waitSec = java.time.Duration.between(now, card.getLastEcoRewardAt().plus(ECO_REWARD_COOLDOWN)).getSeconds();
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
+                    "Thẻ vừa được thưởng Eco-Points khi đổi pin. Mỗi thẻ chỉ được đổi pin có thưởng 1 lần / 10 phút"
+                            + " (thử lại sau " + Math.max(1, (waitSec + 59) / 60) + " phút).");
+        }
+
+        // R2-2: SWAP mang ts ‖ nonce8 của Server; thẻ trả biên lai miền TX loại 0x04 (ECO_REWARD) có chữ ký
+        byte[] nonce = CardGatewayService.generateNonce8();
+        long tsSec = now.getEpochSecond();
+        Map<String, Object> swapRes = cardGateway.swapBattery(side, oldBat, newBat, returnedSoc, tsSec, nonce);
         long earnedPoints = ((Number) swapRes.get("earnedPoints")).longValue();
         long ecoPoints = ((Number) swapRes.get("ecoPoints")).longValue();
+        long txCounter = ((Number) swapRes.get("txCounter")).longValue();
+        byte[] sigBytes = (byte[]) swapRes.remove("signatureBytes");
+        String sigBase64 = String.valueOf(swapRes.getOrDefault("signatureBase64", ""));
+        long pointsBefore = ecoPoints - earnedPoints;
 
-        vehicleRepository.findById(vehicleId).ifPresent(vehicle -> {
-            short newBatSoc = batteryService.completeSwapInDb(oldBat, newBat, returnedSoc, vehicle, swapStation);
-            vehicle.setBatterySerial(newBat);
-            vehicle.setBatterySoc(newBatSoc);
-            vehicleRepository.save(vehicle);
-        });
+        // Chip đã đổi pin + cộng điểm + tăng txCounter — lỗi phía sau (chữ ký sai, ghi DB lỗi) phải được đối soát.
+        // Với ECO_REWARD, cột balance_* của wallet_transactions là Eco-Points (khớp trường newBalance đã ký).
+        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+                new ReconciliationService.ChipCommit(cardUid, TX_TYPE_ECO_REWARD, txCounter, earnedPoints, pointsBefore,
+                        ecoPoints, ecoPoints, Instant.ofEpochSecond(tsSec), CardGatewayService.toHex(nonce),
+                        sigBase64, swapStation.getId(), null, "CUSTOMER"));
+
+        boolean verified = cardGateway.verifyTransactionSignature(
+                card.getPublicKey(), cardUid, (byte) 0x04, txCounter, earnedPoints, ecoPoints, tsSec, nonce, sigBytes);
+        if (!verified) {
+            reconReason.set("Chữ ký RSA của biên lai đổi pin / thưởng Eco-Points không hợp lệ");
+            throw new IllegalStateException("Chữ ký số RSA-1024 của biên lai đổi pin (thưởng Eco-Points) không hợp lệ!");
+        }
+
+        short newBatSoc = batteryService.completeSwapInDb(oldBat, newBat, returnedSoc, vehicle, swapStation);
+        vehicle.setBatterySerial(newBat);
+        vehicle.setBatterySoc(newBatSoc);
+        vehicleRepository.save(vehicle);
         rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")
                 .ifPresent(session -> {
                     session.setBatterySerial(newBat);
                     rentalSessionRepository.save(session);
                 });
-        if (!cardUid.isEmpty()) {
-            cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-                card.setEcoPoints(ecoPoints);
-                cardRepository.save(card);
-            });
+        card.setEcoPoints(ecoPoints);
+        card.setTxCounter(txCounter);
+        if (earnedPoints > 0) {
+            card.setLastEcoRewardAt(now);
         }
+        cardRepository.save(card);
+
+        WalletTransaction ecoTx = new WalletTransaction();
+        ecoTx.setCardUid(cardUid);
+        ecoTx.setCustomerId(card.getCustomer().getId());
+        ecoTx.setStationId(swapStation.getId());
+        rentalSessionRepository.findFirstByVehicleIdAndStatusOrderByCheckoutAtDesc(vehicleId, "ACTIVE")
+                .ifPresent(session -> ecoTx.setRentalSessionId(session.getId()));
+        ecoTx.setTxType(TX_TYPE_ECO_REWARD);
+        ecoTx.setTxCounter(txCounter);
+        ecoTx.setAmount((int) earnedPoints);
+        ecoTx.setBalanceBefore(pointsBefore);
+        ecoTx.setBalanceAfter(ecoPoints);
+        ecoTx.setTxTimestamp(Instant.ofEpochSecond(tsSec));
+        ecoTx.setServerNonceHex(CardGatewayService.toHex(nonce));
+        ecoTx.setRsaSignatureBase64(sigBase64);
+        ecoTx.setSignatureVerified(true);
+        ecoTx.setStatus(ReconciliationService.STATUS_COMPLETED);
+        walletTransactionRepository.save(ecoTx);
 
         logCustomerAction(cardUid, "SWAP_BATTERY",
-                "Đổi pin xe " + vehicleId + " (" + oldBat + " -> " + newBat
+                "Đổi pin xe " + vehicleId + " tại " + swapStation.getName() + " (" + oldBat + " -> " + newBat
                         + ", SoC trả: " + returnedSoc + "%, +" + earnedPoints + " Eco-Points)");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("earnedPoints", earnedPoints);
         result.put("ecoPoints", ecoPoints);
+        result.put("txCounter", txCounter);
+        result.put("rsaSignature", sigBase64);
+        result.put("signatureVerified", true);
         result.put("oldBatterySerial", oldBat);
         result.put("newBatterySerial", newBat);
         result.put("returnedSoc", returnedSoc);
@@ -634,14 +757,15 @@ public class KioskService {
 
     @Transactional
     public Map<String, Object> redeemEcoPoints(String side, RedeemPointsRequest req) {
-        assertCardActiveAndAuthentic(side);
         if (req == null || req.points() == null || req.points() <= 0 || req.points() > 200_000L) {
             throw new FieldValidationException("points", "Số Eco-Points quy đổi phải lớn hơn 0.");
         }
         long points = req.points();
+        Card cardEntity = requireValueCard(side, false);
+        String cardUid = cardEntity.getCardUid();
+        Station station = getKioskStation();
 
         Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
         long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
         long currentEcoPoints = ((Number) status.getOrDefault("ecoPoints", 0L)).longValue();
         if (points > currentEcoPoints) {
@@ -660,40 +784,42 @@ public class KioskService {
         long newBalance = ((Number) res.get("newBalance")).longValue();
         long remainingPoints = ((Number) res.get("remainingPoints")).longValue();
         long creditedVnd = ((Number) res.get("creditedVnd")).longValue();
+        balanceBefore = newBalance - creditedVnd;
 
-        Card cardEntity = cardUid.isEmpty() ? null : cardRepository.findByCardUid(cardUid).orElse(null);
-        boolean verified = true;
-        if (cardEntity != null && cardEntity.getPublicKey() != null && !cardEntity.getPublicKey().isBlank()) {
-            verified = cardGateway.verifyTransactionSignature(
-                    cardEntity.getPublicKey(), cardUid, (byte) 0x03, txCounter, creditedVnd, newBalance, tsSec, nonce, sigBytes
-            );
-            if (!verified) {
-                throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch quy đổi Eco-Points không hợp lệ!");
-            }
+        // B1-9: chip đã cộng tiền / trừ điểm — lỗi phía sau phải được ghi nhận đối soát
+        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+                new ReconciliationService.ChipCommit(cardUid, "REDEEM_ECO", txCounter, creditedVnd, balanceBefore,
+                        newBalance, remainingPoints, Instant.ofEpochSecond(tsSec), CardGatewayService.toHex(nonce),
+                        sigBase64, station.getId(), null, "CUSTOMER"));
+
+        boolean verified = cardGateway.verifyTransactionSignature(
+                cardEntity.getPublicKey(), cardUid, (byte) 0x03, txCounter, creditedVnd, newBalance, tsSec, nonce, sigBytes
+        );
+        if (!verified) {
+            reconReason.set("Chữ ký RSA của giao dịch quy đổi Eco-Points không hợp lệ");
+            throw new IllegalStateException("Chữ ký số RSA-1024 của giao dịch quy đổi Eco-Points không hợp lệ!");
         }
 
-        Station station = getDefaultStation();
-        if (cardEntity != null) {
-            cardEntity.setWalletBalance(newBalance);
-            cardEntity.setTxCounter(txCounter);
-            cardEntity.setEcoPoints(remainingPoints);
-            cardRepository.save(cardEntity);
+        cardEntity.setWalletBalance(newBalance);
+        cardEntity.setTxCounter(txCounter);
+        cardEntity.setEcoPoints(remainingPoints);
+        cardRepository.save(cardEntity);
 
-            WalletTransaction tx = new WalletTransaction();
-            tx.setCardUid(cardUid);
-            tx.setCustomerId(cardEntity.getCustomer().getId());
-            tx.setStationId(station.getId());
-            tx.setTxType("REDEEM_ECO");
-            tx.setTxCounter(txCounter);
-            tx.setAmount((int) creditedVnd);
-            tx.setBalanceBefore(balanceBefore);
-            tx.setBalanceAfter(newBalance);
-            tx.setTxTimestamp(Instant.ofEpochSecond(tsSec));
-            tx.setServerNonceHex(CardGatewayService.toHex(nonce));
-            tx.setRsaSignatureBase64(sigBase64);
-            tx.setSignatureVerified(verified);
-            walletTransactionRepository.save(tx);
-        }
+        WalletTransaction tx = new WalletTransaction();
+        tx.setCardUid(cardUid);
+        tx.setCustomerId(cardEntity.getCustomer().getId());
+        tx.setStationId(station.getId());
+        tx.setTxType("REDEEM_ECO");
+        tx.setTxCounter(txCounter);
+        tx.setAmount((int) creditedVnd);
+        tx.setBalanceBefore(balanceBefore);
+        tx.setBalanceAfter(newBalance);
+        tx.setTxTimestamp(Instant.ofEpochSecond(tsSec));
+        tx.setServerNonceHex(CardGatewayService.toHex(nonce));
+        tx.setRsaSignatureBase64(sigBase64);
+        tx.setSignatureVerified(true);
+        tx.setStatus(ReconciliationService.STATUS_COMPLETED);
+        walletTransactionRepository.save(tx);
 
         logCustomerAction(cardUid, "REDEEM_ECO",
                 "Đổi " + points + " Eco-Points sang +" + creditedVnd + " VND (Số dư mới: "
@@ -716,8 +842,8 @@ public class KioskService {
         return result;
     }
 
-    private List<Map<String, Object>> buildFleetList() {
-        Optional<Station> stationOpt = stationRepository.findByCode(defaultStationCode);
+    private List<Map<String, Object>> buildFleetList(boolean includeRenterInfo) {
+        Optional<Station> stationOpt = findKioskStation();
         List<Vehicle> vehicles = stationOpt
                 .map(s -> vehicleRepository.findByStationIdOrderByVehicleIdAsc(s.getId()))
                 .orElseGet(vehicleRepository::findAllByOrderByVehicleIdAsc);
@@ -729,7 +855,7 @@ public class KioskService {
             }
         }
         Map<String, String> ownerByUid = new LinkedHashMap<>();
-        if (!rentedUids.isEmpty()) {
+        if (includeRenterInfo && !rentedUids.isEmpty()) {
             for (Card c : cardRepository.findByCardUidInWithCustomer(rentedUids)) {
                 ownerByUid.put(c.getCardUid(), c.getCustomer().getFullName());
             }
@@ -743,15 +869,56 @@ public class KioskService {
             m.put("batterySerial", v.getBatterySerial());
             m.put("batterySoc", v.getBatterySoc());
             m.put("status", v.getStatus());
-            m.put("rentedByUid", v.getCurrentCardUid());
-            String rentedByName = (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank())
-                    ? ownerByUid.get(v.getCurrentCardUid())
-                    : null;
-            m.put("rentedByName", rentedByName);
+            // B1-2: màn hình Kiosk khách hàng (công khai) không hiển thị ai đang thuê xe
+            if (includeRenterInfo) {
+                m.put("rentedByUid", v.getCurrentCardUid());
+                String rentedByName = (v.getCurrentCardUid() != null && !v.getCurrentCardUid().isBlank())
+                        ? ownerByUid.get(v.getCurrentCardUid())
+                        : null;
+                m.put("rentedByName", rentedByName);
+            }
             m.put("rentedAt", v.getRentedAt() != null ? v.getRentedAt().toString() : null);
             out.add(m);
         }
         return out;
+    }
+
+    /**
+     * Đẩy hồ sơ (SET_INFO) và ảnh đại diện (SET_AVATAR, mảnh 192B) của khách từ CSDL xuống chip.
+     * Yêu cầu phiên PIN đã xác minh. Dùng sau CREATE_PIN (thẻ mới phát hành / ghi đè / sau UNBLOCK).
+     */
+    private void pushProfileFromDb(String side, Card card) {
+        Customer customer = card.getCustomer();
+        cardGateway.saveInfo(side, customer.getCustomerCode(), customer.getFullName(), customer.getDob(),
+                customer.getIdNumber());
+        byte[] avatarBytes = customer.getAvatarBytes();
+        boolean avatarOnChip = false;
+        if (avatarBytes != null && avatarBytes.length > 0) {
+            try {
+                cardGateway.setAvatar(side, avatarBytes);
+                avatarOnChip = true;
+            } catch (RuntimeException ex) {
+                logCustomerAction(card.getCardUid(), "AVATAR_PUSH_FAILED",
+                        "Không thể ghi ảnh đại diện từ CSDL xuống chip: " + ex.getMessage());
+            }
+        }
+        card.setHasAvatar(avatarOnChip);
+        cardRepository.save(card);
+        logCustomerAction(card.getCardUid(), "PROFILE_PUSHED",
+                "Đồng bộ hồ sơ" + (avatarOnChip ? " & ảnh đại diện" : "") + " từ CSDL xuống chip (AES-128 Master Key mới)");
+    }
+
+    /** Hồ sơ/ảnh trên chip chỉ ghi được trong phiên PIN đã xác minh (applet: 6985 nếu chưa có PIN, 6982 nếu chưa xác minh). */
+    private static void requireCustomerPinSession(Map<String, Object> status) {
+        if (!Boolean.TRUE.equals(status.get("isIssued"))) {
+            throw new IllegalStateException("Thẻ chưa được phát hành.");
+        }
+        if (!Boolean.TRUE.equals(status.get("hasPin"))) {
+            throw new IllegalStateException("Vui lòng tạo mã PIN cho thẻ trước khi cập nhật hồ sơ hoặc ảnh đại diện.");
+        }
+        if (!Boolean.TRUE.equals(status.get("authenticated"))) {
+            throw new IllegalStateException("Vui lòng xác thực mã PIN trước khi thực hiện thao tác này.");
+        }
     }
 
     private String syncCardPinState(String side) {
@@ -772,48 +939,126 @@ public class KioskService {
         return cardUid;
     }
 
-    private void assertCardActiveAndAuthentic(String side) {
+    public static final String ERR_CARD_NOT_REGISTERED =
+            "Thẻ chưa được đăng ký trong hệ thống. Vui lòng liên hệ quầy nhân viên để phát hành thẻ.";
+
+    /**
+     * R2-4: Mọi thao tác thẻ tại Kiosk (tạo/xác minh/đổi PIN, đọc/ghi hồ sơ & ảnh, thuê xe) đều fail-closed:
+     * thẻ phải được cắm, đã phát hành, có bản ghi CSDL ở trạng thái ACTIVE, đã đăng ký khóa công khai RSA
+     * và vượt qua thử thách AUTH (0x05) gắn với UID trong CSDL. Kiểm tra chạy TRƯỚC mọi APDU PIN nên
+     * thẻ lạ/thẻ giả không bị trừ lượt PIN và không bị dùng làm "máy thử PIN". Chỉ /api/state được bỏ qua.
+     */
+    private Card assertCardActiveAndAuthentic(String side) {
+        return assertCardActiveAndAuthentic(side, false);
+    }
+
+    /** {@code allowLocked}: chỉ cho đọc trạng thái thuê của thẻ LOCKED (để vẫn trả được xe đang thuê). */
+    private Card assertCardActiveAndAuthentic(String side, boolean allowLocked) {
         if (!cardGateway.isConnected(side)) {
-            return;
+            throw new IllegalStateException("Vui lòng cắm thẻ vào đầu đọc trước khi thực hiện thao tác.");
+        }
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+        if (!Boolean.TRUE.equals(status.get("isIssued")) || cardUid.isEmpty()) {
+            throw new IllegalStateException("Thẻ chưa được phát hành. Vui lòng liên hệ quầy nhân viên.");
+        }
+        Card card = cardRepository.findByCardUid(cardUid)
+                .orElseThrow(() -> new IllegalStateException(ERR_CARD_NOT_REGISTERED));
+        boolean locked = "LOCKED".equalsIgnoreCase(card.getStatus());
+        if (locked && !allowLocked) {
+            throw new IllegalStateException(
+                    "Thẻ đã bị khóa bởi quầy nhân viên. Vui lòng liên hệ nhân viên để được hỗ trợ.");
+        }
+        if ("DELETED".equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị thu hồi/xóa khỏi hệ thống.");
+        }
+        if (!locked && !"ACTIVE".equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ không ở trạng thái hoạt động. Vui lòng liên hệ quầy nhân viên.");
+        }
+        if (card.getPublicKey() == null || card.getPublicKey().isBlank()) {
+            throw new IllegalStateException(ERR_NO_PUBLIC_KEY);
+        }
+        cardGateway.verifyCardChallenge(side, card.getCardUid(), card.getPublicKey());
+        return card;
+    }
+
+    /**
+     * B1-6: Trạm của Kiosk này — xanhsm.kiosk.station-id (KIOSK_STATION_ID) nếu cấu hình,
+     * ngược lại xanhsm.station.code (KIOSK_STATION_CODE, mặc định ST-HN-01) như trước đây.
+     */
+    public Optional<Station> findKioskStation() {
+        if (kioskStationId != null) {
+            return stationRepository.findById(kioskStationId);
+        }
+        return stationRepository.findByCode(defaultStationCode);
+    }
+
+    public Station getKioskStation() {
+        return findKioskStation()
+                .orElseThrow(() -> new IllegalStateException("Không tìm thấy cấu hình trạm của Kiosk."));
+    }
+
+    /**
+     * B1-8: Điều kiện chung cho mọi thao tác thay đổi giá trị (thuê/trả/đổi pin/quy đổi điểm):
+     * thẻ phải được cắm, có hồ sơ trong CSDL, chưa bị xóa (và chưa bị khóa nếu {@code allowLocked=false}),
+     * ĐÃ đăng ký khóa công khai RSA và vượt qua thử thách chữ ký (chống thẻ giả). Không bao giờ bỏ qua xác minh.
+     */
+    private Card requireValueCard(String side, boolean allowLocked) {
+        if (!cardGateway.isConnected(side)) {
+            throw new IllegalStateException("Vui lòng cắm thẻ vào đầu đọc trước khi thực hiện giao dịch.");
         }
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
         if (cardUid.isEmpty()) {
-            return;
+            throw new IllegalStateException("Thẻ chưa được phát hành hoặc không hợp lệ.");
         }
-        cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-            if ("LOCKED".equalsIgnoreCase(card.getStatus())) {
-                throw new IllegalStateException(
-                        "Thẻ đã bị khóa bởi quầy nhân viên. Vui lòng liên hệ nhân viên để được hỗ trợ.");
-            }
-            if ("DELETED".equalsIgnoreCase(card.getStatus())) {
-                throw new IllegalStateException("Thẻ này đã bị thu hồi/xóa khỏi hệ thống.");
-            }
-            if (card.getPublicKey() != null && !card.getPublicKey().isBlank()) {
-                cardGateway.verifyCardChallenge(side, card.getPublicKey());
-            }
-        });
+        Card card = cardRepository.findByCardUid(cardUid)
+                .orElseThrow(() -> new IllegalStateException("Thẻ chưa được đăng ký trong hệ thống."));
+        if ("DELETED".equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ này đã bị thu hồi/xóa khỏi hệ thống.");
+        }
+        if (!allowLocked && "LOCKED".equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException(
+                    "Thẻ đã bị khóa bởi quầy nhân viên. Vui lòng liên hệ nhân viên để được hỗ trợ.");
+        }
+        if (card.getPublicKey() == null || card.getPublicKey().isBlank()) {
+            throw new IllegalStateException(ERR_NO_PUBLIC_KEY);
+        }
+        cardGateway.verifyCardChallenge(side, card.getCardUid(), card.getPublicKey());
+        // Applet: RENT/SWAP/RETURN/REDEEM yêu cầu phiên PIN đã xác minh
+        if (!Boolean.TRUE.equals(status.get("authenticated"))) {
+            throw new IllegalStateException("Vui lòng xác thực mã PIN trước khi thực hiện thao tác này.");
+        }
+        return card;
     }
 
-    private void verifyCardAuthenticityOnly(String side) {
-        if (!cardGateway.isConnected(side)) {
-            return;
-        }
-        Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-        if (cardUid.isEmpty()) {
-            return;
-        }
-        cardRepository.findByCardUid(cardUid).ifPresent(card -> {
-            if (card.getPublicKey() != null && !card.getPublicKey().isBlank()) {
-                cardGateway.verifyCardChallenge(side, card.getPublicKey());
+    /** B1-2: phía khách hàng chỉ thấy UID đã che, không thấy tên chủ thẻ. */
+    private static List<Map<String, Object>> maskSimCards(List<Map<String, Object>> simCards) {
+        List<Map<String, Object>> out = new ArrayList<>(simCards.size());
+        for (Map<String, Object> original : simCards) {
+            Map<String, Object> m = new LinkedHashMap<>(original);
+            String uid = String.valueOf(original.getOrDefault("cardUid", ""));
+            String masked = maskUid(uid);
+            String label = original.get("slotId") + " · " + (uid.isEmpty() ? "Phôi trắng" : masked);
+            if (Boolean.TRUE.equals(original.get("busyByOther"))) {
+                label = label + " (Đang cắm ở " + ("admin".equals(original.get("holderSide"))
+                        ? "Quầy Nhân viên" : "Trạm Khách hàng") + ")";
             }
-        });
+            m.put("cardUid", masked);
+            m.put("label", label);
+            out.add(m);
+        }
+        return out;
     }
 
-    private Station getDefaultStation() {
-        return stationRepository.findByCode(defaultStationCode)
-                .orElseThrow(() -> new IllegalStateException("Không tìm thấy cấu hình trạm mặc định."));
+    public static String maskUid(String uid) {
+        if (uid == null || uid.isEmpty()) {
+            return "";
+        }
+        if (uid.length() <= 8) {
+            return uid.substring(0, Math.min(2, uid.length())) + "****";
+        }
+        return uid.substring(0, 4) + "****" + uid.substring(uid.length() - 4);
     }
 
     private void logCustomerAction(String cardUid, String action, String details) {

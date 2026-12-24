@@ -187,6 +187,11 @@ class BatteryCabinetIntegrationTest {
         // 7. Cycle limit (999 -> 1000) auto-flags MAINTENANCE even when returnedSoc >= 90%
         newBat.setCycleCount(BatteryService.MAX_CYCLE_COUNT - 1);
         batteryRepository.save(newBat);
+        // B1-10: đổi pin có thưởng bị giới hạn 1 lần / 10 phút — giả lập đã qua 11 phút kể từ lần thưởng trước
+        cardRepository.findByCardUid(cardUid).ifPresent(c -> {
+            c.setLastEcoRewardAt(java.time.Instant.now().minus(java.time.Duration.ofMinutes(11)));
+            cardRepository.save(c);
+        });
 
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")

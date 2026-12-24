@@ -159,7 +159,8 @@ class CardCryptoAndOverwriteIntegrationTest {
                 .isEqualTo(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
 
         Card dbCard2 = cardRepository.findByCardUid(uid2).orElseThrow();
-        // Even with identical PUK "11223344", per-card key + random IV produces different ciphertexts
+        // PUK is stored as a one-way BCrypt hash (cost 12, random per-hash salt): identical PUK "11223344"
+        // still yields different hashes, and the plaintext PUK is never recoverable from the DB
         assertThat(dbCard2.getPukCode()).isNotEqualTo(dbCard1.getPukCode());
 
         // Move card 1 to customer Kiosk -> create PIN & verify PIN (RSA Challenge-Response succeeds)
@@ -194,6 +195,54 @@ class CardCryptoAndOverwriteIntegrationTest {
                         .content("{\"pin\":\"123456\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.ok").value(false));
+    }
+
+    @Test
+    void overwriteRefusedWhileCardStillHoldsWalletBalance() throws Exception {
+        Cookie staffCookie = loginStaff();
+        mockMvc.perform(post("/api/card/reset").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+        MvcResult issueRes = mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": "KH-BAL1",
+                                  "fullName": "Trần Thu Hà",
+                                  "dob": "01/02/1999",
+                                  "idNumber": "001099123123",
+                                  "tier": 0,
+                                  "puk": "12341234"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        String uid = objectMapper.readTree(issueRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("issued").path("cardUid").asText();
+        // Thẻ còn số dư (bản ghi đồng bộ ví trong DB)
+        Card withBalance = cardRepository.findByCardUid(uid).orElseThrow();
+        withBalance.setWalletBalance(50000L);
+        cardRepository.saveAndFlush(withBalance);
+
+        // Ghi đè (WIPE xóa ví trên chip) phải bị từ chối khi thẻ còn tiền
+        mockMvc.perform(post("/api/staff/cards/overwrite")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": "KH-BAL2",
+                                  "fullName": "Ngô Minh Tuấn",
+                                  "dob": "03/04/2001",
+                                  "idNumber": "001201456456",
+                                  "tier": 1,
+                                  "puk": "56785678"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("số dư")));
+        Card stillActive = cardRepository.findByCardUid(uid).orElseThrow();
+        assertThat(stillActive.getStatus()).isEqualTo("ACTIVE");
+        assertThat(stillActive.getWalletBalance()).isEqualTo(50000L);
     }
 
     @Test

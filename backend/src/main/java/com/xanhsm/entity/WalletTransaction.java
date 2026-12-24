@@ -60,6 +60,9 @@ public class WalletTransaction {
     @Column(name = "signature_verified", nullable = false)
     private boolean signatureVerified;
 
+    @Column(name = "status", nullable = false, length = 30)
+    private String status = "COMPLETED";
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -100,4 +103,7 @@ public class WalletTransaction {
     public boolean isSignatureVerified() { return signatureVerified; }
     public void setSignatureVerified(boolean signatureVerified) { this.signatureVerified = signatureVerified; }
     public Instant getCreatedAt() { return createdAt; }
+
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
 }
