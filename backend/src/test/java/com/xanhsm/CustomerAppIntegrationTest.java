@@ -12,6 +12,7 @@ import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.security.JwtCookieFilter;
+import com.xanhsm.service.ActivationCodeService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -61,6 +62,9 @@ class CustomerAppIntegrationTest {
 
     @Autowired
     private VehicleRepository vehicleRepository;
+
+    @Autowired
+    private ActivationCodeService activationCodeService;
 
     @BeforeEach
     void resetState() {
@@ -224,6 +228,8 @@ class CustomerAppIntegrationTest {
         existing.setIdNumber("001095009999");
         existing.setCreatedAt(now);
         existing.setUpdatedAt(now);
+        // B1-11: mã kích hoạt 1 lần do quầy cấp khi phát hành thẻ
+        String activationCode = activationCodeService.issueFor(existing);
         existing = customerRepository.save(existing);
 
         Card card = new Card();
@@ -259,7 +265,7 @@ class CustomerAppIntegrationTest {
 
         MvcResult activateResult = mockMvc.perform(post("/api/customer-auth/activate")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"customerCode\":\"KH-CARD-001\",\"idNumber\":\"001095009999\",\"phone\":\"0909123456\",\"email\":\"hoa.le@example.com\",\"password\":\"Activate@123\"}"))
+                        .content("{\"customerCode\":\"KH-CARD-001\",\"idNumber\":\"001095009999\",\"activationCode\":\"" + activationCode + "\",\"phone\":\"0909123456\",\"email\":\"hoa.le@example.com\",\"password\":\"Activate@123\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.data.customerCode").value("KH-CARD-001"))

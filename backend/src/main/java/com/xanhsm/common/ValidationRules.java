@@ -46,6 +46,10 @@ public final class ValidationRules {
             "Tên đăng nhập từ 4–30 ký tự, không dấu, không khoảng trắng.";
     private static final String ERR_PASSWORD =
             "Mật khẩu phải có ít nhất 6 ký tự.";
+    private static final String ERR_CUSTOMER_PASSWORD =
+            "Mật khẩu phải có ít nhất 8 ký tự, gồm cả chữ cái và chữ số.";
+    private static final String ERR_ACTIVATION_CODE =
+            "Vui lòng nhập mã kích hoạt được cấp tại quầy khi phát hành thẻ.";
     private static final String ERR_PHONE =
             "Số điện thoại không hợp lệ (gồm 10–11 chữ số, bắt đầu bằng 0).";
     private static final String ERR_EMAIL =
@@ -238,6 +242,48 @@ public final class ValidationRules {
 
     public static void validatePassword(String field, String v, Map<String, String> errors) {
         String err = checkPassword(v);
+        if (err != null) {
+            errors.put(field, err);
+        }
+    }
+
+    /**
+     * Chính sách mật khẩu tài khoản ứng dụng khách hàng (B1-3): >= 8 ký tự, có ít nhất 1 chữ cái và 1 chữ số.
+     * Frontend phản chiếu cùng quy tắc trong lib/validation.ts.
+     */
+    public static String checkCustomerPassword(String v) {
+        if (v == null || v.length() < 8 || v.length() > 128) {
+            return ERR_CUSTOMER_PASSWORD;
+        }
+        boolean hasLetter = false;
+        boolean hasDigit = false;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (Character.isLetter(c)) {
+                hasLetter = true;
+            } else if (Character.isDigit(c)) {
+                hasDigit = true;
+            }
+        }
+        return (hasLetter && hasDigit) ? null : ERR_CUSTOMER_PASSWORD;
+    }
+
+    public static void validateCustomerPassword(String field, String v, Map<String, String> errors) {
+        String err = checkCustomerPassword(v);
+        if (err != null) {
+            errors.put(field, err);
+        }
+    }
+
+    public static String checkActivationCode(String v) {
+        if (v == null || v.trim().length() < 8 || v.trim().length() > 32) {
+            return ERR_ACTIVATION_CODE;
+        }
+        return null;
+    }
+
+    public static void validateActivationCode(String field, String v, Map<String, String> errors) {
+        String err = checkActivationCode(v);
         if (err != null) {
             errors.put(field, err);
         }
