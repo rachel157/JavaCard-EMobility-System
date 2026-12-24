@@ -37,7 +37,14 @@ public class CardGatewayService {
     private static final byte[] APPLET_AID_BYTES = { 0x45, 0x4D, 0x4F, 0x42, 0x00, 0x01, 0x01 };
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int MAX_VIRTUAL_SLOTS = 20;
-    private static final int AVATAR_CHUNK_SIZE = 200;
+    /** Khớp AVATAR_CHUNK của applet: mảnh tải lên (không phải mảnh cuối) đúng 192B, offset đọc là bội số của 192. */
+    public static final int AVATAR_CHUNK_SIZE = 192;
+    /** Tiền tố miền chữ ký (khớp DOMAIN_AUTH / DOMAIN_TX của applet). */
+    public static final byte DOMAIN_AUTH = (byte) 0x41;
+    public static final byte DOMAIN_TX = (byte) 0x54;
+    private static final int SW_SECURITY_NOT_SATISFIED = 0x6982;
+    private static final String ERR_ISSUER_SIG_REJECTED =
+            "Thẻ từ chối chữ ký Issuer của lệnh (khóa phát hành không khớp, nonce đã dùng hoặc lệnh bị phát lại).";
 
     private static final class VirtualCardSlot {
         final String slotId;
@@ -91,6 +98,8 @@ public class CardGatewayService {
     // shortcut: single shared customer/admin ReaderContext per JVM (1 Kiosk + 1 Staff counter); multi-user cloud demos need session-keyed contexts
     private final Map<String, VirtualCardSlot> virtualSlots = new LinkedHashMap<>();
     private final Map<String, ReaderContext> contexts = new LinkedHashMap<>();
+    /** Bản sao APDU có chữ ký Issuer gần nhất theo từng phía (chỉ phục vụ chẩn đoán / kiểm thử chống phát lại). */
+    private final Map<String, byte[]> lastIssuerSignedApdu = new LinkedHashMap<>();
     private int nextSlotSeq = 1;
 
     @SuppressWarnings("unchecked")
@@ -110,6 +119,7 @@ public class CardGatewayService {
     private void initFreshState() {
         virtualSlots.clear();
         contexts.clear();
+        lastIssuerSignedApdu.clear();
         nextSlotSeq = 1;
 
         ReaderContext cust = new ReaderContext("customer");
@@ -505,16 +515,10 @@ public class CardGatewayService {
         int rentalStatus = d[6] & 0xFF;
         boolean hasIssuerKey = d[7] != 0;
         String cardUid = isIssued ? decodeCardUid(d, 8, d.length - 8) : "";
-        boolean hasAvatar = isIssued && (!hasPin || validated) && getAvatarLength(side) > 0;
-        long walletBalance = 0L;
-        long txCounter = 0L;
-        long ecoPoints = 0L;
-        if (isIssued) {
-            long[] wallet = readWalletRaw(side);
-            walletBalance = wallet[0];
-            txCounter = wallet[1];
-            ecoPoints = wallet[2];
-        }
+        // Ảnh, ví, điểm & nhật ký chỉ đọc được trong phiên PIN đã xác minh (applet trả 6982/6985 nếu không)
+        boolean pinSession = isIssued && hasPin && validated;
+        boolean hasAvatar = pinSession && getAvatarLength(side) > 0;
+        long[] wallet = pinSession ? readWalletRaw(side) : null;
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("isIssued", isIssued);
@@ -525,9 +529,14 @@ public class CardGatewayService {
         m.put("authenticated", validated);
         m.put("hasInfo", hasInfo);
         m.put("hasAvatar", hasAvatar);
-        m.put("walletBalance", walletBalance);
-        m.put("txCounter", txCounter);
-        m.put("ecoPoints", ecoPoints);
+        // walletSource = CHIP khi đọc trực tiếp từ thẻ (phiên PIN); ngược lại không có số dư (bên gọi dùng bản sao CSDL)
+        m.put("walletReadable", wallet != null);
+        if (wallet != null) {
+            m.put("walletBalance", wallet[0]);
+            m.put("txCounter", wallet[1]);
+            m.put("ecoPoints", wallet[2]);
+            m.put("walletSource", "CHIP");
+        }
         m.put("tier", tier);
         m.put("tierName", tierName(tier));
         m.put("discountPercent", tierDiscount(tier));
@@ -547,108 +556,168 @@ public class CardGatewayService {
         return nonce;
     }
 
-    private byte[] readCurrentCardUidBytes(String side) {
+    private byte[] readStatusRaw(String side) {
         ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x01, 0, 0, 256));
         checkSw(r);
         byte[] d = r.getData();
-        if (d.length < 24 || d[0] == 0) {
+        if (d.length < 24) {
+            throw new IllegalStateException("Phản hồi trạng thái thẻ không hợp lệ.");
+        }
+        return d;
+    }
+
+    private byte[] readCurrentCardUidBytes(String side) {
+        byte[] d = readStatusRaw(side);
+        if (d[0] == 0) {
             throw new IllegalStateException("Thẻ chưa được phát hành.");
         }
         return Arrays.copyOfRange(d, 8, 24);
     }
 
-    public synchronized String issueCard(
-            String side,
-            int tier,
-            String customerId,
-            String fullName,
-            String dob,
-            String idNumber,
-            String explicitCardUid
-    ) {
-        if (tier < 0 || tier > 2) {
-            throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
+    /** Lệnh giá trị phía khách (RENT/SWAP/RETURN/REDEEM) cần phiên PIN đã xác minh — kiểm tra trước để 6982 sau đó chỉ còn nghĩa "chữ ký bị từ chối". */
+    private void requirePinSession(String side) {
+        byte[] d = readStatusRaw(side);
+        if (d[0] == 0) {
+            throw new IllegalStateException("Thẻ chưa được phát hành.");
         }
-        byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
+        if (d[1] == 0 || d[3] == 0) {
+            throw new IllegalStateException("Vui lòng xác thực mã PIN trước khi thực hiện thao tác này.");
+        }
+    }
 
-        // Bước 1: Nạp Issuer RSA-1024 Public Key xuống thẻ trắng (INS 0x07) — không lưu PUK trên thẻ
+    /**
+     * Gửi một lệnh có issuer-sig theo hợp đồng applet:
+     * nonce mới (INS 0x06) → chữ ký Issuer trên {@code uid(16) ‖ INS ‖ cmdData ‖ nonce(16)} → APDU {@code cmdData ‖ sig(128)}.
+     * Với ISSUE (0x02) {@code zeroUid=true}: uid = 16 byte 0x00. Mỗi lệnh dùng một nonce riêng (thẻ hủy nonce khi kiểm tra).
+     */
+    private byte[] sendIssuerSigned(String side, int ins, int p1, byte[] cmdData, boolean zeroUid, boolean expectData) {
+        byte[] uid = zeroUid ? new byte[16] : readCurrentCardUidBytes(side);
+        byte[] nonce = getAdminChallenge(side);
+        byte[] data = cmdData == null ? new byte[0] : cmdData;
+        byte[] sig = issuerKeyService.signAdminCommand(uid, (byte) ins, data, nonce);
+        byte[] payload = new byte[data.length + sig.length];
+        System.arraycopy(data, 0, payload, 0, data.length);
+        System.arraycopy(sig, 0, payload, data.length, sig.length);
+        CommandAPDU cmd = expectData
+                ? new CommandAPDU(0x80, ins, p1, 0, payload, 256)
+                : new CommandAPDU(0x80, ins, p1, 0, payload);
+        lastIssuerSignedApdu.put(resolveSide(side), cmd.getBytes());
+        ResponseAPDU r = send(side, cmd);
+        checkSwSigned(r);
+        return r.getData();
+    }
+
+    private void checkSwSigned(ResponseAPDU r) {
+        if (r.getSW() == SW_SECURITY_NOT_SATISFIED) {
+            throw new IllegalStateException(ERR_ISSUER_SIG_REJECTED);
+        }
+        checkSw(r);
+    }
+
+    /** Chỉ phục vụ chẩn đoán/kiểm thử (không có endpoint HTTP): APDU có issuer-sig gần nhất đã gửi ở phía này. */
+    public synchronized byte[] lastIssuerSignedApdu(String side) {
+        byte[] b = lastIssuerSignedApdu.get(resolveSide(side));
+        return b == null ? null : b.clone();
+    }
+
+    /**
+     * Chỉ phục vụ chẩn đoán/kiểm thử (không có endpoint HTTP): gửi nguyên văn một APDU (ví dụ phát lại lệnh cũ)
+     * và áp dụng cùng quy tắc ánh xạ SW như lệnh có chữ ký (6982 → lỗi "chữ ký bị từ chối").
+     */
+    public synchronized byte[] transmitRawChecked(String side, byte[] rawApdu) {
+        ResponseAPDU r = send(side, new CommandAPDU(rawApdu));
+        checkSwSigned(r);
+        return r.getData();
+    }
+
+    /** Nạp Issuer Public Key (INS 0x07) chỉ khi thẻ chưa có — applet chỉ cho nạp MỘT lần trong vòng đời thẻ. */
+    private void ensureIssuerKey(String side) {
+        byte[] d = readStatusRaw(side);
+        if (d[7] != 0) {
+            return;
+        }
+        if (d[0] != 0) {
+            throw new IllegalStateException("Thẻ đã phát hành nhưng chưa có khóa Issuer — không thể cá thể hóa lại.");
+        }
         ResponseAPDU keyResp = send(side, new CommandAPDU(0x80, 0x07, 0, 0, issuerKeyService.getPublicKeyApduPayload()));
         checkSw(keyResp);
+    }
 
-        // Bước 2: Phát hành thẻ (INS 0x02)
-        int p1 = 0;
-        byte[] uidOrSeed = new byte[16];
-        if (explicitCardUid != null && !explicitCardUid.isBlank()) {
-            byte[] uidBytes = explicitCardUid.trim().getBytes(StandardCharsets.US_ASCII);
-            if (uidBytes.length != 16) {
-                throw new IllegalArgumentException("Mã thẻ ghi lên chip phải gồm đúng 16 ký tự.");
+    private static byte[] resolveIssueUid(String explicitCardUid16) {
+        if (explicitCardUid16 == null || explicitCardUid16.isBlank()) {
+            // P1=1 luôn được dùng: RNG của jCardSim tất định nên UID do chip tự sinh (P1=0) trùng nhau giữa các thẻ ảo
+            StringBuilder sb = new StringBuilder("VC");
+            String alphabet = "0123456789ABCDEF";
+            for (int i = 0; i < 14; i++) {
+                sb.append(alphabet.charAt(SECURE_RANDOM.nextInt(alphabet.length())));
             }
-            p1 = 1;
-            System.arraycopy(uidBytes, 0, uidOrSeed, 0, 16);
-        } else {
-            SECURE_RANDOM.nextBytes(uidOrSeed);
+            return sb.toString().getBytes(StandardCharsets.US_ASCII);
         }
+        byte[] uidBytes = explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII);
+        if (uidBytes.length != 16) {
+            throw new IllegalArgumentException("Mã thẻ ghi lên chip phải gồm đúng 16 ký tự.");
+        }
+        for (byte b : uidBytes) {
+            if (b == 0) {
+                throw new IllegalArgumentException("Mã thẻ ghi lên chip không hợp lệ.");
+            }
+        }
+        return uidBytes;
+    }
 
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(tier);
-        out.write(infoBytes, 0, infoBytes.length);
-        out.write(uidOrSeed, 0, uidOrSeed.length);
-
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, p1, 0, out.toByteArray(), 256));
-        checkSw(r);
-        byte[] d = r.getData();
+    /** ISSUE (0x02, P1=1): {@code tier ‖ uid16 ‖ issuerSig(zero-UID)}. Không mang hồ sơ cá nhân. */
+    private String sendIssue(String side, int tier, byte[] uidBytes, String ownerLabel) {
+        byte[] cmdData = new byte[17];
+        cmdData[0] = (byte) tier;
+        System.arraycopy(uidBytes, 0, cmdData, 1, 16);
+        byte[] d = sendIssuerSigned(side, 0x02, 0x01, cmdData, true, true);
+        if (d.length != 16) {
+            throw new IllegalStateException("Phản hồi phát hành thẻ không hợp lệ.");
+        }
         String uid = decodeCardUid(d, 0, d.length);
         ReaderContext ctx = ctxOf(side);
         if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
             ctx.selectedSlot.cardUid = uid;
-            ctx.selectedSlot.ownerName = fullName == null ? "" : fullName.trim();
+            ctx.selectedSlot.ownerName = ownerLabel == null ? "" : ownerLabel.trim();
             ctx.selectedSlot.tierName = tierName(tier);
         }
         return uid;
     }
 
-    public synchronized String overwriteCard(
-            String side,
-            int tier,
-            String customerId,
-            String fullName,
-            String dob,
-            String idNumber,
-            String explicitCardUid16
-    ) {
+    /**
+     * Phát hành thẻ trắng: GET_STATUS → (SET_ISSUER_KEY nếu thẻ chưa có) → 0x06 → ISSUE(P1=1, tier ‖ uid ‖ sig).
+     * Hồ sơ & ảnh KHÔNG được ghi ở bước này; chúng được đẩy từ CSDL sau CREATE_PIN + VERIFY_PIN
+     * (xem {@link #pushProfileToChip}). {@code ownerLabel} chỉ dùng cho nhãn khay thẻ ảo.
+     */
+    public synchronized String issueCard(String side, int tier, String explicitCardUid16, String ownerLabel) {
+        if (tier < 0 || tier > 2) {
+            throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
+        }
+        byte[] uidBytes = resolveIssueUid(explicitCardUid16);
+        byte[] st = readStatusRaw(side);
+        if (st[0] != 0) {
+            throw new IllegalStateException("Thẻ đã được phát hành. Vui lòng dùng chức năng Ghi đè thẻ.");
+        }
+        ensureIssuerKey(side);
+        return sendIssue(side, tier, uidBytes, ownerLabel);
+    }
+
+    /** Ghi đè: 0x06 → WIPE(sig) → 0x06 → ISSUE(P1=1). Khóa Issuer giữ nguyên trên thẻ (không gửi lại 0x07). */
+    public synchronized String overwriteCard(String side, int tier, String explicitCardUid16, String ownerLabel) {
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
         if (explicitCardUid16 == null || explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII).length != 16) {
             throw new IllegalArgumentException("Mã thẻ ghi đè lên chip phải gồm đúng 16 ký tự.");
         }
-        byte[] oldUidBytes = readCurrentCardUidBytes(side);
-        byte[] cardNonce = getAdminChallenge(side);
-        byte[] wipeSig = issuerKeyService.signAdminCommand(oldUidBytes, (byte) 0x08, null, cardNonce);
-
-        // Bước 1: Xóa trắng thẻ cũ bằng chữ ký RSA của Issuer (INS 0x08 — giữ nguyên Issuer Public Key)
-        ResponseAPDU wipeResp = send(side, new CommandAPDU(0x80, 0x08, 0, 0, wipeSig));
-        checkSw(wipeResp);
-
-        // Bước 2: Phát hành thẻ mới (INS 0x02, P1=0x01)
-        byte[] infoBytes = packInfoFields(customerId, fullName, dob, idNumber);
-        byte[] uidBytes = explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(tier);
-        out.write(infoBytes, 0, infoBytes.length);
-        out.write(uidBytes, 0, uidBytes.length);
-
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x02, 0x01, 0, out.toByteArray(), 256));
-        checkSw(r);
-        byte[] d = r.getData();
-        String uid = decodeCardUid(d, 0, d.length);
+        byte[] uidBytes = resolveIssueUid(explicitCardUid16);
+        sendIssuerSigned(side, 0x08, 0, null, false, false);
         ReaderContext ctx = ctxOf(side);
         if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
-            ctx.selectedSlot.cardUid = uid;
-            ctx.selectedSlot.ownerName = fullName == null ? "" : fullName.trim();
-            ctx.selectedSlot.tierName = tierName(tier);
+            ctx.selectedSlot.cardUid = "";
+            ctx.selectedSlot.ownerName = "";
         }
-        return uid;
+        return sendIssue(side, tier, uidBytes, ownerLabel);
     }
 
     public synchronized String getCardPublicKeyBase64(String side) {
@@ -673,32 +742,53 @@ public class CardGatewayService {
         }
     }
 
-    public synchronized void verifyCardChallenge(String side, String expectedPublicKeyBase64) {
-        if (expectedPublicKeyBase64 == null || expectedPublicKeyBase64.isBlank()) {
-            return;
+    /** SIGN_CHALLENGE (0x05): thẻ ký {@code 0x41 ‖ cardUid(16) ‖ challenge} (challenge 16..32B). */
+    public synchronized byte[] signChallenge(String side, byte[] challenge) {
+        if (challenge == null || challenge.length < 16 || challenge.length > 32) {
+            throw new IllegalArgumentException("Challenge phải dài 16..32 byte.");
         }
-        byte[] challenge = new byte[32];
-        SECURE_RANDOM.nextBytes(challenge);
-
         ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x05, 0, 0, challenge, 256));
         checkSw(r);
-        byte[] sigBytes = r.getData();
+        return r.getData();
+    }
 
+    public synchronized void verifyCardChallenge(String side, String expectedPublicKeyBase64) {
+        verifyCardChallenge(side, null, expectedPublicKeyBase64);
+    }
+
+    /**
+     * Xác thực thẻ: challenge ngẫu nhiên 32B, kiểm chữ ký trên {@code 0x41 ‖ uid(16) ‖ challenge}.
+     * {@code expectedCardUid} (UID trong CSDL) được ràng buộc vào chữ ký; null → dùng UID thẻ báo về.
+     */
+    public synchronized void verifyCardChallenge(String side, String expectedCardUid, String expectedPublicKeyBase64) {
+        if (expectedPublicKeyBase64 == null || expectedPublicKeyBase64.isBlank()) {
+            throw new IllegalStateException("Thẻ chưa đăng ký khóa công khai — cần phát hành lại");
+        }
+        byte[] uid16 = expectedCardUid != null ? encodeCardUid16(expectedCardUid) : readCurrentCardUidBytes(side);
+        byte[] challenge = new byte[32];
+        SECURE_RANDOM.nextBytes(challenge);
+        byte[] sigBytes = signChallenge(side, challenge);
+        if (!verifyAuthSignature(expectedPublicKeyBase64, uid16, challenge, sigBytes)) {
+            throw new IllegalStateException(
+                    "Xác thực chữ ký số RSA của thẻ thất bại! Thẻ không hợp lệ hoặc có dấu hiệu giả mạo.");
+        }
+    }
+
+    /** Kiểm chữ ký AUTH: SHA1withRSA trên {@code 0x41 ‖ uid16 ‖ challenge}. */
+    public static boolean verifyAuthSignature(String publicKeyBase64, byte[] uid16, byte[] challenge, byte[] sigBytes) {
         try {
-            byte[] keyBytes = Base64.getDecoder().decode(expectedPublicKeyBase64);
-            PublicKey pubKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(keyBytes));
+            byte[] msg = new byte[1 + 16 + challenge.length];
+            msg[0] = DOMAIN_AUTH;
+            System.arraycopy(uid16, 0, msg, 1, 16);
+            System.arraycopy(challenge, 0, msg, 17, challenge.length);
+            PublicKey pubKey = KeyFactory.getInstance("RSA")
+                    .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyBase64)));
             Signature verifier = Signature.getInstance("SHA1withRSA");
             verifier.initVerify(pubKey);
-            verifier.update(challenge);
-            if (!verifier.verify(sigBytes)) {
-                throw new IllegalStateException(
-                        "Xác thực chữ ký số RSA của thẻ thất bại! Thẻ không hợp lệ hoặc có dấu hiệu giả mạo.");
-            }
-        } catch (IllegalStateException ex) {
-            throw ex;
+            verifier.update(msg);
+            return verifier.verify(sigBytes);
         } catch (Exception ex) {
-            throw new IllegalStateException(
-                    "Xác thực chữ ký số RSA của thẻ thất bại! Vui lòng kiểm tra lại thẻ.", ex);
+            return false;
         }
     }
 
@@ -746,12 +836,9 @@ public class CardGatewayService {
         checkSw(r);
     }
 
+    /** UNBLOCK_PIN: 0x06 → UNBLOCK(sig trên uid ‖ 0x13 ‖ nonce). Chip xóa MK, hồ sơ, ảnh (giữ ví/log/thuê). */
     public synchronized void unblockPin(String side) {
-        byte[] uidBytes = readCurrentCardUidBytes(side);
-        byte[] cardNonce = getAdminChallenge(side);
-        byte[] sig = issuerKeyService.signAdminCommand(uidBytes, (byte) 0x13, null, cardNonce);
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x13, 0, 0, sig));
-        checkSw(r);
+        sendIssuerSigned(side, 0x13, 0, null, false, false);
     }
 
     public synchronized void logout(String side) {
@@ -798,20 +885,12 @@ public class CardGatewayService {
         return m;
     }
 
+    /** SET_TIER: 0x06 → SET_TIER(tier ‖ sig). */
     public synchronized void setTier(String side, int tier) {
         if (tier < 0 || tier > 2) {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
-        byte[] uidBytes = readCurrentCardUidBytes(side);
-        byte[] cardNonce = getAdminChallenge(side);
-        byte[] tierByte = new byte[] { (byte) tier };
-        byte[] sig = issuerKeyService.signAdminCommand(uidBytes, (byte) 0x22, tierByte, cardNonce);
-        byte[] payload = new byte[1 + sig.length];
-        payload[0] = (byte) tier;
-        System.arraycopy(sig, 0, payload, 1, sig.length);
-
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x22, 0, 0, payload));
-        checkSw(r);
+        sendIssuerSigned(side, 0x22, 0, new byte[] { (byte) tier }, false, false);
         ReaderContext ctx = ctxOf(side);
         if ("sim".equals(ctx.mode) && ctx.selectedSlot != null) {
             ctx.selectedSlot.tierName = tierName(tier);
@@ -861,18 +940,18 @@ public class CardGatewayService {
             return new byte[0];
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream(totalLen);
-        int offset = 0;
-        while (offset < totalLen) {
+        // Offset bản rõ luôn là bội số của AVATAR_CHUNK_SIZE (192); applet trả tối đa 192B mỗi lần
+        for (int offset = 0; offset < totalLen; offset += AVATAR_CHUNK_SIZE) {
             int p1 = (offset >> 8) & 0xFF;
             int p2 = offset & 0xFF;
             ResponseAPDU chunkResp = send(side, new CommandAPDU(0x80, 0x24, p1, p2, 256));
             checkSw(chunkResp);
             byte[] chunk = chunkResp.getData();
-            if (chunk.length == 0) {
-                break;
+            int expected = Math.min(AVATAR_CHUNK_SIZE, totalLen - offset);
+            if (chunk.length != expected) {
+                throw new IllegalStateException("Dữ liệu ảnh đại diện đọc từ thẻ không hợp lệ.");
             }
             out.write(chunk, 0, chunk.length);
-            offset += chunk.length;
         }
         return out.toByteArray();
     }
@@ -920,8 +999,9 @@ public class CardGatewayService {
         out.write(batB.length);
         out.write(batB, 0, batB.length);
 
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x31, 0, 0, out.toByteArray()));
-        checkSw(r);
+        // RENT: phiên PIN + 0x06 → RENT(ts ‖ veh ‖ bat ‖ sig)
+        requirePinSession(side);
+        sendIssuerSigned(side, 0x31, 0, out.toByteArray(), false, false);
     }
 
     public synchronized long[] readWalletRaw(String side) {
@@ -939,7 +1019,9 @@ public class CardGatewayService {
             String side,
             String oldBatterySerial,
             String newBatterySerial,
-            int returnedSoc
+            int returnedSoc,
+            long timestampSec,
+            byte[] serverNonce8
     ) {
         byte[] oldB = (oldBatterySerial == null ? "" : oldBatterySerial.trim()).getBytes(StandardCharsets.UTF_8);
         byte[] newB = (newBatterySerial == null ? "" : newBatterySerial.trim()).getBytes(StandardCharsets.UTF_8);
@@ -955,6 +1037,12 @@ public class CardGatewayService {
         if (returnedSoc < 0 || returnedSoc > 100) {
             throw new IllegalArgumentException("Dung lượng pin trả lại phải nằm trong khoảng 0% - 100%.");
         }
+        if (timestampSec < 0 || timestampSec > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Thời gian giao dịch không hợp lệ.");
+        }
+        if (serverNonce8 == null || serverNonce8.length != 8) {
+            throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
+        }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(oldB.length);
@@ -962,16 +1050,23 @@ public class CardGatewayService {
         out.write(newB.length);
         out.write(newB, 0, newB.length);
         out.write(returnedSoc);
+        writeUint32(out, timestampSec);
+        out.write(serverNonce8, 0, 8);
 
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x32, 0, 0, out.toByteArray(), 256));
-        checkSw(r);
-        byte[] d = r.getData();
-        if (d.length < 8) {
-            throw new IllegalStateException("Phản hồi đổi pin từ thẻ không hợp lệ.");
+        // SWAP: phiên PIN + 0x06 → SWAP(old ‖ new ‖ soc ‖ ts ‖ nonce8 ‖ sig)
+        // Phản hồi 140B: earned(4) ‖ totalEcoPoints(4) ‖ txCounter(4) ‖ cardSig(128) — biên lai miền TX loại 0x04
+        requirePinSession(side);
+        byte[] d = sendIssuerSigned(side, 0x32, 0, out.toByteArray(), false, true);
+        if (d.length != 140) {
+            throw new IllegalStateException("Biên lai đổi pin có chữ ký số từ thẻ không hợp lệ.");
         }
+        byte[] sigBytes = Arrays.copyOfRange(d, 12, d.length);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("earnedPoints", readUint32(d, 0));
         m.put("ecoPoints", readUint32(d, 4));
+        m.put("txCounter", readUint32(d, 8));
+        m.put("signatureBytes", sigBytes);
+        m.put("signatureBase64", Base64.getEncoder().encodeToString(sigBytes));
         return m;
     }
 
@@ -996,10 +1091,10 @@ public class CardGatewayService {
         writeUint32(out, timestampSec);
         out.write(serverNonce8, 0, 8);
 
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x42, 0, 0, out.toByteArray(), 256));
-        checkSw(r);
-        byte[] d = r.getData();
-        if (d.length < 140) {
+        // REDEEM: phiên PIN + 0x06 → REDEEM(pts ‖ ts ‖ nonce8 ‖ sig)
+        requirePinSession(side);
+        byte[] d = sendIssuerSigned(side, 0x42, 0, out.toByteArray(), false, true);
+        if (d.length != 140) {
             throw new IllegalStateException("Phản hồi quy đổi Eco-Points có chữ ký số từ thẻ không hợp lệ.");
         }
         long txCounter = readUint32(d, 0);
@@ -1039,6 +1134,7 @@ public class CardGatewayService {
                 case 0x01 -> "TOPUP";
                 case 0x02 -> "PAY_RENTAL";
                 case 0x03 -> "REDEEM_ECO";
+                case 0x04 -> "ECO_REWARD";
                 default -> "UNKNOWN";
             };
             Map<String, Object> row = new LinkedHashMap<>();
@@ -1070,24 +1166,17 @@ public class CardGatewayService {
         if (serverNonce8 == null || serverNonce8.length != 8) {
             throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
         }
-        byte[] uidBytes = readCurrentCardUidBytes(side);
-        byte[] cardNonce = getAdminChallenge(side);
-
+        if (timestampSec < 0 || timestampSec > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Thời gian giao dịch không hợp lệ.");
+        }
         ByteArrayOutputStream cmdData = new ByteArrayOutputStream(16);
         writeUint32(cmdData, amount);
         writeUint32(cmdData, timestampSec);
         cmdData.write(serverNonce8, 0, 8);
-        byte[] cmdDataBytes = cmdData.toByteArray();
-        byte[] issuerSig = issuerKeyService.signAdminCommand(uidBytes, (byte) 0x41, cmdDataBytes, cardNonce);
 
-        ByteArrayOutputStream out = new ByteArrayOutputStream(144);
-        out.write(cmdDataBytes, 0, 16);
-        out.write(issuerSig, 0, issuerSig.length);
-
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x41, 0, 0, out.toByteArray(), 256));
-        checkSw(r);
-        byte[] d = r.getData();
-        if (d.length < 136) {
+        // TOPUP: 0x06 → TOPUP(amount ‖ ts ‖ nonce8 ‖ sig) — không cần PIN khách (quầy nhân viên)
+        byte[] d = sendIssuerSigned(side, 0x41, 0, cmdData.toByteArray(), false, true);
+        if (d.length != 136) {
             throw new IllegalStateException("Phản hồi nạp tiền từ thẻ không hợp lệ.");
         }
         long txCounter = readUint32(d, 0);
@@ -1106,15 +1195,17 @@ public class CardGatewayService {
         if (returnTs < 0 || returnTs > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("Thời gian trả xe không hợp lệ.");
         }
-        byte[] nonce = (serverNonce8 != null && serverNonce8.length == 8) ? serverNonce8 : generateNonce8();
+        if (serverNonce8 == null || serverNonce8.length != 8) {
+            throw new IllegalArgumentException("Nonce giao dịch không hợp lệ.");
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeUint32(out, returnTs);
-        out.write(nonce, 0, 8);
+        out.write(serverNonce8, 0, 8);
 
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x33, 0, 0, out.toByteArray(), 256));
-        checkSw(r);
-        byte[] d = r.getData();
-        if (d.length < 158) {
+        // RETURN: phiên PIN + 0x06 → RETURN(returnTs ‖ nonce8 ‖ sig) (lc 140)
+        requirePinSession(side);
+        byte[] d = sendIssuerSigned(side, 0x33, 0, out.toByteArray(), false, true);
+        if (d.length != 158) {
             throw new IllegalStateException("Biên lai trả xe có chữ ký số từ thẻ không hợp lệ.");
         }
         int p = 0;
@@ -1168,8 +1259,13 @@ public class CardGatewayService {
             return false;
         }
         try {
+            if (serverNonce8 == null || serverNonce8.length != 8 || signatureBytes == null) {
+                return false;
+            }
             byte[] uid16 = encodeCardUid16(cardUid);
-            ByteArrayOutputStream payload = new ByteArrayOutputStream(41);
+            // Biên lai miền TX: 0x54 ‖ uid(16) ‖ type ‖ txCounter ‖ amount ‖ newBalance ‖ ts ‖ serverNonce(8) = 42B
+            ByteArrayOutputStream payload = new ByteArrayOutputStream(42);
+            payload.write(DOMAIN_TX);
             payload.write(uid16, 0, 16);
             payload.write(txType);
             writeUint32(payload, txCounter);

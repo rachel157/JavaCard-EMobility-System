@@ -2,10 +2,13 @@ package com.xanhsm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xanhsm.entity.Battery;
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.Vehicle;
 import com.xanhsm.entity.WalletTransaction;
+import com.xanhsm.repository.BatteryRepository;
 import com.xanhsm.repository.CardAuditLogRepository;
+import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
@@ -13,6 +16,7 @@ import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.service.CardGatewayService;
 import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,6 +67,24 @@ class WalletRsaIntegrationTest {
     @Autowired
     private VehicleRepository vehicleRepository;
 
+    @Autowired
+    private BatteryRepository batteryRepository;
+
+    @Autowired
+    private StationRepository stationRepository;
+
+    // B1-10: pin mới phải có sẵn trong tủ sạc của trạm (không còn chấp nhận mã pin nhập tay chưa đăng ký)
+    private static final List<String> TEST_CABINET_BATTERIES = List.of("BAT-2026-9001", "BAT-2026-9002");
+
+    @AfterEach
+    void removeTestBatteries() {
+        vehicleRepository.findById("EV-HN-001").ifPresent(v -> {
+            v.setBatterySerial("BAT-2026-0001");
+            vehicleRepository.save(v);
+        });
+        TEST_CABINET_BATTERIES.forEach(serial -> batteryRepository.findById(serial).ifPresent(batteryRepository::delete));
+    }
+
     @BeforeEach
     void resetState() {
         cardGatewayService.resetAllForTests();
@@ -80,6 +102,24 @@ class WalletRsaIntegrationTest {
         cardAuditLogRepository.deleteAll();
         cardRepository.deleteAll();
         customerRepository.deleteAll();
+
+        batteryRepository.findById("BAT-2026-0001").ifPresent(b -> {
+            b.setStatus("IN_USE");
+            b.setVehicleId("EV-HN-001");
+            b.setSoc((short) 96);
+            batteryRepository.save(b);
+        });
+        var station = stationRepository.findByCode("ST-HN-01").orElseThrow();
+        for (String serial : TEST_CABINET_BATTERIES) {
+            Battery b = batteryRepository.findById(serial).orElseGet(Battery::new);
+            b.setBatterySerial(serial);
+            b.setStation(station);
+            b.setSoc((short) 100);
+            b.setCycleCount(0);
+            b.setVehicleId(null);
+            b.setStatus("AVAILABLE");
+            batteryRepository.save(b);
+        }
     }
 
     @Test
@@ -295,6 +335,8 @@ class WalletRsaIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.earnedPoints").value(0))
                 .andExpect(jsonPath("$.data.ecoPoints").value(0))
+                .andExpect(jsonPath("$.data.txCounter").value(2))
+                .andExpect(jsonPath("$.data.signatureVerified").value(true))
                 .andExpect(jsonPath("$.data.state.rental.batterySerial").value("BAT-2026-9001"));
 
         // 3. SoC 20% (>=15%) -> swap succeeds, +10 Eco-Points
@@ -305,6 +347,8 @@ class WalletRsaIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.earnedPoints").value(10))
                 .andExpect(jsonPath("$.data.ecoPoints").value(10))
+                .andExpect(jsonPath("$.data.txCounter").value(3))
+                .andExpect(jsonPath("$.data.signatureVerified").value(true))
                 .andExpect(jsonPath("$.data.state.card.ecoPoints").value(10))
                 .andExpect(jsonPath("$.data.state.rental.batterySerial").value("BAT-2026-9002"));
 
@@ -318,33 +362,48 @@ class WalletRsaIntegrationTest {
                 .andExpect(jsonPath("$.data.transaction.creditedVnd").value(5000))
                 .andExpect(jsonPath("$.data.transaction.newBalance").value(25000))
                 .andExpect(jsonPath("$.data.transaction.remainingPoints").value(0))
-                .andExpect(jsonPath("$.data.transaction.txCounter").value(2))
+                .andExpect(jsonPath("$.data.transaction.txCounter").value(4))
                 .andExpect(jsonPath("$.data.transaction.signatureVerified").value(true))
                 .andExpect(jsonPath("$.data.state.card.walletBalance").value(25000))
                 .andExpect(jsonPath("$.data.state.card.ecoPoints").value(0));
 
         // 5. Return vehicle with the NEW battery serial BAT-2026-9002 -> succeeds (25,000 - 400 = 24,600)
-        // Also verify on-card EEPROM circular tx logs (3 entries, newest first: PAY_RENTAL #3, REDEEM_ECO #2, TOPUP #1)
+        // Also verify on-card EEPROM circular tx logs (newest first: PAY_RENTAL #5, REDEEM_ECO #4, ECO_REWARD #3, ECO_REWARD #2, TOPUP #1)
         mockMvc.perform(post("/api/rental/return")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-9002\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.receipt.newBalance").value(24600))
-                .andExpect(jsonPath("$.data.receipt.txCounter").value(3))
-                .andExpect(jsonPath("$.data.state.chipTxLogs.length()").value(3))
+                .andExpect(jsonPath("$.data.receipt.txCounter").value(5))
+                .andExpect(jsonPath("$.data.state.chipTxLogs.length()").value(5))
                 .andExpect(jsonPath("$.data.state.chipTxLogs[0].txType").value("PAY_RENTAL"))
-                .andExpect(jsonPath("$.data.state.chipTxLogs[0].txCounter").value(3))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[0].txCounter").value(5))
                 .andExpect(jsonPath("$.data.state.chipTxLogs[0].balanceAfter").value(24600))
                 .andExpect(jsonPath("$.data.state.chipTxLogs[1].txType").value("REDEEM_ECO"))
-                .andExpect(jsonPath("$.data.state.chipTxLogs[1].txCounter").value(2))
-                .andExpect(jsonPath("$.data.state.chipTxLogs[2].txType").value("TOPUP"))
-                .andExpect(jsonPath("$.data.state.chipTxLogs[2].txCounter").value(1));
+                .andExpect(jsonPath("$.data.state.chipTxLogs[1].txCounter").value(4))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[2].txType").value("ECO_REWARD"))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[2].txCounter").value(3))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[2].amount").value(10))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[3].txType").value("ECO_REWARD"))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[3].amount").value(0))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[4].txType").value("TOPUP"))
+                .andExpect(jsonPath("$.data.state.chipTxLogs[4].txCounter").value(1));
+
+        // R2-2: each swap stored as a card-signed ECO_REWARD wallet transaction (amount/balance in Eco-Points)
+        var ecoRows = walletTransactionRepository.findByCardUidOrderByIdAsc(cardUid).stream()
+                .filter(t -> "ECO_REWARD".equals(t.getTxType())).toList();
+        assertThat(ecoRows).hasSize(2);
+        assertThat(ecoRows).allMatch(t -> t.isSignatureVerified() && "COMPLETED".equals(t.getStatus())
+                && !t.getRsaSignatureBase64().isBlank() && t.getServerNonceHex().length() == 16);
+        assertThat(ecoRows.get(1).getAmount()).isEqualTo(10);
+        assertThat(ecoRows.get(1).getBalanceAfter()).isEqualTo(10L);
+        assertThat(ecoRows.get(1).getTxCounter()).isEqualTo(3L);
 
         Card reloaded = cardRepository.findByCardUid(cardUid).orElseThrow();
         assertThat(reloaded.getWalletBalance()).isEqualTo(24600L);
         assertThat(reloaded.getEcoPoints()).isEqualTo(0L);
-        assertThat(reloaded.getTxCounter()).isEqualTo(3L);
+        assertThat(reloaded.getTxCounter()).isEqualTo(5L);
 
         Vehicle veh = vehicleRepository.findById("EV-HN-001").orElseThrow();
         assertThat(veh.getBatterySerial()).isEqualTo("BAT-2026-9002");
