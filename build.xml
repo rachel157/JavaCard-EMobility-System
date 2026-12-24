@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project name="javacard-emobility-milestone1" default="all" basedir=".">
     <description>
-        JavaCard E-Mobility System — Báo cáo Lần 1 (30/11/2026)
-        1 Applet gọn nhẹ (PIN 3 lần sai khóa + Lưu/Đọc thông tin EEPROM) + Giao diện Kiosk máy tính.
+        JavaCard E-Mobility System — Applet Java Card 3.0.4 Classic (bản gia cố bảo mật).
+        Không lưu PUK trên thẻ: mọi lệnh quản trị &amp; lệnh thay đổi giá trị (ISSUE, WIPE, UNBLOCK, SET_TIER,
+        TOPUP, RENT, SWAP, RETURN, REDEEM) yêu cầu chữ ký RSA-1024 của Issuer trên nonce dùng một lần (INS 0x06).
+        Chữ ký của thẻ phân tách miền (0x41 xác thực / 0x54 biên lai). Thông tin cá nhân &amp; ảnh luôn mã hóa
+        AES-128-CBC bằng Master Key bọc theo PIN; khóa phiên chỉ nằm trong RAM. Kiểm thử tự động chạy trên jCardSim 3.0.4.
     </description>
 
     <property file="local.properties"/>

@@ -2,17 +2,18 @@ package com.emobility.test.suites;
 
 import com.emobility.test.TestContext;
 import com.licel.jcardsim.smartcardio.CardSimulator;
-import com.licel.jcardsim.utils.AIDUtil;
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
-public class AvatarAppletTest {
-    private static final int CHUNK = 200;
+import static com.emobility.test.suites.Milestone1AppletTest.cmd;
+import static com.emobility.test.suites.Milestone1AppletTest.pin;
 
-    private static byte[] makeSampleBytes(int len, int seed) {
+public class AvatarAppletTest {
+    public static final int CHUNK = 192; // AVATAR_CHUNK
+
+    public static byte[] makeSampleBytes(int len, int seed) {
         byte[] out = new byte[len];
         for (int i = 0; i < len; i++) {
             out[i] = (byte) ((i * 31 + seed) & 0xFF);
@@ -26,26 +27,36 @@ public class AvatarAppletTest {
         return out;
     }
 
-    private static ResponseAPDU writeAvatarRaw(CardSimulator sim, byte[] data) {
+    /** Tải lên: mảnh 192B, P1 bit0 = start, bit1 = finish (mảnh cuối 0..192B). */
+    public static ResponseAPDU writeAvatar(CardSimulator sim, byte[] data) {
         if (data.length == 0) {
             return sim.transmitCommand(new CommandAPDU(0x80, 0x23, 0x03, 0x00));
         }
         ResponseAPDU last = null;
-        for (int off = 0; off < data.length; off += CHUNK) {
+        int off = 0;
+        while (true) {
             int len = Math.min(CHUNK, data.length - off);
-            int p1 = (off == 0 ? 0x01 : 0x00) | (off + len >= data.length ? 0x02 : 0x00);
-            last = sim.transmitCommand(new CommandAPDU(0x80, 0x23, p1, 0x00, Arrays.copyOfRange(data, off, off + len)));
-            if (last.getSW() != 0x9000) return last;
+            boolean finish = off + len >= data.length;
+            int p1 = (off == 0 ? 0x01 : 0x00) | (finish ? 0x02 : 0x00);
+            last = len == 0
+                    ? sim.transmitCommand(new CommandAPDU(0x80, 0x23, p1, 0x00))
+                    : sim.transmitCommand(new CommandAPDU(0x80, 0x23, p1, 0x00, Arrays.copyOfRange(data, off, off + len)));
+            if (last.getSW() != 0x9000 || finish) return last;
+            off += len;
         }
-        return last;
     }
 
-    private static byte[] readAvatarRaw(TestContext ctx, CardSimulator sim) {
+    public static int readAvatarLen(TestContext ctx, CardSimulator sim) {
         ResponseAPDU lenResp = sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0xFF, 0xFF, 256));
         ctx.assertSw(0x9000, lenResp, "GET_AVATAR length");
         byte[] ld = lenResp.getData();
         ctx.assertEquals(2, ld.length, "avatar length is 2 bytes");
-        int totalLen = ((ld[0] & 0xFF) << 8) | (ld[1] & 0xFF);
+        return ((ld[0] & 0xFF) << 8) | (ld[1] & 0xFF);
+    }
+
+    /** Tải xuống: P1P2 = offset bản rõ (bội số 192). */
+    public static byte[] readAvatar(TestContext ctx, CardSimulator sim) {
+        int totalLen = readAvatarLen(ctx, sim);
         ByteArrayOutputStream out = new ByteArrayOutputStream(totalLen);
         int offset = 0;
         while (offset < totalLen) {
@@ -53,7 +64,7 @@ public class AvatarAppletTest {
                     new CommandAPDU(0x80, 0x24, (offset >> 8) & 0xFF, offset & 0xFF, 256));
             ctx.assertSw(0x9000, chunkResp, "GET_AVATAR chunk at " + offset);
             byte[] chunk = chunkResp.getData();
-            if (chunk.length == 0) break;
+            ctx.assertEquals(Math.min(CHUNK, totalLen - offset), chunk.length, "chunk length at " + offset);
             out.write(chunk, 0, chunk.length);
             offset += chunk.length;
         }
@@ -63,89 +74,114 @@ public class AvatarAppletTest {
     public static void runAll(final TestContext ctx) {
         ctx.startSuite("AvatarAppletTest");
 
-        ctx.run("Staff writes 1500B chunked avatar after ISSUE_CARD (before PIN) and persists across reconnect", new Runnable() {
+        ctx.run("Avatar not accessible before PIN: unissued/no-PIN -> 6985, PIN not verified -> 6982, nothing stored", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = Milestone1AppletTest.newSim();
-                byte[] sample1500 = makeSampleBytes(1500, 17);
+                byte[] sample = makeSampleBytes(500, 17);
 
-                ctx.assertSw(0x6985, sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0xFF, 0xFF, 256)),
-                        "GET_AVATAR on unissued card -> 6985");
-                ctx.assertSw(0x6985, writeAvatarRaw(sim, sample1500),
-                        "SET_AVATAR on unissued card -> 6985");
+                ctx.assertSw(0x6985, cmd(sim, 0x24, 0xFF, 0xFF, null), "GET_AVATAR on unissued card -> 6985");
+                ctx.assertSw(0x6985, writeAvatar(sim, sample), "SET_AVATAR on unissued card -> 6985");
 
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue(1, "KH-AVT-01", "Nguyễn Văn A", "01/01/2000", "001200001234"),
-                        256)), "ISSUE_CARD");
-                ctx.assertEquals(0, readAvatarRaw(ctx, sim).length, "newly issued card has 0-byte avatar");
+                Milestone1AppletTest.issueCard(sim, 1);
+                ctx.assertSw(0x6985, writeAvatar(sim, sample), "SET_AVATAR after ISSUE, before CREATE_PIN -> 6985");
+                ctx.assertSw(0x6985, cmd(sim, 0x24, 0xFF, 0xFF, null), "GET_AVATAR before CREATE_PIN -> 6985");
 
-                ctx.assertSw(0x9000, writeAvatarRaw(sim, sample1500), "SET_AVATAR 1500B");
-                ctx.assertArrayEquals(sample1500, readAvatarRaw(ctx, sim), "avatar bytes match immediately after write");
+                ctx.assertSw(0x9000, pin(sim, 0x10, "123456"), "CREATE_PIN");
+                ctx.assertSw(0x6982, writeAvatar(sim, sample), "SET_AVATAR before VERIFY_PIN -> 6982");
+                ctx.assertSw(0x6982, cmd(sim, 0x24, 0xFF, 0xFF, null), "GET_AVATAR before VERIFY_PIN -> 6982");
+                ctx.assertSw(0x6982, cmd(sim, 0x24, 0x00, 0x00, null), "GET_AVATAR chunk before VERIFY_PIN -> 6982");
 
-                sim.reset();
-                sim.selectApplet(AIDUtil.create(Milestone1AppletTest.AID_HEX));
-                ctx.assertArrayEquals(sample1500, readAvatarRaw(ctx, sim), "avatar persists across reconnect/reselect");
+                ctx.assertSw(0x9000, pin(sim, 0x11, "123456"), "VERIFY_PIN");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "no avatar stored by rejected attempts");
             }
         });
 
-        ctx.run("After PIN created, unauth SET_AVATAR fails 6982; after verifyPin customer overwrites and clears", new Runnable() {
+        ctx.run("Streaming CBC avatar round-trip byte-exact for sizes 1,100,191,192,193,384,1500,8192 (+ persists across reconnect)", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = Milestone1AppletTest.newSim();
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue(0, "KH-AVT-02", "Trần Thị B", "02/02/2001", "001201005678"),
-                        256)), "ISSUE_CARD");
+                Milestone1AppletTest.issueAndLogin(sim, 0, "123456");
+                int[] sizes = { 1, 100, 191, 192, 193, 384, 1500, 8192 };
+                for (int n : sizes) {
+                    byte[] sample = makeSampleBytes(n, n);
+                    ctx.assertSw(0x9000, writeAvatar(sim, sample), "SET_AVATAR " + n + "B");
+                    ctx.assertEquals(n, readAvatarLen(ctx, sim), "plain length " + n);
+                    ctx.assertArrayEquals(sample, readAvatar(ctx, sim), "avatar " + n + "B byte-exact");
+                }
+                byte[] last = makeSampleBytes(8192, 8192);
+                Milestone1AppletTest.reconnect(sim);
+                ctx.assertSw(0x6982, cmd(sim, 0x24, 0xFF, 0xFF, null), "GET_AVATAR requires PIN after reconnect");
+                ctx.assertSw(0x9000, pin(sim, 0x11, "123456"), "re-login");
+                ctx.assertArrayEquals(last, readAvatar(ctx, sim), "8192B avatar persists across reconnect");
 
-                byte[] initial500 = makeSampleBytes(500, 42);
-                ctx.assertSw(0x9000, writeAvatarRaw(sim, initial500), "SET_AVATAR before PIN");
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x10, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "CREATE_PIN");
+                // Offset beyond end returns 0 bytes; misaligned offset rejected
+                ResponseAPDU pastEnd = cmd(sim, 0x24, 0x20, 0x40, null); // 8256 = 43*192
+                ctx.assertSw(0x9000, pastEnd, "offset >= plainLen -> 9000");
+                ctx.assertEquals(0, pastEnd.getData().length, "offset >= plainLen -> 0 bytes");
+                ctx.assertSw(0x6A86, cmd(sim, 0x24, 0x00, 0x64, null), "offset 100 (not multiple of 192) -> 6A86");
+                ctx.assertSw(0x6A86, cmd(sim, 0x24, 0x00, 0xC1, null), "offset 193 -> 6A86");
 
-                byte[] updated800 = makeSampleBytes(800, 99);
-                ctx.assertSw(0x6982, writeAvatarRaw(sim, updated800), "unauthenticated SET_AVATAR -> 6982");
-                ctx.assertSw(0x6982, sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0xFF, 0xFF, 256)),
-                        "unauthenticated GET_AVATAR -> 6982");
-
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x11, 0, 0, "123456".getBytes(StandardCharsets.US_ASCII))), "VERIFY_PIN");
-                ctx.assertArrayEquals(initial500, readAvatarRaw(ctx, sim), "initial encrypted avatar decrypted intact");
-                ctx.assertSw(0x9000, writeAvatarRaw(sim, updated800), "customer overwrote avatar");
-                ctx.assertArrayEquals(updated800, readAvatarRaw(ctx, sim), "overwritten avatar matches");
-
-                ctx.assertSw(0x9000, writeAvatarRaw(sim, new byte[0]), "clear avatar");
-                ctx.assertEquals(0, readAvatarRaw(ctx, sim).length, "cleared avatar length is 0");
+                ctx.assertSw(0x9000, writeAvatar(sim, new byte[0]), "clear avatar");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "cleared avatar length is 0");
             }
         });
 
-        ctx.run("Avatar > 8192B fails with 6A84; interrupted partial write preserves previously committed avatar", new Runnable() {
+        ctx.run("Chunk rules: >8192B -> 6A84, non-final chunk != 192 -> 6700, continuation without start -> 6985; failures leave no half avatar", new Runnable() {
             @Override
             public void run() {
                 CardSimulator sim = Milestone1AppletTest.newSim();
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(
-                        0x80, 0x02, 0, 0,
-                        Milestone1AppletTest.packIssue(2, "KH-AVT-03", "Lê Văn C", "03/03/2002", "001202009999"),
-                        256)), "ISSUE_CARD");
+                Milestone1AppletTest.issueAndLogin(sim, 2, "123456");
 
                 byte[] committed = makeSampleBytes(600, 7);
-                ctx.assertSw(0x9000, writeAvatarRaw(sim, committed), "initial committed avatar");
-                ctx.assertArrayEquals(committed, readAvatarRaw(ctx, sim), "initial committed avatar matches");
+                ctx.assertSw(0x9000, writeAvatar(sim, committed), "initial committed avatar");
+                ctx.assertArrayEquals(committed, readAvatar(ctx, sim), "initial avatar matches");
+
+                // Continuation chunk with no upload in progress
+                ctx.assertSw(0x6985, cmd(sim, 0x23, 0x00, 0x00, new byte[CHUNK]), "middle chunk without start -> 6985");
+                ctx.assertSw(0x6985, cmd(sim, 0x23, 0x02, 0x00, new byte[10]), "finish chunk without start -> 6985");
+                ctx.assertArrayEquals(committed, readAvatar(ctx, sim), "rejected stray chunks do not touch avatar");
+
+                ctx.assertSw(0x6A86, cmd(sim, 0x23, 0x04, 0x00, new byte[CHUNK]), "bad P1 -> 6A86");
+                ctx.assertSw(0x6700, cmd(sim, 0x23, 0x01, 0x00, new byte[200]), "start chunk 200B (non-final) -> 6700");
+                ctx.assertArrayEquals(committed, readAvatar(ctx, sim), "rejected start chunk did not start upload");
 
                 byte[] oversized = makeSampleBytes(8200, 55);
-                ctx.assertSw(0x6A84, writeAvatarRaw(sim, oversized), "oversized avatar (>8192B) -> 6A84");
-                ctx.assertArrayEquals(committed, readAvatarRaw(ctx, sim), "oversized write did not corrupt committed avatar");
+                ctx.assertSw(0x6A84, writeAvatar(sim, oversized), "oversized avatar (>8192B) -> 6A84");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "aborted oversized upload leaves no avatar (never half)");
+                ctx.assertSw(0x6985, cmd(sim, 0x23, 0x02, 0x00, new byte[8]), "upload aborted after 6A84");
 
-                byte[] partialChunk = new byte[200];
-                Arrays.fill(partialChunk, (byte) 0xAA);
-                ctx.assertSw(0x9000, sim.transmitCommand(new CommandAPDU(0x80, 0x23, 0x01, 0x00, partialChunk)),
-                        "interrupted start chunk accepted into staging");
-                ctx.assertArrayEquals(committed, readAvatarRaw(ctx, sim),
-                        "interrupted partial write left committed avatar intact");
+                ctx.assertSw(0x9000, writeAvatar(sim, committed), "re-upload");
+                ctx.assertSw(0x9000, cmd(sim, 0x23, 0x01, 0x00, new byte[CHUNK]), "start a new upload");
+                ctx.assertSw(0x6700, cmd(sim, 0x23, 0x00, 0x00, new byte[100]), "middle chunk 100B -> 6700");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "upload aborted -> no avatar");
+                ctx.assertSw(0x6985, cmd(sim, 0x23, 0x02, 0x00, new byte[8]), "cannot finish an aborted upload");
+            }
+        });
 
-                ResponseAPDU pastEnd = sim.transmitCommand(new CommandAPDU(0x80, 0x24, 0x02, 0x58, 256)); // 600 = 0x0258
-                ctx.assertSw(0x9000, pastEnd, "GET_AVATAR at offset == avatarLen returns 9000");
-                ctx.assertEquals(0, pastEnd.getData().length, "GET_AVATAR at offset == avatarLen returns 0 bytes");
+        ctx.run("Unfinished avatar upload (tear / reconnect / logout) leaves no avatar, never a half avatar", new Runnable() {
+            @Override
+            public void run() {
+                CardSimulator sim = Milestone1AppletTest.newSim();
+                Milestone1AppletTest.issueAndLogin(sim, 0, "123456");
+                byte[] committed = makeSampleBytes(1000, 3);
+                ctx.assertSw(0x9000, writeAvatar(sim, committed), "committed avatar");
+
+                // Start + 2 chunks then card is pulled (reset) before finish
+                ctx.assertSw(0x9000, cmd(sim, 0x23, 0x01, 0x00, new byte[CHUNK]), "start chunk");
+                ctx.assertSw(0x9000, cmd(sim, 0x23, 0x00, 0x00, new byte[CHUNK]), "middle chunk");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "during upload avatar reads as absent");
+                Milestone1AppletTest.reconnect(sim);
+                ctx.assertSw(0x9000, pin(sim, 0x11, "123456"), "re-login");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "after tear: no avatar");
+                ctx.assertSw(0x6985, cmd(sim, 0x23, 0x02, 0x00, new byte[10]), "cannot resume upload after reconnect");
+
+                // Logout mid-upload also aborts
+                ctx.assertSw(0x9000, cmd(sim, 0x23, 0x01, 0x00, new byte[CHUNK]), "start chunk 2");
+                ctx.assertSw(0x9000, cmd(sim, 0x03, 0, 0, null), "LOGOUT");
+                ctx.assertSw(0x9000, pin(sim, 0x11, "123456"), "re-login 2");
+                ctx.assertSw(0x6985, cmd(sim, 0x23, 0x02, 0x00, new byte[10]), "upload aborted by logout");
+                ctx.assertEquals(0, readAvatarLen(ctx, sim), "no avatar after aborted upload");
             }
         });
     }

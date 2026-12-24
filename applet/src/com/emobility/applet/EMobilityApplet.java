@@ -8,6 +8,7 @@ import javacard.framework.JCSystem;
 import javacard.framework.OwnerPIN;
 import javacard.framework.Util;
 import javacard.security.AESKey;
+import javacard.security.CryptoException;
 import javacard.security.KeyBuilder;
 import javacard.security.KeyPair;
 import javacard.security.MessageDigest;
@@ -19,15 +20,24 @@ import javacardx.crypto.Cipher;
 /**
  * JavaCard E-Mobility Applet (Java Card 3.0.4 Classic).
  *
- * Bảo mật & Mật mã trên chip:
- *  - Định danh thẻ 16 byte có cấu trúc: <Đơn vị>-<YYMMDD>-<Thứ tự> (VD: ST01-261218-0001).
- *  - Cặp khóa bất đối xứng RSA-1024 tự sinh trên chip khi phát hành/ghi đè:
- *      + INS 0x04 (GET_PUBLIC_KEY)  : Xuất RSA Public Key lưu lên CSDL.
- *      + INS 0x05 (SIGN_CHALLENGE)  : Ký Challenge ngẫu nhiên bằng RSA-SHA1 (shortcut: jCardSim 3.0.4 chưa hỗ trợ ALG_RSA_SHA_256_PKCS1).
- *  - Mã hóa dữ liệu nhạy cảm (Thông tin cá nhân & Ảnh đại diện) bằng AES-128-CBC + IV ngẫu nhiên:
- *      + Master Key (16B) tự sinh ngẫu nhiên trong RAM khi tạo PIN, KHÔNG BAO GIỜ lưu bản rõ trong EEPROM.
- *      + Master Key chỉ được bọc (wrap) bằng KEK_PIN = KDF(PIN, pinSalt) (Iterated SHA-256).
- *      + PUK chỉ dùng để xác thực quyền quản trị (Mở khóa PIN, Đổi hạng, Ghi đè thẻ), KHÔNG giải mã được dữ liệu cũ.
+ * Thiết kế bảo mật thực tế trên chip (không lưu PUK trên thẻ):
+ *  - Định danh thẻ 16 byte (UID) do Issuer chỉ định (P1=1) hoặc chip tự sinh ngẫu nhiên (P1=0).
+ *  - Issuer Public Key (RSA-1024) nạp MỘT LẦN DUY NHẤT trong vòng đời thẻ (INS 0x07); WIPE không xóa khóa này.
+ *  - "issuer-sig": mọi lệnh quản trị và mọi lệnh thay đổi giá trị (ISSUE, WIPE, UNBLOCK, SET_TIER, TOPUP,
+ *    RENT, SWAP, RETURN, REDEEM) phải kèm chữ ký RSA-SHA1-PKCS1 128B của Issuer trên
+ *        cardUid(16) | INS(1) | cmdData | nonce(16)
+ *    với nonce lấy từ INS 0x06 (dùng một lần, nằm trong RAM). Riêng ISSUE dùng cardUid = 16 byte 0x00.
+ *  - Cặp khóa RSA-1024 của thẻ sinh trên chip khi phát hành; chữ ký của thẻ được phân tách miền:
+ *        INS 0x05 (xác thực thẻ) ký  0x41 'A' | cardUid(16) | challenge(16..32)
+ *        Biên lai giao dịch      ký  0x54 'T' | biên lai chuẩn 41B
+ *    => không đầu vào nào của 0x05 có thể tạo ra chữ ký hợp lệ cho biên lai.
+ *    (RSA-SHA1: jCardSim 3.0.4 chưa hỗ trợ ALG_RSA_SHA_256_PKCS1.)
+ *  - Thông tin cá nhân & ảnh đại diện LUÔN được mã hóa AES-128-CBC (IV ngẫu nhiên) bằng Master Key;
+ *    chỉ ghi/đọc được sau CREATE_PIN + VERIFY_PIN. Không bao giờ có bản rõ dữ liệu cá nhân trong EEPROM.
+ *  - Master Key (16B) sinh ngẫu nhiên khi tạo PIN, chỉ lưu dạng bọc bằng KEK = KDF(PIN, salt) (Iterated SHA-256);
+ *    Master Key & KEK nằm trong khóa AES transient (CLEAR_ON_DESELECT), mọi bộ đệm bản rõ đều là RAM.
+ *  - Chống xé (tear): trạng thái logic (độ dài/cờ) được lật trong transaction, sau đó mới xóa/ghi
+ *    vật lý bộ đệm lớn bên ngoài transaction. Bộ đọc chỉ tin vào độ dài/cờ.
  */
 public class EMobilityApplet extends Applet {
     public static final byte CLA = (byte) 0x80;
@@ -67,13 +77,17 @@ public class EMobilityApplet extends Applet {
     public static final short ADMIN_NONCE_LEN = (short) 16;
     public static final short RSA_SIG_LEN     = (short) 128;
 
+    // Byte phân tách miền chữ ký của thẻ (domain separation)
+    public static final byte  DOMAIN_AUTH     = (byte) 0x41; // 'A' - INS 0x05 SIGN_CHALLENGE
+    public static final byte  DOMAIN_TX       = (byte) 0x54; // 'T' - biên lai giao dịch (TOPUP/RETURN/REDEEM/SWAP)
+
     // Cấu hình mật mã AES-128 & KDF
     private static final short AES_BLOCK_LEN    = (short) 16;
     private static final short AES_KEY_LEN      = (short) 16;
     private static final short PIN_SALT_LEN     = (short) 8;
     private static final short KDF_ITERATIONS   = (short) 32;
-    private static final short CHALLENGE_MIN    = (short) 16;
-    private static final short CHALLENGE_MAX    = (short) 64;
+    public static final short CHALLENGE_MIN     = (short) 16;
+    public static final short CHALLENGE_MAX     = (short) 32;
 
     // Giới hạn độ dài trường thông tin (tính theo byte UTF-8)
     public static final short MAX_ID_LEN        = (short) 20;
@@ -81,10 +95,10 @@ public class EMobilityApplet extends Applet {
     public static final short MAX_DOB_LEN       = (short) 12;
     public static final short MAX_CCCD_LEN      = (short) 20;
     public static final short INFO_BUF_MAX      = (short) 128;
-    private static final short INFO_ENC_MAX     = (short) 160;  // 16B IV + max 144B ciphertext
+    private static final short INFO_ENC_MAX     = (short) 160;  // 16B IV + tối đa 144B ciphertext
     public static final short MAX_AVATAR_LEN    = (short) 8192;
-    private static final short AVATAR_ENC_MAX   = (short) 8224; // 16B IV + max 8208B ciphertext
-    public static final short AVATAR_CHUNK_MAX  = (short) 200;
+    private static final short AVATAR_ENC_MAX   = (short) 8224; // 16B IV + tối đa 8208B ciphertext
+    public static final short AVATAR_CHUNK      = (short) 192;  // bội số của 16 (khối AES)
 
     // Giới hạn & đơn giá nghiệp vụ Thuê/Trả xe điện trên chip
     public static final short MAX_VEH_LEN       = (short) 20;
@@ -95,22 +109,28 @@ public class EMobilityApplet extends Applet {
     public static final short RATE_PER_BLOCK    = (short) 400;
     public static final byte  DISCOUNT_MONTHLY  = (byte) 20;
     public static final byte  DISCOUNT_VIP      = (byte) 40;
+    public static final byte  MAX_SOC_PERCENT   = (byte) 100;
 
     // Cấu hình Ví điện tử, Eco-Points & Ký số giao dịch RSA-1024
     public static final byte  TX_TYPE_TOPUP         = (byte) 0x01;
     public static final byte  TX_TYPE_PAY_RENTAL    = (byte) 0x02;
     public static final byte  TX_TYPE_REDEEM_ECO    = (byte) 0x03;
+    public static final byte  TX_TYPE_ECO_REWARD    = (byte) 0x04; // SWAP_BATTERY: amount = điểm, balanceAfter = tổng điểm
     public static final byte  ECO_MIN_SOC_PERCENT   = (byte) 15;
     public static final short ECO_REWARD_POINTS     = (short) 10;
     public static final short ECO_POINT_VALUE_VND   = (short) 500;
     public static final short NONCE_LEN             = (short) 8;
-    public static final short TX_SIGN_PAYLOAD_LEN   = (short) 41;
+    public static final short TX_RECEIPT_LEN        = (short) 41; // biên lai chuẩn (không gồm byte miền)
+    public static final short TX_SIGN_PAYLOAD_LEN   = (short) 42; // DOMAIN_TX + biên lai 41B
     public static final short TX_LOG_CAPACITY       = (short) 5;
     public static final short TX_LOG_RECORD_LEN     = (short) 17;
     private static final short TX_LOG_BUF_LEN       = (short) 85; // 5 * 17B
     private static final byte[] MIN_RENT_BALANCE_U32 = { (byte) 0x00, (byte) 0x00, (byte) 0x27, (byte) 0x10 }; // 10,000 VND
     private static final byte[] MAX_WALLET_BALANCE_U32 = { (byte) 0x05, (byte) 0xF5, (byte) 0xE1, (byte) 0x00 }; // 100,000,000 VND
     private static final byte[] MAX_REDEEM_POINTS_U32  = { (byte) 0x00, (byte) 0x03, (byte) 0x0D, (byte) 0x40 }; // 200,000 pts = 100M VND
+    private static final byte[] MAX_RENTAL_SECONDS_U32 = { (byte) 0x00, (byte) 0x27, (byte) 0x8D, (byte) 0x00 }; // 30 ngày = 2,592,000s
+    // UID 16 byte 0x00: dùng trong payload chữ ký Issuer của ISSUE_CARD (host chưa biết UID khi P1=0)
+    private static final byte[] ZERO_UID = new byte[16];
 
     // Mã lỗi chuẩn ISO 7816-4
     public static final short SW_AUTH_REQUIRED            = (short) 0x6982;
@@ -135,8 +155,6 @@ public class EMobilityApplet extends Applet {
     private final SessionPIN userPin;
     private final RSAPublicKey issuerPublicKey;
     private boolean hasIssuerKey;
-    private final byte[] adminNonce;
-    private final byte[] adminNonceReady;
     private final RandomData random;
     private final byte[] cardUid;
     private boolean isIssued;
@@ -144,33 +162,22 @@ public class EMobilityApplet extends Applet {
     private boolean hasInfo;
     private byte cardTier;
 
-    // Mật mã AES-128 Master Key (bọc bằng KDF(PIN)) & RSA-1024
+    // Mật mã: RSA-1024 của thẻ (EEPROM) & AES-128 Master Key (chỉ lưu dạng bọc)
     private final KeyPair rsaKeyPair;
     private final Signature rsaSigner;
     private final MessageDigest sha256;
     private final Cipher aesEcbCipher;
     private final Cipher aesCbcCipher;
-    private final AESKey kekAesKey;
-    private final AESKey activeMasterKey;
     private final byte[] pinSalt;
     private final byte[] wrappedMasterKey;
     private boolean hasMasterKey;
-    private final byte[] cryptoScratch; // 48B RAM: 0..31 SHA-256 digest / temp, 32..47 masterKey / IV temp
-    private final byte[] masterKeyLoadedFlag; // 1B RAM flag
 
-    // Vùng lưu trữ thông tin & ảnh (mã hóa AES-128-CBC sau khi có PIN)
+    // Vùng lưu trữ thông tin & ảnh: LUÔN là bản mã [16B IV][ciphertext AES-128-CBC + PKCS#7]
     private final byte[] infoBuf;
     private short infoLen;
-    private boolean infoEncrypted;
-    private final byte[] infoTempBuf;
-
     private final byte[] avatarBuf;
-    private final byte[] avatarTempBuf;
-    private short avatarLen;
-    private short avatarPlainLen;
-    private boolean avatarEncrypted;
-    private final short[] avatarWriteOffset;
-    private final byte[] avatarDecryptedFlag;
+    private short avatarLen;        // tổng độ dài lưu trữ (IV + ciphertext), 0 = không có ảnh
+    private short avatarPlainLen;   // độ dài bản rõ
 
     // Trạng thái thuê xe điện lưu bền vững trên EEPROM
     private byte rentalStatus;
@@ -187,10 +194,20 @@ public class EMobilityApplet extends Applet {
     private final byte[] txLogBuf;
     private byte txLogHead;
     private byte txLogCount;
-    private final byte[] txSignBuf;
 
-    // Bộ đệm tạm trong RAM cho phép toán 32-bit tính cước trên chip
-    private final byte[] ramScratch;
+    // ===== Bí mật phiên: CHỈ nằm trong RAM (transient CLEAR_ON_DESELECT) =====
+    private final AESKey kekAesKey;           // TYPE_AES_TRANSIENT_DESELECT
+    private final AESKey activeMasterKey;     // TYPE_AES_TRANSIENT_DESELECT
+    private final byte[] adminNonce;          // 16B nonce Issuer dùng một lần
+    private final byte[] adminNonceReady;     // 1B
+    private final byte[] cryptoScratch;       // 48B: 0..31 digest SHA-256 / tạm, 32..47 Master Key
+    private final byte[] masterKeyLoadedFlag; // 1B
+    private final byte[] infoTempBuf;         // 160B: bản mã thông tin trước khi commit
+    private final byte[] txSignBuf;           // 64B: payload ký (biên lai 42B / xác thực 49B)
+    private final byte[] ramScratch;          // 32B: phép toán 32-bit, salt/khóa bọc tạm
+    private final byte[] avatarChain;         // 16B: giá trị chuỗi CBC (khối bản mã cuối) khi tải ảnh lên
+    private final short[] avatarUpState;      // [0] = offset ghi bản mã, [1] = số byte bản rõ đã nhận
+    private final byte[] avatarUploadActive;  // 1B
 
     public static void install(byte[] bArray, short bOffset, byte bLength) {
         EMobilityApplet applet = new EMobilityApplet();
@@ -205,8 +222,6 @@ public class EMobilityApplet extends Applet {
         this.userPin = new SessionPIN(PIN_TRY_LIMIT, PIN_MAX_LEN);
         this.issuerPublicKey = (RSAPublicKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_PUBLIC, KeyBuilder.LENGTH_RSA_1024, false);
         this.hasIssuerKey = false;
-        this.adminNonce = JCSystem.makeTransientByteArray(ADMIN_NONCE_LEN, JCSystem.CLEAR_ON_DESELECT);
-        this.adminNonceReady = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
         this.random = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
         this.cardUid = new byte[CARD_UID_LEN];
 
@@ -215,30 +230,19 @@ public class EMobilityApplet extends Applet {
         this.sha256 = MessageDigest.getInstance(MessageDigest.ALG_SHA_256, false);
         this.aesEcbCipher = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_ECB_NOPAD, false);
         this.aesCbcCipher = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_CBC_NOPAD, false);
-        this.kekAesKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_128, false);
-        this.activeMasterKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_128, false);
         this.pinSalt = new byte[PIN_SALT_LEN];
         this.wrappedMasterKey = new byte[AES_KEY_LEN];
         this.hasMasterKey = false;
-        this.cryptoScratch = JCSystem.makeTransientByteArray((short) 48, JCSystem.CLEAR_ON_DESELECT);
-        this.masterKeyLoadedFlag = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
 
         this.isIssued = false;
         this.hasPin = false;
         this.hasInfo = false;
         this.cardTier = (byte) 0;
         this.infoBuf = new byte[INFO_ENC_MAX];
-        this.infoTempBuf = new byte[INFO_ENC_MAX];
         this.infoLen = (short) 0;
-        this.infoEncrypted = false;
-
         this.avatarBuf = new byte[AVATAR_ENC_MAX];
-        this.avatarTempBuf = new byte[AVATAR_ENC_MAX];
         this.avatarLen = (short) 0;
         this.avatarPlainLen = (short) 0;
-        this.avatarEncrypted = false;
-        this.avatarWriteOffset = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
-        this.avatarDecryptedFlag = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
 
         this.rentalStatus = RENTAL_IDLE;
         this.checkoutTs = new byte[4];
@@ -252,10 +256,26 @@ public class EMobilityApplet extends Applet {
         this.txLogBuf = new byte[TX_LOG_BUF_LEN];
         this.txLogHead = (byte) 0;
         this.txLogCount = (byte) 0;
+
+        // Bí mật phiên trong RAM
+        this.kekAesKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_AES_128, false);
+        this.activeMasterKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_AES_128, false);
+        this.adminNonce = JCSystem.makeTransientByteArray(ADMIN_NONCE_LEN, JCSystem.CLEAR_ON_DESELECT);
+        this.adminNonceReady = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
+        this.cryptoScratch = JCSystem.makeTransientByteArray((short) 48, JCSystem.CLEAR_ON_DESELECT);
+        this.masterKeyLoadedFlag = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
+        this.infoTempBuf = JCSystem.makeTransientByteArray(INFO_ENC_MAX, JCSystem.CLEAR_ON_DESELECT);
         this.txSignBuf = JCSystem.makeTransientByteArray((short) 64, JCSystem.CLEAR_ON_DESELECT);
         this.ramScratch = JCSystem.makeTransientByteArray((short) 32, JCSystem.CLEAR_ON_DESELECT);
+        this.avatarChain = JCSystem.makeTransientByteArray(AES_BLOCK_LEN, JCSystem.CLEAR_ON_DESELECT);
+        this.avatarUpState = JCSystem.makeTransientShortArray((short) 2, JCSystem.CLEAR_ON_DESELECT);
+        this.avatarUploadActive = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
     }
 
+    /**
+     * Xóa toàn bộ bí mật phiên. Chỉ chạm vào RAM (khóa transient & mảng transient) — KHÔNG ghi EEPROM
+     * (trừ cờ validated của OwnerPIN vốn nằm trong RAM theo đặc tả).
+     */
     private void clearSessionSecrets() {
         userPin.reset();
         adminNonceReady[0] = (byte) 0;
@@ -263,10 +283,16 @@ public class EMobilityApplet extends Applet {
         activeMasterKey.clearKey();
         kekAesKey.clearKey();
         masterKeyLoadedFlag[0] = (byte) 0;
-        avatarDecryptedFlag[0] = (byte) 0;
         Util.arrayFillNonAtomic(cryptoScratch, (short) 0, (short) cryptoScratch.length, (byte) 0);
-        Util.arrayFillNonAtomic(infoTempBuf, (short) 0, (short) infoTempBuf.length, (byte) 0);
-        Util.arrayFillNonAtomic(avatarTempBuf, (short) 0, (short) avatarTempBuf.length, (byte) 0);
+        Util.arrayFillNonAtomic(infoTempBuf, (short) 0, INFO_ENC_MAX, (byte) 0);
+        abortAvatarUpload();
+    }
+
+    private void abortAvatarUpload() {
+        avatarUploadActive[0] = (byte) 0;
+        avatarUpState[0] = (short) 0;
+        avatarUpState[1] = (short) 0;
+        Util.arrayFillNonAtomic(avatarChain, (short) 0, AES_BLOCK_LEN, (byte) 0);
     }
 
     public void deselect() {
@@ -386,18 +412,14 @@ public class EMobilityApplet extends Applet {
         Util.arrayFillNonAtomic(cryptoScratch, (short) 0, (short) 32, (byte) 0);
     }
 
-    /**
-     * Bọc 16B Master Key (tại mkOff trong cryptoScratch) bằng kekAesKey -> ghi ra dest[destOff..destOff+15].
-     */
+    /** Bọc 16B Master Key bằng kekAesKey -> dest (RAM). */
     private void wrapMasterKey(byte[] mkBuf, short mkOff, byte[] dest, short destOff) {
         aesEcbCipher.init(kekAesKey, Cipher.MODE_ENCRYPT);
         aesEcbCipher.doFinal(mkBuf, mkOff, AES_KEY_LEN, dest, destOff);
         kekAesKey.clearKey();
     }
 
-    /**
-     * Giải bọc wrappedMasterKey bằng kekAesKey -> ghi 16B Master Key vào dest[destOff..destOff+15].
-     */
+    /** Giải bọc wrappedMasterKey bằng kekAesKey -> ghi 16B Master Key vào dest (RAM). */
     private void unwrapMasterKey(byte[] dest, short destOff) {
         aesEcbCipher.init(kekAesKey, Cipher.MODE_DECRYPT);
         aesEcbCipher.doFinal(wrappedMasterKey, (short) 0, AES_KEY_LEN, dest, destOff);
@@ -405,28 +427,24 @@ public class EMobilityApplet extends Applet {
     }
 
     /**
-     * Mã hóa AES-128-CBC + PKCS#7 padding thủ công.
-     * Lưu dạng [16B IV][ciphertext] vào outBuf[0..totalOutLen-1]. Trả về totalOutLen.
-     * Lưu ý: plainBuf phải có thêm ít nhất 16 byte trống sau plainLen để thêm padding.
+     * Mã hóa AES-128-CBC + PKCS#7: lưu [16B IV][ciphertext] vào outBuf (RAM). Trả về tổng độ dài.
+     * plainBuf phải có thêm 16 byte trống sau plainLen để thêm padding.
      */
-    private short encryptCbcPkcs7(byte[] plainBuf, short plainLen, byte[] outBuf) {
+    private short encryptCbcPkcs7(byte[] plainBuf, short plainOff, short plainLen, byte[] outBuf) {
         short padLen = (short) (AES_BLOCK_LEN - (short) (plainLen % AES_BLOCK_LEN));
         short paddedLen = (short) (plainLen + padLen);
-        Util.arrayFillNonAtomic(plainBuf, plainLen, padLen, (byte) padLen);
+        Util.arrayFillNonAtomic(plainBuf, (short) (plainOff + plainLen), padLen, (byte) padLen);
 
-        // Sinh 16B IV ngẫu nhiên ghi vào đầu outBuf
         random.generateData(outBuf, (short) 0, AES_BLOCK_LEN);
-
         aesCbcCipher.init(activeMasterKey, Cipher.MODE_ENCRYPT, outBuf, (short) 0, AES_BLOCK_LEN);
-        short encLen = aesCbcCipher.doFinal(plainBuf, (short) 0, paddedLen, outBuf, AES_BLOCK_LEN);
+        short encLen = aesCbcCipher.doFinal(plainBuf, plainOff, paddedLen, outBuf, AES_BLOCK_LEN);
         return (short) (AES_BLOCK_LEN + encLen);
     }
 
     /**
-     * Giải mã AES-128-CBC từ inBuf ([16B IV][ciphertext], tổng inLen) vào outBuf.
-     * Gỡ PKCS#7 padding và trả về độ dài plaintext.
+     * Giải mã AES-128-CBC ([16B IV][ciphertext], tổng inLen) vào outBuf[outOff..]. Gỡ PKCS#7, trả về độ dài bản rõ.
      */
-    private short decryptCbcPkcs7(byte[] inBuf, short inLen, byte[] outBuf) {
+    private short decryptCbcPkcs7(byte[] inBuf, short inLen, byte[] outBuf, short outOff) {
         if (inLen < (short) (AES_BLOCK_LEN * 2)) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
@@ -434,27 +452,27 @@ public class EMobilityApplet extends Applet {
         if ((short) (cipherLen % AES_BLOCK_LEN) != (short) 0) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
-
         aesCbcCipher.init(activeMasterKey, Cipher.MODE_DECRYPT, inBuf, (short) 0, AES_BLOCK_LEN);
-        short decLen = aesCbcCipher.doFinal(inBuf, AES_BLOCK_LEN, cipherLen, outBuf, (short) 0);
-        if (decLen <= (short) 0) {
-            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-        }
+        short decLen = aesCbcCipher.doFinal(inBuf, AES_BLOCK_LEN, cipherLen, outBuf, outOff);
+        short padLen = (short) (outBuf[(short) (outOff + decLen - 1)] & (short) 0x00FF);
+        checkPadding(outBuf, outOff, decLen, padLen);
+        return (short) (decLen - padLen);
+    }
 
-        short padLen = (short) (outBuf[(short) (decLen - 1)] & (short) 0x00FF);
+    /** Kiểm tra padding PKCS#7 ở cuối vùng giải mã [off, off+decLen). */
+    private void checkPadding(byte[] b, short off, short decLen, short padLen) {
         if (padLen < (short) 1 || padLen > AES_BLOCK_LEN || padLen > decLen) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
-        short plainLen = (short) (decLen - padLen);
-        for (short i = plainLen; i < decLen; i++) {
-            if ((short) (outBuf[i] & (short) 0x00FF) != padLen) {
+        short end = (short) (off + decLen);
+        for (short i = (short) (end - padLen); i < end; i++) {
+            if ((short) (b[i] & (short) 0x00FF) != padLen) {
                 ISOException.throwIt(ISO7816.SW_DATA_INVALID);
             }
         }
-        return plainLen;
     }
 
-    // ==================== APDU HELPERS ====================
+    // ==================== APDU & XÁC THỰC HELPERS ====================
 
     private short receiveFull(APDU apdu, byte[] buf) {
         short total = apdu.setIncomingAndReceive();
@@ -481,8 +499,46 @@ public class EMobilityApplet extends Applet {
         }
     }
 
+    /** Lệnh có chữ ký Issuer: thiếu chỗ cho 128B chữ ký => 6982. Trả về độ dài cmdData (không gồm chữ ký). */
+    private short signedDataLen(short lc) {
+        if (lc <= RSA_SIG_LEN) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+        return (short) (lc - RSA_SIG_LEN);
+    }
+
+    /** Phiên khách hàng: đã phát hành + đã có PIN (6985), PIN đã xác minh (6982). */
+    private void requirePinSession() {
+        if (!isIssued || !hasPin) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (!userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+    }
+
+    /** Như requirePinSession và Master Key đã nạp trong RAM (cho dữ liệu cá nhân mã hóa). */
+    private void requireUnlockedSession() {
+        requirePinSession();
+        if (!hasMasterKey || masterKeyLoadedFlag[0] != (byte) 1) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+    }
+
+    /** Lệnh thay đổi giá trị của khách: phát hành + có PIN + PIN đã xác minh, nếu không => 6982. */
+    private void requireUserAuthValueOp() {
+        if (!isIssued || !hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
+        }
+    }
+
+    /**
+     * Xác minh issuer-sig: RSA-SHA1-PKCS1 của Issuer trên  uid(16) | ins(1) | cmdData | nonce(16).
+     * uid = cardUid, riêng ISSUE_CARD dùng 16 byte 0x00 (zeroUid = true) vì host chưa biết UID khi P1=0.
+     * Nonce (INS 0x06) bị hủy ngay khi bắt đầu kiểm tra (dùng một lần, chống replay). Sai => 6982.
+     */
     private void verifyIssuerSigOrThrow(
-            byte ins,
+            byte ins, boolean zeroUid,
             byte[] cmdDataBuf, short cmdDataOff, short cmdDataLen,
             byte[] sigBuf, short sigOff
     ) {
@@ -490,21 +546,21 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(SW_AUTH_REQUIRED);
         }
         adminNonceReady[0] = (byte) 0;
-        short pos = (short) 0;
-        Util.arrayCopyNonAtomic(cardUid, (short) 0, txSignBuf, pos, CARD_UID_LEN);
-        pos = (short) (pos + CARD_UID_LEN);
-        txSignBuf[pos++] = ins;
-        if (cmdDataLen > (short) 0) {
-            Util.arrayCopyNonAtomic(cmdDataBuf, cmdDataOff, txSignBuf, pos, cmdDataLen);
-            pos = (short) (pos + cmdDataLen);
+        boolean ok = false;
+        try {
+            rsaSigner.init(issuerPublicKey, Signature.MODE_VERIFY);
+            rsaSigner.update(zeroUid ? ZERO_UID : cardUid, (short) 0, CARD_UID_LEN);
+            txSignBuf[0] = ins;
+            rsaSigner.update(txSignBuf, (short) 0, (short) 1);
+            if (cmdDataLen > (short) 0) {
+                rsaSigner.update(cmdDataBuf, cmdDataOff, cmdDataLen);
+            }
+            ok = rsaSigner.verify(adminNonce, (short) 0, ADMIN_NONCE_LEN, sigBuf, sigOff, RSA_SIG_LEN);
+        } catch (CryptoException e) {
+            ok = false;
         }
-        Util.arrayCopyNonAtomic(adminNonce, (short) 0, txSignBuf, pos, ADMIN_NONCE_LEN);
-        pos = (short) (pos + ADMIN_NONCE_LEN);
+        txSignBuf[0] = (byte) 0;
         Util.arrayFillNonAtomic(adminNonce, (short) 0, ADMIN_NONCE_LEN, (byte) 0);
-
-        rsaSigner.init(issuerPublicKey, Signature.MODE_VERIFY);
-        boolean ok = rsaSigner.verify(txSignBuf, (short) 0, pos, sigBuf, sigOff, RSA_SIG_LEN);
-        Util.arrayFillNonAtomic(txSignBuf, (short) 0, pos, (byte) 0);
         if (!ok) {
             ISOException.throwIt(SW_AUTH_REQUIRED);
         }
@@ -544,9 +600,44 @@ public class EMobilityApplet extends Applet {
         return infoBytesLen;
     }
 
+    /** Xóa vật lý (ngoài transaction) dữ liệu cá nhân & khóa bọc — chỉ gọi SAU khi cờ/độ dài đã về 0. */
+    private void scrubPersonalBuffers() {
+        Util.arrayFillNonAtomic(wrappedMasterKey, (short) 0, AES_KEY_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(pinSalt, (short) 0, PIN_SALT_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(infoBuf, (short) 0, INFO_ENC_MAX, (byte) 0);
+        Util.arrayFillNonAtomic(avatarBuf, (short) 0, AVATAR_ENC_MAX, (byte) 0);
+    }
+
+    /** Xóa vật lý nhật ký giao dịch & trạng thái thuê — chỉ gọi SAU khi txLogCount/độ dài đã về 0. */
+    private void scrubLogAndRentalBuffers() {
+        Util.arrayFillNonAtomic(txLogBuf, (short) 0, TX_LOG_BUF_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(vehicleIdBuf, (short) 0, MAX_VEH_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(batterySerialBuf, (short) 0, MAX_BAT_LEN, (byte) 0);
+    }
+
+    /** Lật nguyên tử (phải gọi trong transaction) toàn bộ trạng thái logic của một thẻ về rỗng. */
+    private void resetLogicalCardStateInTx() {
+        userPin.resetAndUnblock();
+        hasPin = false;
+        hasMasterKey = false;
+        hasInfo = false;
+        infoLen = (short) 0;
+        avatarLen = (short) 0;
+        avatarPlainLen = (short) 0;
+        UInt32Util.setZero(walletBalance, (short) 0);
+        UInt32Util.setZero(txCounter, (short) 0);
+        UInt32Util.setZero(ecoPoints, (short) 0);
+        txLogHead = (byte) 0;
+        txLogCount = (byte) 0;
+        rentalStatus = RENTAL_IDLE;
+        UInt32Util.setZero(checkoutTs, (short) 0);
+        vehicleIdLen = (short) 0;
+        batterySerialLen = (short) 0;
+    }
+
     // ==================== COMMAND HANDLERS ====================
 
-    // INS 0x01: Trả về 24 byte trạng thái:
+    // INS 0x01 (công khai): 24 byte trạng thái
     // [isIssued, hasPin, pinTries, isValidated, hasInfo, cardTier, rentalStatus, hasIssuerKey, 16B cardUid]
     private void handleGetStatus(APDU apdu, byte[] buf) {
         buf[0] = isIssued ? (byte) 1 : (byte) 0;
@@ -561,10 +652,10 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, (short) (8 + CARD_UID_LEN));
     }
 
-    // INS 0x07: Nạp Khóa công khai RSA-1024 của Hệ thống phát hành (Issuer Public Key) khi thẻ còn trắng
-    // Input: [2B modLen][modulus (128B)][2B expLen][exponent (1..4B)]
+    // INS 0x07: Nạp Issuer Public Key RSA-1024 — CHỈ MỘT LẦN trong vòng đời thẻ (khi sản xuất/cá thể hóa).
+    // Input: [2B modLen][modulus (128B, hoặc 129B có 0x00 đầu)][2B expLen][exponent (1..4B)]
     private void handleSetIssuerKey(APDU apdu, byte[] buf) {
-        if (isIssued) {
+        if (hasIssuerKey || isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         short lc = receiveFull(apdu, buf);
@@ -590,16 +681,16 @@ public class EMobilityApplet extends Applet {
         if (expLen < (short) 1 || expLen > (short) 4 || (short) (expOff + expLen) != (short) (off + lc)) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-        JCSystem.beginTransaction();
+        // Ghi khóa trước (không cần nguyên tử vì hasIssuerKey vẫn false), rồi bật cờ (ghi 1 trường = nguyên tử)
         issuerPublicKey.setModulus(buf, modOff, modLen);
         issuerPublicKey.setExponent(buf, expOff, expLen);
         hasIssuerKey = true;
-        JCSystem.commitTransaction();
     }
 
-    // INS 0x06: Thẻ sinh 16B cardNonce ngẫu nhiên trong RAM để chống Replay Attack cho các lệnh Quản trị
+    // INS 0x06: Thẻ sinh 16B nonce ngẫu nhiên trong RAM (dùng một lần) cho mọi lệnh có issuer-sig.
+    // Hoạt động khi đã có Issuer Key, kể cả trước khi phát hành (cần cho ISSUE_CARD).
     private void handleGetAdminChallenge(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasIssuerKey) {
+        if (!hasIssuerKey) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         random.generateData(adminNonce, (short) 0, ADMIN_NONCE_LEN);
@@ -608,53 +699,43 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, ADMIN_NONCE_LEN);
     }
 
-    // INS 0x08: Xóa trắng thẻ cũ (yêu cầu chữ ký RSA của Issuer trên [cardUid | 0x08 | cardNonce], chặn nếu đang thuê xe)
-    // Giữ nguyên issuerPublicKey để có thể phát hành lại ngay bằng INS_ISSUE_CARD.
+    // INS 0x08: Xóa trắng thẻ [128B issuerSig trên cardUid|0x08|nonce]; chặn nếu đang thuê xe.
+    // GIỮ NGUYÊN issuerPublicKey & hasIssuerKey (khóa Issuer không thể thay sau khi nạp).
     private void handleWipeCard(APDU apdu, byte[] buf) {
         if (!isIssued || rentalStatus != RENTAL_IDLE) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         short lc = receiveFull(apdu, buf);
         if (lc != RSA_SIG_LEN) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            ISOException.throwIt(lc < RSA_SIG_LEN ? SW_AUTH_REQUIRED : ISO7816.SW_WRONG_LENGTH);
         }
-        verifyIssuerSigOrThrow(INS_WIPE_CARD, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
+        verifyIssuerSigOrThrow(INS_WIPE_CARD, false, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
 
         clearSessionSecrets();
 
+        // (1) Lật trạng thái logic nguyên tử
         JCSystem.beginTransaction();
-        Util.arrayFillNonAtomic(cardUid, (short) 0, CARD_UID_LEN, (byte) 0);
-        userPin.resetAndUnblock();
-        Util.arrayFillNonAtomic(wrappedMasterKey, (short) 0, AES_KEY_LEN, (byte) 0);
-        Util.arrayFillNonAtomic(pinSalt, (short) 0, PIN_SALT_LEN, (byte) 0);
-        hasMasterKey = false;
-        Util.arrayFillNonAtomic(infoBuf, (short) 0, INFO_ENC_MAX, (byte) 0);
-        infoLen = (short) 0;
-        infoEncrypted = false;
-        hasInfo = false;
-        Util.arrayFillNonAtomic(avatarBuf, (short) 0, AVATAR_ENC_MAX, (byte) 0);
-        avatarLen = (short) 0;
-        avatarPlainLen = (short) 0;
-        avatarEncrypted = false;
+        Util.arrayCopy(ZERO_UID, (short) 0, cardUid, (short) 0, CARD_UID_LEN);
+        resetLogicalCardStateInTx();
         cardTier = (byte) 0;
-        UInt32Util.setZero(walletBalance, (short) 0);
-        UInt32Util.setZero(txCounter, (short) 0);
-        UInt32Util.setZero(ecoPoints, (short) 0);
-        Util.arrayFillNonAtomic(txLogBuf, (short) 0, TX_LOG_BUF_LEN, (byte) 0);
-        txLogHead = (byte) 0;
-        txLogCount = (byte) 0;
         isIssued = false;
-        hasPin = false;
         JCSystem.commitTransaction();
+
+        // (2) Xóa vật lý ngoài transaction (không còn reachable)
+        scrubPersonalBuffers();
+        scrubLogAndRentalBuffers();
+        rsaKeyPair.getPrivate().clearKey();
     }
 
-    // INS 0x02: Phát hành thẻ mới (không lưu PUK trên thẻ — yêu cầu đã nạp Issuer Public Key qua 0x07)
-    // P1 = 0x00 (tự sinh UID) hoặc 0x01 (có 16B explicit cardUid ở cuối payload)
-    // C-APDU: [1B tier][4 trường info]([16B cardUid] nếu P1=0x01)
+    // INS 0x02: Phát hành thẻ (yêu cầu issuer-sig; KHÔNG mang dữ liệu cá nhân).
+    //   P1 = 0x00: [1B tier][128B issuerSig]            -> chip tự sinh UID ngẫu nhiên
+    //   P1 = 0x01: [1B tier][16B uid][128B issuerSig]   -> UID chỉ định
+    // Chữ ký Issuer cho ISSUE luôn tính với cardUid = 16 byte 0x00 (quy tắc duy nhất cho cả P1=0 và P1=1):
+    //   SHA1withRSA( 00*16 | 0x02 | tier [| uid] | nonce(16) )
     // R-APDU: [16B cardUid]
     private void handleIssueCard(APDU apdu, byte[] buf) {
         byte p1 = buf[ISO7816.OFFSET_P1];
-        if (p1 != (byte) 0x00 && p1 != (byte) 0x01) {
+        if ((p1 != (byte) 0x00 && p1 != (byte) 0x01) || buf[ISO7816.OFFSET_P2] != (byte) 0) {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
         }
         if (isIssued || !hasIssuerKey) {
@@ -664,68 +745,44 @@ public class EMobilityApplet extends Applet {
 
         short lc = receiveFull(apdu, buf);
         short off = ISO7816.OFFSET_CDATA;
-        if (lc < (short) 5) {
+        short dataLen = signedDataLen(lc);
+        short expected = explicitUid ? (short) (1 + CARD_UID_LEN) : (short) 1;
+        if (dataLen != expected) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
+        verifyIssuerSigOrThrow(INS_ISSUE_CARD, true, buf, off, dataLen, buf, (short) (off + dataLen));
 
         byte tier = buf[off];
         if (tier < (byte) 0 || tier > (byte) 2) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
 
-        short infoOff = (short) (off + 1);
-        short infoRem = (short) (lc - (short) 1);
-        short infoBytesLen = parseInfoBlockLen(buf, infoOff, infoRem);
-
+        // UID mới chuẩn bị trong RAM trước transaction
         if (explicitUid) {
-            if (infoRem != (short) (infoBytesLen + CARD_UID_LEN)) {
-                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-            }
+            Util.arrayCopyNonAtomic(buf, (short) (off + 1), ramScratch, (short) 0, CARD_UID_LEN);
         } else {
-            if (infoRem != infoBytesLen && infoRem != (short) (infoBytesLen + (short) 8)
-                    && infoRem != (short) (infoBytesLen + CARD_UID_LEN)) {
-                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-            }
+            random.setSeed(buf, off, lc);
+            random.generateData(ramScratch, (short) 0, CARD_UID_LEN);
         }
 
-        // Sinh cặp khóa RSA-1024 ngay trên chip (Private Key giữ kín trên chip)
+        // Sinh cặp khóa RSA-1024 ngay trên chip (Private Key giữ kín trên chip, mỗi lần phát hành một cặp)
         rsaKeyPair.genKeyPair();
 
         clearSessionSecrets();
 
+        // (1) Lật trạng thái logic nguyên tử
         JCSystem.beginTransaction();
-        if (explicitUid) {
-            Util.arrayCopy(buf, (short) (infoOff + infoBytesLen), cardUid, (short) 0, CARD_UID_LEN);
-        } else {
-            random.setSeed(buf, ISO7816.OFFSET_CDATA, lc);
-            random.generateData(cardUid, (short) 0, CARD_UID_LEN);
-        }
-        userPin.resetAndUnblock();
-        Util.arrayFillNonAtomic(wrappedMasterKey, (short) 0, AES_KEY_LEN, (byte) 0);
-        Util.arrayFillNonAtomic(pinSalt, (short) 0, PIN_SALT_LEN, (byte) 0);
-        hasMasterKey = false;
-
-        Util.arrayFillNonAtomic(infoBuf, (short) 0, INFO_ENC_MAX, (byte) 0);
-        Util.arrayCopy(buf, infoOff, infoBuf, (short) 0, infoBytesLen);
-        infoLen = infoBytesLen;
-        infoEncrypted = false;
-        hasInfo = true;
-
-        Util.arrayFillNonAtomic(avatarBuf, (short) 0, AVATAR_ENC_MAX, (byte) 0);
-        avatarLen = (short) 0;
-        avatarPlainLen = (short) 0;
-        avatarEncrypted = false;
-
+        Util.arrayCopy(ramScratch, (short) 0, cardUid, (short) 0, CARD_UID_LEN);
+        resetLogicalCardStateInTx();
         cardTier = tier;
-        UInt32Util.setZero(walletBalance, (short) 0);
-        UInt32Util.setZero(txCounter, (short) 0);
-        UInt32Util.setZero(ecoPoints, (short) 0);
-        Util.arrayFillNonAtomic(txLogBuf, (short) 0, TX_LOG_BUF_LEN, (byte) 0);
-        txLogHead = (byte) 0;
-        txLogCount = (byte) 0;
         isIssued = true;
-        hasPin = false;
         JCSystem.commitTransaction();
+
+        Util.arrayFillNonAtomic(ramScratch, (short) 0, CARD_UID_LEN, (byte) 0);
+
+        // (2) Xóa vật lý tàn dư của lần phát hành trước (không còn reachable)
+        scrubPersonalBuffers();
+        scrubLogAndRentalBuffers();
 
         Util.arrayCopyNonAtomic(cardUid, (short) 0, buf, (short) 0, CARD_UID_LEN);
         apdu.setOutgoingAndSend((short) 0, CARD_UID_LEN);
@@ -745,7 +802,8 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, (short) (expOff + 2 + expLen));
     }
 
-    // INS 0x05: Ký Challenge ngẫu nhiên bằng RSA-SHA1 (Challenge-Response Authentication)
+    // INS 0x05: Xác thực thẻ (Challenge-Response). Challenge 16..32B.
+    // Thẻ ký RSA-SHA1( DOMAIN_AUTH(0x41) | cardUid(16) | challenge ) -> 128B. Không thể dùng làm chữ ký biên lai.
     private void handleSignChallenge(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
@@ -754,14 +812,18 @@ public class EMobilityApplet extends Applet {
         if (lc < CHALLENGE_MIN || lc > CHALLENGE_MAX) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
+        txSignBuf[0] = DOMAIN_AUTH;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, txSignBuf, (short) 1, CARD_UID_LEN);
+        Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, txSignBuf, (short) (1 + CARD_UID_LEN), lc);
+        short msgLen = (short) (1 + CARD_UID_LEN + lc);
         rsaSigner.init(rsaKeyPair.getPrivate(), Signature.MODE_SIGN);
-        short sigLen = rsaSigner.sign(buf, ISO7816.OFFSET_CDATA, lc, buf, (short) 0);
+        short sigLen = rsaSigner.sign(txSignBuf, (short) 0, msgLen, buf, (short) 0);
+        Util.arrayFillNonAtomic(txSignBuf, (short) 0, msgLen, (byte) 0);
         apdu.setOutgoingAndSend((short) 0, sigLen);
     }
 
-    // INS 0x10: Khách hàng tự đăng ký mã PIN lần đầu (hoặc sau khi Admin mở khóa PUK)
-    // Tự sinh Master Key (16B) trong RAM, bọc bằng KDF(PIN, salt) -> wrappedMasterKey (EEPROM),
-    // và mã hóa ngay dữ liệu infoBuf / avatarBuf hiện có bằng AES-128-CBC(MasterKey).
+    // INS 0x10: Khách hàng tự đăng ký PIN lần đầu (sau ISSUE hoặc sau UNBLOCK).
+    // Sinh Master Key (RAM), bọc bằng KDF(PIN, salt) -> wrappedMasterKey. Thẻ chưa có dữ liệu cá nhân nào ở bước này.
     private void handleCreatePin(APDU apdu, byte[] buf) {
         if (!isIssued || hasPin) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
@@ -769,49 +831,30 @@ public class EMobilityApplet extends Applet {
         short lc = receiveFull(apdu, buf);
         validateDigits(buf, ISO7816.OFFSET_CDATA, lc, PIN_MIN_LEN, PIN_MAX_LEN);
 
-        // 1. Sinh 8B salt & 16B Master Key trong RAM (cryptoScratch[32..47])
-        random.generateData(pinSalt, (short) 0, PIN_SALT_LEN);
+        // 1. Sinh salt (ramScratch[0..7]) & Master Key (cryptoScratch[32..47]) trong RAM
+        random.generateData(ramScratch, (short) 0, PIN_SALT_LEN);
         random.generateData(cryptoScratch, (short) 32, AES_KEY_LEN);
 
-        // 2. Dẫn xuất KEK_PIN từ PIN + salt và bọc Master Key
-        deriveKekFromPin(buf, ISO7816.OFFSET_CDATA, lc, pinSalt, (short) 0);
-        activeMasterKey.setKey(cryptoScratch, (short) 32);
+        // 2. KEK_PIN = KDF(PIN, salt); bọc Master Key vào RAM (ramScratch[8..23])
+        deriveKekFromPin(buf, ISO7816.OFFSET_CDATA, lc, ramScratch, (short) 0);
+        wrapMasterKey(cryptoScratch, (short) 32, ramScratch, PIN_SALT_LEN);
 
-        // 3. Nếu infoBuf hoặc avatarBuf đang ở dạng tạm (chưa mã hóa sau ISSUE_CARD), mã hóa ngay bằng Master Key
-        short newInfoEncLen = infoLen;
-        boolean encryptInfoNow = hasInfo && infoLen > (short) 0 && !infoEncrypted;
-        if (encryptInfoNow) {
-            newInfoEncLen = encryptCbcPkcs7(infoBuf, infoLen, infoTempBuf);
-        }
-
-        short newAvatarEncLen = avatarLen;
-        short savedAvatarPlainLen = avatarPlainLen;
-        boolean encryptAvatarNow = avatarLen > (short) 0 && !avatarEncrypted;
-        if (encryptAvatarNow) {
-            savedAvatarPlainLen = avatarLen;
-            newAvatarEncLen = encryptCbcPkcs7(avatarBuf, avatarLen, avatarTempBuf);
-        }
-
-        // 4. Commit nguyên tử vào EEPROM
+        // 3. Commit nguyên tử (chỉ dữ liệu nhỏ)
         JCSystem.beginTransaction();
-        wrapMasterKey(cryptoScratch, (short) 32, wrappedMasterKey, (short) 0);
-        if (encryptInfoNow) {
-            Util.arrayCopy(infoTempBuf, (short) 0, infoBuf, (short) 0, newInfoEncLen);
-            infoLen = newInfoEncLen;
-            infoEncrypted = true;
-        }
-        if (encryptAvatarNow) {
-            Util.arrayCopy(avatarTempBuf, (short) 0, avatarBuf, (short) 0, newAvatarEncLen);
-            avatarLen = newAvatarEncLen;
-            avatarPlainLen = savedAvatarPlainLen;
-            avatarEncrypted = true;
-        }
+        Util.arrayCopy(ramScratch, (short) 0, pinSalt, (short) 0, PIN_SALT_LEN);
+        Util.arrayCopy(ramScratch, PIN_SALT_LEN, wrappedMasterKey, (short) 0, AES_KEY_LEN);
         userPin.update(buf, ISO7816.OFFSET_CDATA, (byte) lc);
+        // Dữ liệu (nếu còn sót) thuộc Master Key cũ -> không bao giờ đọc được nữa
+        hasInfo = false;
+        infoLen = (short) 0;
+        avatarLen = (short) 0;
+        avatarPlainLen = (short) 0;
         hasMasterKey = true;
         hasPin = true;
         JCSystem.commitTransaction();
 
-        // Xóa sạch Master Key khỏi RAM sau khi hoàn tất tạo PIN (khách phải VERIFY_PIN để đăng nhập)
+        Util.arrayFillNonAtomic(ramScratch, (short) 0, (short) (PIN_SALT_LEN + AES_KEY_LEN), (byte) 0);
+        // Xóa Master Key khỏi RAM (khách phải VERIFY_PIN để đăng nhập)
         clearSessionSecrets();
     }
 
@@ -834,7 +877,7 @@ public class EMobilityApplet extends Applet {
         }
     }
 
-    // INS 0x11: Kiểm tra mã PIN -> Dẫn xuất KEK_PIN -> Giải bọc wrappedMasterKey nạp vào RAM
+    // INS 0x11: Kiểm tra PIN -> KEK_PIN -> giải bọc Master Key vào khóa AES transient
     private void handleVerifyPin(APDU apdu, byte[] buf) {
         short lc = receiveFull(apdu, buf);
         checkPinOrThrow(buf, ISO7816.OFFSET_CDATA, lc);
@@ -845,12 +888,11 @@ public class EMobilityApplet extends Applet {
             activeMasterKey.setKey(cryptoScratch, (short) 32);
             Util.arrayFillNonAtomic(cryptoScratch, (short) 32, AES_KEY_LEN, (byte) 0);
             masterKeyLoadedFlag[0] = (byte) 1;
-            avatarDecryptedFlag[0] = (byte) 0;
         }
     }
 
-    // INS 0x12: Thay đổi mã PIN [1B oldLen][oldPin][1B newLen][newPin]
-    // Giải bọc Master Key bằng KDF(oldPin), sinh salt mới và bọc lại bằng KDF(newPin) -> giữ nguyên toàn bộ dữ liệu đã mã hóa.
+    // INS 0x12: Đổi PIN [1B oldLen][oldPin][1B newLen][newPin]
+    // Giải bọc Master Key bằng KDF(oldPin), bọc lại bằng KDF(newPin, salt mới) -> dữ liệu mã hóa giữ nguyên.
     private void handleChangePin(APDU apdu, byte[] buf) {
         short lc = receiveFull(apdu, buf);
         short off = ISO7816.OFFSET_CDATA;
@@ -895,21 +937,22 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt((short) ((short) 0x63C0 | (short) (rem & (short) 0x000F)));
         }
 
-        // Giải bọc Master Key bằng oldPin -> nạp vào cryptoScratch[32..47]
+        // Giải bọc Master Key bằng oldPin -> cryptoScratch[32..47]
         deriveKekFromPin(buf, oldOff, oldLen, pinSalt, (short) 0);
         unwrapMasterKey(cryptoScratch, (short) 32);
 
-        // Sinh salt mới vào RAM tạm & bọc lại Master Key bằng newPin (chỉ ghi EEPROM trong transaction)
+        // Salt mới (ramScratch[0..7]) + khóa bọc mới (ramScratch[8..23]) chuẩn bị trong RAM
         random.generateData(ramScratch, (short) 0, PIN_SALT_LEN);
         deriveKekFromPin(buf, newOff, newLen, ramScratch, (short) 0);
+        wrapMasterKey(cryptoScratch, (short) 32, ramScratch, PIN_SALT_LEN);
 
         JCSystem.beginTransaction();
         Util.arrayCopy(ramScratch, (short) 0, pinSalt, (short) 0, PIN_SALT_LEN);
-        wrapMasterKey(cryptoScratch, (short) 32, wrappedMasterKey, (short) 0);
+        Util.arrayCopy(ramScratch, PIN_SALT_LEN, wrappedMasterKey, (short) 0, AES_KEY_LEN);
         userPin.update(buf, newOff, (byte) newLen);
         JCSystem.commitTransaction();
 
-        Util.arrayFillNonAtomic(ramScratch, (short) 0, PIN_SALT_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(ramScratch, (short) 0, (short) (PIN_SALT_LEN + AES_KEY_LEN), (byte) 0);
 
         activeMasterKey.setKey(cryptoScratch, (short) 32);
         Util.arrayFillNonAtomic(cryptoScratch, (short) 32, AES_KEY_LEN, (byte) 0);
@@ -917,17 +960,18 @@ public class EMobilityApplet extends Applet {
         userPin.check(buf, newOff, (byte) newLen);
     }
 
-    // INS 0x13: Quản trị viên mở khóa PIN bằng chữ ký RSA của Issuer [128B issuerSig] (không lưu PUK trên thẻ)
-    // Xóa sạch wrappedMasterKey và bản mã cũ, khôi phục lượt thử PIN về 3/3 (hasPin = false) để khách đặt PIN mới.
+    // INS 0x13: Mở khóa PIN bằng issuer-sig [128B trên cardUid|0x13|nonce] (không lưu PUK trên thẻ).
+    // Hủy Master Key & dữ liệu cá nhân đã mã hóa (host đẩy lại từ CSDL sau CREATE_PIN + VERIFY_PIN).
+    // Ví, điểm, nhật ký và trạng thái thuê được giữ nguyên.
     private void handleUnblockPin(APDU apdu, byte[] buf) {
         if (!isIssued || !hasPin) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         short lc = receiveFull(apdu, buf);
         if (lc != RSA_SIG_LEN) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            ISOException.throwIt(lc < RSA_SIG_LEN ? SW_AUTH_REQUIRED : ISO7816.SW_WRONG_LENGTH);
         }
-        verifyIssuerSigOrThrow(INS_UNBLOCK_PIN, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
+        verifyIssuerSigOrThrow(INS_UNBLOCK_PIN, false, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
 
         clearSessionSecrets();
 
@@ -935,197 +979,188 @@ public class EMobilityApplet extends Applet {
         userPin.resetAndUnblock();
         hasPin = false;
         hasMasterKey = false;
-        Util.arrayFillNonAtomic(wrappedMasterKey, (short) 0, AES_KEY_LEN, (byte) 0);
-        Util.arrayFillNonAtomic(pinSalt, (short) 0, PIN_SALT_LEN, (byte) 0);
-        Util.arrayFillNonAtomic(infoBuf, (short) 0, INFO_ENC_MAX, (byte) 0);
-        infoLen = (short) 0;
-        infoEncrypted = false;
         hasInfo = false;
-        Util.arrayFillNonAtomic(avatarBuf, (short) 0, AVATAR_ENC_MAX, (byte) 0);
+        infoLen = (short) 0;
         avatarLen = (short) 0;
         avatarPlainLen = (short) 0;
-        avatarEncrypted = false;
         JCSystem.commitTransaction();
+
+        scrubPersonalBuffers();
     }
 
-    // INS 0x20: Khách hàng cập nhật thông tin cá nhân -> Mã hóa AES-128-CBC bằng Master Key
+    // INS 0x20: Ghi thông tin cá nhân (yêu cầu PIN đã xác minh) -> AES-128-CBC bằng Master Key
+    // Input: [1B idLen][id][1B nameLen][name][1B dobLen][dob][1B cccdLen][cccd]  (≤128B)
     private void handleSetInfo(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated() || masterKeyLoadedFlag[0] != (byte) 1) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
+        requireUnlockedSession();
         short lc = receiveFull(apdu, buf);
         short off = ISO7816.OFFSET_CDATA;
         if (parseInfoBlockLen(buf, off, lc) != lc) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
-        // Copy plaintext sang buf[0..lc-1] rồi mã hóa sang infoTempBuf (2 buffer tách biệt)
-        Util.arrayCopyNonAtomic(buf, off, buf, (short) 0, lc);
-        short encLen = encryptCbcPkcs7(buf, lc, infoTempBuf);
+        // Bản rõ chỉ ở APDU buffer (RAM); bản mã vào infoTempBuf (RAM) rồi commit nguyên tử
+        short encLen = encryptCbcPkcs7(buf, off, lc, infoTempBuf);
 
         JCSystem.beginTransaction();
         Util.arrayCopy(infoTempBuf, (short) 0, infoBuf, (short) 0, encLen);
         infoLen = encLen;
-        infoEncrypted = true;
         hasInfo = true;
         JCSystem.commitTransaction();
 
-        Util.arrayFillNonAtomic(infoTempBuf, (short) 0, (short) infoTempBuf.length, (byte) 0);
+        Util.arrayFillNonAtomic(infoTempBuf, (short) 0, INFO_ENC_MAX, (byte) 0);
+        Util.arrayFillNonAtomic(buf, off, (short) (lc + AES_BLOCK_LEN), (byte) 0);
     }
 
-    // INS 0x21: Đọc hạng thẻ & giải mã thông tin chủ thẻ bằng Master Key trong RAM
+    // INS 0x21: Đọc [1B tier][thông tin bản rõ] (yêu cầu PIN đã xác minh). Chưa có thông tin -> 6A88.
     private void handleGetInfo(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated() || masterKeyLoadedFlag[0] != (byte) 1) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
+        requireUnlockedSession();
         if (!hasInfo || infoLen == (short) 0) {
             ISOException.throwIt(SW_DATA_NOT_FOUND);
         }
         buf[0] = cardTier;
-        short plainLen;
-        if (infoEncrypted) {
-            plainLen = decryptCbcPkcs7(infoBuf, infoLen, infoTempBuf);
-            Util.arrayCopyNonAtomic(infoTempBuf, (short) 0, buf, (short) 1, plainLen);
-            Util.arrayFillNonAtomic(infoTempBuf, (short) 0, (short) infoTempBuf.length, (byte) 0);
-        } else {
-            plainLen = infoLen;
-            Util.arrayCopyNonAtomic(infoBuf, (short) 0, buf, (short) 1, plainLen);
-        }
+        short plainLen = decryptCbcPkcs7(infoBuf, infoLen, buf, (short) 1);
         apdu.setOutgoingAndSend((short) 0, (short) (1 + plainLen));
     }
 
-    // INS 0x22: Cập nhật hạng thẻ bằng chữ ký RSA của Issuer [1B newTier][128B issuerSig]
+    // INS 0x22: Cập nhật hạng thẻ [1B newTier][128B issuerSig]
     private void handleSetTier(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         short lc = receiveFull(apdu, buf);
-        if (lc != (short) (1 + RSA_SIG_LEN)) {
+        short dataLen = signedDataLen(lc);
+        if (dataLen != (short) 1) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         short off = ISO7816.OFFSET_CDATA;
+        verifyIssuerSigOrThrow(INS_SET_TIER, false, buf, off, (short) 1, buf, (short) (off + 1));
         byte newTier = buf[off];
         if (newTier < (byte) 0 || newTier > (byte) 2) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-        verifyIssuerSigOrThrow(INS_SET_TIER, buf, off, (short) 1, buf, (short) (off + 1));
-
-        JCSystem.beginTransaction();
-        cardTier = newTier;
-        JCSystem.commitTransaction();
+        cardTier = newTier; // ghi 1 byte: nguyên tử
     }
 
-    // INS 0x23: Ghi ảnh đại diện phân mảnh. Khi finish: nếu đã có PIN thì mã hóa AES-128-CBC bằng Master Key.
+    // INS 0x23: Tải ảnh đại diện lên theo luồng AES-128-CBC (yêu cầu PIN đã xác minh).
+    //   P1 bit0 = start (sinh IV mới, xóa ảnh cũ về logic), P1 bit1 = finish (PKCS#7 + commit độ dài), P2 = 0.
+    //   Mảnh không phải cuối: đúng AVATAR_CHUNK = 192B. Mảnh cuối: 0..192B. Tổng bản rõ ≤ 8192B (6A84).
+    //   Lưu trữ: avatarBuf = [16B IV][C1..Cn]. Đứt giữa chừng => "không có ảnh" (avatarLen = 0).
     private void handleSetAvatar(APDU apdu, byte[] buf) {
-        if (!isIssued) {
-            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
-        }
-        if (hasPin && (!userPin.isValidated() || masterKeyLoadedFlag[0] != (byte) 1)) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
+        requireUnlockedSession();
         byte p1 = buf[ISO7816.OFFSET_P1];
         byte p2 = buf[ISO7816.OFFSET_P2];
         if ((p1 & (byte) 0xFC) != (byte) 0 || p2 != (byte) 0) {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
         }
+        boolean isStart = (p1 & (byte) 0x01) != (byte) 0;
+        boolean isFinish = (p1 & (byte) 0x02) != (byte) 0;
 
         short lc = receiveFull(apdu, buf);
-        if (lc > AVATAR_CHUNK_MAX) {
+        if (!isStart && avatarUploadActive[0] != (byte) 1) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (lc > AVATAR_CHUNK || (!isFinish && lc != AVATAR_CHUNK)) {
+            abortAvatarUpload();
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
-        boolean isStart = (p1 & (byte) 0x01) != (byte) 0;
-        boolean isFinish = (p1 & (byte) 0x02) != (byte) 0;
-        short writeOff = isStart ? (short) 0 : avatarWriteOffset[0];
+        if (isStart) {
+            // (1) Ảnh cũ trở thành "không có ảnh" một cách nguyên tử
+            JCSystem.beginTransaction();
+            avatarLen = (short) 0;
+            avatarPlainLen = (short) 0;
+            JCSystem.commitTransaction();
+            // IV ngẫu nhiên mới = 16 byte đầu của bản mã lưu trữ
+            random.generateData(avatarChain, (short) 0, AES_BLOCK_LEN);
+            Util.arrayCopyNonAtomic(avatarChain, (short) 0, avatarBuf, (short) 0, AES_BLOCK_LEN);
+            avatarUpState[0] = AES_BLOCK_LEN;
+            avatarUpState[1] = (short) 0;
+            avatarUploadActive[0] = (byte) 1;
+        }
 
-        if (lc > (short) (MAX_AVATAR_LEN - writeOff)) {
+        short ctOff = avatarUpState[0];
+        short plainCount = avatarUpState[1];
+        if (lc > (short) (MAX_AVATAR_LEN - plainCount)) {
+            abortAvatarUpload();
             ISOException.throwIt(SW_FILE_FULL);
         }
+        short dataOff = ISO7816.OFFSET_CDATA;
 
-        if (lc > (short) 0) {
-            Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, avatarTempBuf, writeOff, lc);
+        if (!isFinish) {
+            // (2) Ghi bản mã không nguyên tử (chưa reachable vì avatarLen = 0)
+            aesCbcCipher.init(activeMasterKey, Cipher.MODE_ENCRYPT, avatarChain, (short) 0, AES_BLOCK_LEN);
+            aesCbcCipher.doFinal(buf, dataOff, AVATAR_CHUNK, avatarBuf, ctOff);
+            Util.arrayCopyNonAtomic(avatarBuf, (short) (ctOff + AVATAR_CHUNK - AES_BLOCK_LEN),
+                    avatarChain, (short) 0, AES_BLOCK_LEN);
+            avatarUpState[0] = (short) (ctOff + AVATAR_CHUNK);
+            avatarUpState[1] = (short) (plainCount + AVATAR_CHUNK);
+            Util.arrayFillNonAtomic(buf, dataOff, AVATAR_CHUNK, (byte) 0);
+            return;
         }
-        short newOff = (short) (writeOff + lc);
-        avatarWriteOffset[0] = newOff;
-        avatarDecryptedFlag[0] = (byte) 0;
 
-        if (isFinish) {
-            if (newOff == (short) 0) {
-                JCSystem.beginTransaction();
-                avatarLen = (short) 0;
-                avatarPlainLen = (short) 0;
-                avatarEncrypted = false;
-                JCSystem.commitTransaction();
-            } else if (hasPin) {
-                JCSystem.beginTransaction();
-                short encLen = encryptCbcPkcs7(avatarTempBuf, newOff, avatarBuf);
-                avatarLen = encLen;
-                avatarPlainLen = newOff;
-                avatarEncrypted = true;
-                JCSystem.commitTransaction();
-                Util.arrayFillNonAtomic(avatarTempBuf, (short) 0, (short) avatarTempBuf.length, (byte) 0);
-            } else {
-                JCSystem.beginTransaction();
-                Util.arrayCopy(avatarTempBuf, (short) 0, avatarBuf, (short) 0, newOff);
-                avatarLen = newOff;
-                avatarPlainLen = newOff;
-                avatarEncrypted = false;
-                JCSystem.commitTransaction();
-            }
-            avatarWriteOffset[0] = (short) 0;
+        short totalPlain = (short) (plainCount + lc);
+        if (totalPlain == (short) 0) {
+            // Xóa ảnh: avatarLen đã = 0
+            abortAvatarUpload();
+            return;
         }
+        // Mảnh cuối: PKCS#7 ngay trong APDU buffer rồi mã hóa nối chuỗi
+        short padLen = (short) (AES_BLOCK_LEN - (short) (lc % AES_BLOCK_LEN));
+        Util.arrayFillNonAtomic(buf, (short) (dataOff + lc), padLen, (byte) padLen);
+        short encLen = (short) (lc + padLen);
+        aesCbcCipher.init(activeMasterKey, Cipher.MODE_ENCRYPT, avatarChain, (short) 0, AES_BLOCK_LEN);
+        aesCbcCipher.doFinal(buf, dataOff, encLen, avatarBuf, ctOff);
+        Util.arrayFillNonAtomic(buf, dataOff, encLen, (byte) 0);
+
+        // (3) Commit độ dài mới nguyên tử
+        JCSystem.beginTransaction();
+        avatarLen = (short) (ctOff + encLen);
+        avatarPlainLen = totalPlain;
+        JCSystem.commitTransaction();
+        abortAvatarUpload();
     }
 
-    // INS 0x24: Đọc kích thước (P1=FF, P2=FF -> 2B) hoặc đọc từng mảnh 200B (giải mã AES-128-CBC nếu đã mã hóa)
+    // INS 0x24: Đọc ảnh (yêu cầu PIN đã xác minh).
+    //   P1P2 = 0xFFFF -> [2B plainLen] (0 nếu không có ảnh).
+    //   P1P2 = offset bản rõ (bội số của 192, sai -> 6A86) -> ≤192B bản rõ; offset ≥ plainLen -> 0 byte.
+    //   Chỉ giải mã các khối cần thiết, chuỗi CBC = khối bản mã liền trước (hoặc IV).
     private void handleGetAvatar(APDU apdu, byte[] buf) {
-        if (!isIssued) {
-            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
-        }
-        if (avatarEncrypted && (!userPin.isValidated() || masterKeyLoadedFlag[0] != (byte) 1)) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
-
+        requireUnlockedSession();
         byte p1 = buf[ISO7816.OFFSET_P1];
         byte p2 = buf[ISO7816.OFFSET_P2];
+        short plainLen = (avatarLen == (short) 0) ? (short) 0 : avatarPlainLen;
         if (p1 == (byte) 0xFF && p2 == (byte) 0xFF) {
-            short reportedLen = avatarEncrypted ? avatarPlainLen : avatarLen;
-            Util.setShort(buf, (short) 0, reportedLen);
+            Util.setShort(buf, (short) 0, plainLen);
             apdu.setOutgoingAndSend((short) 0, (short) 2);
             return;
         }
-        if ((p1 & (byte) 0x80) != (byte) 0) {
-            apdu.setOutgoingAndSend((short) 0, (short) 0);
-            return;
-        }
         short offset = Util.makeShort(p1, p2);
-        short totalLen = avatarEncrypted ? avatarPlainLen : avatarLen;
-        if (offset >= totalLen) {
+        if (offset < (short) 0 || (short) (offset % AVATAR_CHUNK) != (short) 0) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
+        if (offset >= plainLen) {
             apdu.setOutgoingAndSend((short) 0, (short) 0);
             return;
         }
+        short ctTotal = (short) (avatarLen - AES_BLOCK_LEN);
+        short ctOff = (short) (AES_BLOCK_LEN + offset);
+        short ctRemain = (short) (ctTotal - offset);
+        short decLen = (ctRemain > AVATAR_CHUNK) ? AVATAR_CHUNK : ctRemain;
+        short plainRemain = (short) (plainLen - offset);
+        short outLen = (plainRemain > AVATAR_CHUNK) ? AVATAR_CHUNK : plainRemain;
 
-        byte[] sourceBuf;
-        if (avatarEncrypted) {
-            if (avatarDecryptedFlag[0] != (byte) 1) {
-                decryptCbcPkcs7(avatarBuf, avatarLen, avatarTempBuf);
-                avatarDecryptedFlag[0] = (byte) 1;
-            }
-            sourceBuf = avatarTempBuf;
-        } else {
-            sourceBuf = avatarBuf;
+        aesCbcCipher.init(activeMasterKey, Cipher.MODE_DECRYPT, avatarBuf, (short) (ctOff - AES_BLOCK_LEN), AES_BLOCK_LEN);
+        aesCbcCipher.doFinal(avatarBuf, ctOff, decLen, buf, (short) 0);
+        if (decLen == ctRemain) {
+            // Mảnh chứa khối cuối: kiểm tra & bỏ padding PKCS#7
+            checkPadding(buf, (short) 0, decLen, (short) (ctTotal - plainLen));
         }
-
-        short remaining = (short) (totalLen - offset);
-        short toSend = remaining > AVATAR_CHUNK_MAX ? AVATAR_CHUNK_MAX : remaining;
-        Util.arrayCopyNonAtomic(sourceBuf, offset, buf, (short) 0, toSend);
-        apdu.setOutgoingAndSend((short) 0, toSend);
+        apdu.setOutgoingAndSend((short) 0, outLen);
     }
 
     // INS 0x30: Đọc trạng thái thuê xe trên chip
     private void handleGetRentalState(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated()) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
+        requireUserAuthValueOp();
         short pos = (short) 0;
         buf[pos++] = rentalStatus;
         UInt32Util.copy(checkoutTs, (short) 0, buf, pos);
@@ -1143,21 +1178,15 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, pos);
     }
 
-    // INS 0x31: Nhận xe điện
+    // INS 0x31: Nhận xe điện (PIN + issuer-sig)
+    // Input: [4B checkoutTs][1B vehLen][veh][1B batLen][bat][128B issuerSig]
     private void handleRentVehicle(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated()) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
-        if (rentalStatus != RENTAL_IDLE) {
-            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
-        }
-        if (UInt32Util.compare(walletBalance, (short) 0, MIN_RENT_BALANCE_U32, (short) 0) < (byte) 0) {
-            ISOException.throwIt(SW_INSUFFICIENT_BALANCE);
-        }
+        requireUserAuthValueOp();
         short lc = receiveFull(apdu, buf);
+        short dataLen = signedDataLen(lc);
         short off = ISO7816.OFFSET_CDATA;
-        short end = (short) (off + lc);
-        if (lc < (short) 8) {
+        short end = (short) (off + dataLen);
+        if (dataLen < (short) 8) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
@@ -1184,6 +1213,16 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
+        verifyIssuerSigOrThrow(INS_RENT_VEHICLE, false, buf, off, dataLen, buf, end);
+
+        // Kiểm tra nghiệp vụ chỉ sau khi chữ ký Issuer hợp lệ (máy trạm lạ không dò được trạng thái thẻ)
+        if (rentalStatus != RENTAL_IDLE) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (UInt32Util.compare(walletBalance, (short) 0, MIN_RENT_BALANCE_U32, (short) 0) < (byte) 0) {
+            ISOException.throwIt(SW_INSUFFICIENT_BALANCE);
+        }
+
         JCSystem.beginTransaction();
         Util.arrayCopy(buf, tsOff, checkoutTs, (short) 0, (short) 4);
         Util.arrayCopy(buf, vehOff, vehicleIdBuf, (short) 0, vehLen);
@@ -1194,20 +1233,20 @@ public class EMobilityApplet extends Applet {
         JCSystem.commitTransaction();
     }
 
-    // INS 0x32: Đổi pin nhanh tại trạm (đối chiếu seri pin cũ, kiểm tra SoC >= 15% cộng +10 Eco-Points)
-    // Input: [1B oldBatLen][oldBat][1B newBatLen][newBat][1B returnedSoc (0..100)]
-    // Output (8B): [4B earnedPoints][4B totalEcoPoints]
+    // INS 0x32: Đổi pin (PIN + issuer-sig). SoC ≥ 15% thưởng +10 Eco-Points. Mỗi lần đổi pin thành công
+    // tăng txCounter, ghi 1 bản ghi nhật ký loại 0x04 (ECO_REWARD, amount = điểm thưởng, có thể 0,
+    // balanceAfter = tổng Eco-Points) và ký biên lai miền TX như TOPUP/RETURN/REDEEM.
+    // Input: [1B oldBatLen][oldBat][1B newBatLen][newBat][1B returnedSoc (0..100)][4B ts][8B serverNonce][128B issuerSig]
+    // Output (140B): [4B earnedPoints][4B totalEcoPoints][4B txCounter][128B cardSig]
+    //   cardSig ký 0x54 | uid16 | 0x04 | txCounter | earned | totalEcoPoints | ts | serverNonce
     private void handleSwapBattery(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated()) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
-        if (rentalStatus != RENTAL_ACTIVE) {
-            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
-        }
+        requireUserAuthValueOp();
         short lc = receiveFull(apdu, buf);
-        short pos = ISO7816.OFFSET_CDATA;
-        short end = (short) (pos + lc);
-        if (lc < (short) 5) {
+        short dataLen = signedDataLen(lc);
+        short off = ISO7816.OFFSET_CDATA;
+        short pos = off;
+        short end = (short) (off + dataLen);
+        if (dataLen < (short) (5 + 4 + NONCE_LEN)) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
@@ -1219,17 +1258,25 @@ public class EMobilityApplet extends Applet {
         pos = (short) (pos + oldLen);
 
         short newLen = (short) (buf[pos++] & (short) 0x00FF);
-        if (newLen == (short) 0 || newLen > MAX_BAT_LEN || (short) (pos + newLen + 1) != end) {
+        if (newLen == (short) 0 || newLen > MAX_BAT_LEN || (short) (pos + newLen + 1 + 4 + NONCE_LEN) != end) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
         short newOff = pos;
         pos = (short) (pos + newLen);
+        short socOff = pos;
+        short tsOff = (short) (socOff + 1);
+        short nonceOff = (short) (tsOff + 4);
 
-        short returnedSoc = (short) (buf[pos] & (short) 0x00FF);
-        if (returnedSoc > (short) 100) {
-            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        verifyIssuerSigOrThrow(INS_SWAP_BATTERY, false, buf, off, dataLen, buf, end);
+
+        if (rentalStatus != RENTAL_ACTIVE) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
 
+        short returnedSoc = (short) (buf[socOff] & (short) 0x00FF);
+        if (returnedSoc > (short) MAX_SOC_PERCENT) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
         // Đối chiếu mã seri pin cũ khớp với pin đang lưu trên chip
         if (oldLen != batterySerialLen
                 || Util.arrayCompare(buf, oldOff, batterySerialBuf, (short) 0, oldLen) != (byte) 0) {
@@ -1242,56 +1289,78 @@ public class EMobilityApplet extends Applet {
 
         short earned = (returnedSoc >= (short) ECO_MIN_SOC_PERCENT) ? ECO_REWARD_POINTS : (short) 0;
         UInt32Util.setShort(ramScratch, (short) 0, earned);
-        if (earned > (short) 0) {
-            UInt32Util.addShort(ecoPoints, (short) 0, earned, ramScratch, (short) 4);
-        } else {
-            UInt32Util.copy(ecoPoints, (short) 0, ramScratch, (short) 4);
+        if (UInt32Util.addShort(ecoPoints, (short) 0, earned, ramScratch, (short) 4) != (byte) 0) {
+            ISOException.throwIt(SW_WALLET_LIMIT_EXCEEDED);
         }
+        // ramScratch[8..11] = nextTxCounter
+        if (UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 8) != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+
+        buildCanonicalTxPayload(
+                TX_TYPE_ECO_REWARD,
+                ramScratch, (short) 8,
+                ramScratch, (short) 0,
+                ramScratch, (short) 4,
+                buf, tsOff,
+                buf, nonceOff
+        );
 
         JCSystem.beginTransaction();
         Util.arrayCopy(buf, newOff, batterySerialBuf, (short) 0, newLen);
         batterySerialLen = newLen;
-        if (earned > (short) 0) {
-            UInt32Util.copy(ramScratch, (short) 4, ecoPoints, (short) 0);
-        }
+        Util.arrayCopy(ramScratch, (short) 4, ecoPoints, (short) 0, (short) 4);
+        Util.arrayCopy(ramScratch, (short) 8, txCounter, (short) 0, (short) 4);
+        appendTxLogAtomic();
         JCSystem.commitTransaction();
 
         UInt32Util.copy(ramScratch, (short) 0, buf, (short) 0);
         UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 4);
-        apdu.setOutgoingAndSend((short) 0, (short) 8);
+        UInt32Util.copy(txCounter, (short) 0, buf, (short) 8);
+        short sigLen = signTxPayload(buf, (short) 12);
+        apdu.setOutgoingAndSend((short) 0, (short) (12 + sigLen));
     }
 
-    // INS 0x33: Trả xe điện, trừ ví điện tử nguyên tử & ký số RSA-1024 biên lai thanh toán
-    // Input (12B): [4B returnTs][8B serverNonce]
-    // Output (158B): [22B receipt][4B newBalance][4B txCounter][128B rsaSignature]
+    // INS 0x33: Trả xe (PIN + issuer-sig), trừ ví nguyên tử & ký biên lai miền TX.
+    // Input (140B): [4B returnTs][8B serverNonce][128B issuerSig]
+    // Output (158B): [4B dur][4B blocks][1B tier][1B disc%][4B gross][4B disc][4B final][4B newBalance][4B txCounter][128B cardSig]
     private void handleReturnVehicle(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated()) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
+        requireUserAuthValueOp();
+        short lc = receiveFull(apdu, buf);
+        short dataLen = signedDataLen(lc);
+        if (dataLen != (short) (4 + NONCE_LEN)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
+        short retTsOff = ISO7816.OFFSET_CDATA;
+        short nonceOff = (short) (retTsOff + 4);
+        verifyIssuerSigOrThrow(INS_RETURN_VEHICLE, false, buf, retTsOff, dataLen, buf, (short) (retTsOff + dataLen));
+
         if (rentalStatus != RENTAL_ACTIVE) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
-        short lc = receiveFull(apdu, buf);
-        if (lc != (short) (4 + NONCE_LEN)) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-        }
 
-        short retTsOff = ISO7816.OFFSET_CDATA;
-        short nonceOff = (short) (retTsOff + 4);
         if (UInt32Util.compare(buf, retTsOff, checkoutTs, (short) 0) < (byte) 0) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-
+        // ramScratch: 0 dur | 4 blocks | 8 gross | 12 disc | 16 final | 20 newBal (20..27 scratch mul) | 24 counter | 28 tmp
         UInt32Util.sub(buf, retTsOff, checkoutTs, (short) 0, ramScratch, (short) 0);
+        // Từ chối thời lượng phi lý (> 30 ngày) thay vì để phép tính tràn
+        if (UInt32Util.compare(ramScratch, (short) 0, MAX_RENTAL_SECONDS_U32, (short) 0) > (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
 
         if (UInt32Util.isZero(ramScratch, (short) 0)) {
             UInt32Util.setShort(ramScratch, (short) 4, (short) 1);
         } else {
-            UInt32Util.addShort(ramScratch, (short) 0, (short) (BLOCK_SECONDS - 1), ramScratch, (short) 28);
+            if (UInt32Util.addShort(ramScratch, (short) 0, (short) (BLOCK_SECONDS - 1), ramScratch, (short) 28) != (byte) 0) {
+                ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+            }
             UInt32Util.divShort(ramScratch, (short) 28, BLOCK_SECONDS, ramScratch, (short) 4);
         }
 
-        UInt32Util.mulShort(ramScratch, (short) 4, RATE_PER_BLOCK, ramScratch, (short) 8, ramScratch, (short) 20);
+        if (UInt32Util.mulShort(ramScratch, (short) 4, RATE_PER_BLOCK, ramScratch, (short) 8, ramScratch, (short) 20) != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
 
         byte discountPct = (byte) 0;
         if (cardTier == (byte) 1) {
@@ -1303,7 +1372,9 @@ public class EMobilityApplet extends Applet {
         if (discountPct == (byte) 0) {
             UInt32Util.setZero(ramScratch, (short) 12);
         } else {
-            UInt32Util.mulShort(ramScratch, (short) 8, (short) discountPct, ramScratch, (short) 28, ramScratch, (short) 20);
+            if (UInt32Util.mulShort(ramScratch, (short) 8, (short) discountPct, ramScratch, (short) 28, ramScratch, (short) 20) != (byte) 0) {
+                ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+            }
             UInt32Util.divShort(ramScratch, (short) 28, (short) 100, ramScratch, (short) 12);
         }
 
@@ -1315,9 +1386,10 @@ public class EMobilityApplet extends Applet {
         }
 
         UInt32Util.sub(walletBalance, (short) 0, ramScratch, (short) 16, ramScratch, (short) 20);
-        UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 24);
+        if (UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 24) != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
 
-        // Dựng gói chuẩn 41B vào RAM trước khi ghi đè APDU buffer
         buildCanonicalTxPayload(
                 TX_TYPE_PAY_RENTAL,
                 ramScratch, (short) 24,
@@ -1328,8 +1400,8 @@ public class EMobilityApplet extends Applet {
         );
 
         JCSystem.beginTransaction();
-        UInt32Util.copy(ramScratch, (short) 20, walletBalance, (short) 0);
-        UInt32Util.copy(ramScratch, (short) 24, txCounter, (short) 0);
+        Util.arrayCopy(ramScratch, (short) 20, walletBalance, (short) 0, (short) 4);
+        Util.arrayCopy(ramScratch, (short) 24, txCounter, (short) 0, (short) 4);
         appendTxLogAtomic();
         rentalStatus = RENTAL_IDLE;
         UInt32Util.setZero(checkoutTs, (short) 0);
@@ -1348,16 +1420,17 @@ public class EMobilityApplet extends Applet {
         UInt32Util.copy(walletBalance, (short) 0, buf, pos); pos = (short) (pos + 4);
         UInt32Util.copy(txCounter, (short) 0, buf, pos);     pos = (short) (pos + 4);
 
-        rsaSigner.init(rsaKeyPair.getPrivate(), Signature.MODE_SIGN);
-        short sigLen = rsaSigner.sign(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, buf, pos);
-        Util.arrayFillNonAtomic(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, (byte) 0);
+        short sigLen = signTxPayload(buf, pos);
         apdu.setOutgoingAndSend((short) 0, (short) (pos + sigLen));
     }
 
-    // INS 0x40: Đọc số dư ví, bộ đếm giao dịch & điểm Eco-Points [4B walletBalance][4B txCounter][4B ecoPoints]
+    // INS 0x40: [4B walletBalance][4B txCounter][4B ecoPoints] (yêu cầu PIN đã xác minh)
     private void handleGetBalance(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (!hasPin || !userPin.isValidated()) {
+            ISOException.throwIt(SW_AUTH_REQUIRED);
         }
         UInt32Util.copy(walletBalance, (short) 0, buf, (short) 0);
         UInt32Util.copy(txCounter, (short) 0, buf, (short) 4);
@@ -1365,15 +1438,16 @@ public class EMobilityApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, (short) 12);
     }
 
-    // INS 0x41: Quầy nhân viên nạp tiền vào ví (Xác thực 2 chiều RSA: Chip verify IssuerSig + Chip ký biên lai bằng Card Private Key)
+    // INS 0x41: Nạp tiền tại quầy (issuer-sig; thẻ ký biên lai miền TX)
     // Input (144B): [4B amount][4B timestamp][8B serverNonce][128B issuerSig]
-    // Output (136B): [4B txCounter][4B newBalance][128B cardRsaSignature]
+    // Output (136B): [4B txCounter][4B newBalance][128B cardSig]
     private void handleTopUp(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
         short lc = receiveFull(apdu, buf);
-        if (lc != (short) (4 + 4 + NONCE_LEN + RSA_SIG_LEN)) {
+        short dataLen = signedDataLen(lc);
+        if (dataLen != (short) (4 + 4 + NONCE_LEN)) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         short amountOff = ISO7816.OFFSET_CDATA;
@@ -1381,7 +1455,7 @@ public class EMobilityApplet extends Applet {
         short nonceOff = (short) (tsOff + 4);
         short sigOff = (short) (nonceOff + NONCE_LEN);
 
-        verifyIssuerSigOrThrow(INS_TOPUP, buf, amountOff, (short) (4 + 4 + NONCE_LEN), buf, sigOff);
+        verifyIssuerSigOrThrow(INS_TOPUP, false, buf, amountOff, dataLen, buf, sigOff);
 
         if (UInt32Util.isZero(buf, amountOff)) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
@@ -1391,7 +1465,9 @@ public class EMobilityApplet extends Applet {
         if (carry != (byte) 0 || UInt32Util.compare(ramScratch, (short) 0, MAX_WALLET_BALANCE_U32, (short) 0) > (byte) 0) {
             ISOException.throwIt(SW_WALLET_LIMIT_EXCEEDED);
         }
-        UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 4);
+        if (UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 4) != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
 
         buildCanonicalTxPayload(
                 TX_TYPE_TOPUP,
@@ -1403,33 +1479,31 @@ public class EMobilityApplet extends Applet {
         );
 
         JCSystem.beginTransaction();
-        UInt32Util.copy(ramScratch, (short) 0, walletBalance, (short) 0);
-        UInt32Util.copy(ramScratch, (short) 4, txCounter, (short) 0);
+        Util.arrayCopy(ramScratch, (short) 0, walletBalance, (short) 0, (short) 4);
+        Util.arrayCopy(ramScratch, (short) 4, txCounter, (short) 0, (short) 4);
         appendTxLogAtomic();
         JCSystem.commitTransaction();
 
         UInt32Util.copy(txCounter, (short) 0, buf, (short) 0);
         UInt32Util.copy(walletBalance, (short) 0, buf, (short) 4);
-        rsaSigner.init(rsaKeyPair.getPrivate(), Signature.MODE_SIGN);
-        short sigLen = rsaSigner.sign(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, buf, (short) 8);
-        Util.arrayFillNonAtomic(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, (byte) 0);
+        short sigLen = signTxPayload(buf, (short) 8);
         apdu.setOutgoingAndSend((short) 0, (short) (8 + sigLen));
     }
 
-    // INS 0x42: Đổi Eco-Points sang tiền trong ví (1 điểm = 500 VND, Atomic Transaction + Ký số RSA-1024)
-    // Input (16B): [4B pointsToRedeem][4B timestamp][8B serverNonce]
-    // Output (140B): [4B txCounter][4B newBalance][4B remainingPoints][128B rsaSignature]
+    // INS 0x42: Đổi Eco-Points sang tiền (PIN + issuer-sig; 1 điểm = 500 VND; ký biên lai miền TX)
+    // Input (144B): [4B pointsToRedeem][4B timestamp][8B serverNonce][128B issuerSig]
+    // Output (140B): [4B txCounter][4B newBalance][4B remainingPoints][128B cardSig]
     private void handleRedeemPoints(APDU apdu, byte[] buf) {
-        if (!isIssued || !hasPin || !userPin.isValidated()) {
-            ISOException.throwIt(SW_AUTH_REQUIRED);
-        }
+        requireUserAuthValueOp();
         short lc = receiveFull(apdu, buf);
-        if (lc != (short) (4 + 4 + NONCE_LEN)) {
+        short dataLen = signedDataLen(lc);
+        if (dataLen != (short) (4 + 4 + NONCE_LEN)) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         short ptsOff = ISO7816.OFFSET_CDATA;
         short tsOff = (short) (ptsOff + 4);
         short nonceOff = (short) (tsOff + 4);
+        verifyIssuerSigOrThrow(INS_REDEEM_POINTS, false, buf, ptsOff, dataLen, buf, (short) (ptsOff + dataLen));
 
         if (UInt32Util.isZero(buf, ptsOff)) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
@@ -1442,7 +1516,9 @@ public class EMobilityApplet extends Applet {
         }
 
         // ramScratch[0..3] = creditedVnd = points * 500
-        UInt32Util.mulShort(buf, ptsOff, ECO_POINT_VALUE_VND, ramScratch, (short) 0, ramScratch, (short) 20);
+        if (UInt32Util.mulShort(buf, ptsOff, ECO_POINT_VALUE_VND, ramScratch, (short) 0, ramScratch, (short) 20) != (byte) 0) {
+            ISOException.throwIt(SW_WALLET_LIMIT_EXCEEDED);
+        }
         // ramScratch[4..7] = newBalance = walletBalance + creditedVnd
         byte carry = UInt32Util.add(walletBalance, (short) 0, ramScratch, (short) 0, ramScratch, (short) 4);
         if (carry != (byte) 0 || UInt32Util.compare(ramScratch, (short) 4, MAX_WALLET_BALANCE_U32, (short) 0) > (byte) 0) {
@@ -1451,7 +1527,9 @@ public class EMobilityApplet extends Applet {
         // ramScratch[8..11] = remainingPoints = ecoPoints - points
         UInt32Util.sub(ecoPoints, (short) 0, buf, ptsOff, ramScratch, (short) 8);
         // ramScratch[12..15] = nextTxCounter = txCounter + 1
-        UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 12);
+        if (UInt32Util.addShort(txCounter, (short) 0, (short) 1, ramScratch, (short) 12) != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
 
         buildCanonicalTxPayload(
                 TX_TYPE_REDEEM_ECO,
@@ -1463,21 +1541,23 @@ public class EMobilityApplet extends Applet {
         );
 
         JCSystem.beginTransaction();
-        UInt32Util.copy(ramScratch, (short) 4, walletBalance, (short) 0);
-        UInt32Util.copy(ramScratch, (short) 8, ecoPoints, (short) 0);
-        UInt32Util.copy(ramScratch, (short) 12, txCounter, (short) 0);
+        Util.arrayCopy(ramScratch, (short) 4, walletBalance, (short) 0, (short) 4);
+        Util.arrayCopy(ramScratch, (short) 8, ecoPoints, (short) 0, (short) 4);
+        Util.arrayCopy(ramScratch, (short) 12, txCounter, (short) 0, (short) 4);
         appendTxLogAtomic();
         JCSystem.commitTransaction();
 
         UInt32Util.copy(txCounter, (short) 0, buf, (short) 0);
         UInt32Util.copy(walletBalance, (short) 0, buf, (short) 4);
         UInt32Util.copy(ecoPoints, (short) 0, buf, (short) 8);
-        rsaSigner.init(rsaKeyPair.getPrivate(), Signature.MODE_SIGN);
-        short sigLen = rsaSigner.sign(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, buf, (short) 12);
-        Util.arrayFillNonAtomic(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, (byte) 0);
+        short sigLen = signTxPayload(buf, (short) 12);
         apdu.setOutgoingAndSend((short) 0, (short) (12 + sigLen));
     }
 
+    /**
+     * Dựng payload ký 42B trong RAM: DOMAIN_TX(0x54) | biên lai chuẩn 41B
+     *   [16B cardUid][1B txType][4B txCounter][4B amount][4B newBalance][4B timestamp][8B serverNonce]
+     */
     private void buildCanonicalTxPayload(
             byte txType,
             byte[] counterBuf, short counterOff,
@@ -1486,19 +1566,28 @@ public class EMobilityApplet extends Applet {
             byte[] tsBuf, short tsOff,
             byte[] nonceBuf, short nonceOff
     ) {
-        Util.arrayCopyNonAtomic(cardUid, (short) 0, txSignBuf, (short) 0, CARD_UID_LEN);
-        txSignBuf[16] = txType;
-        UInt32Util.copy(counterBuf, counterOff, txSignBuf, (short) 17);
-        UInt32Util.copy(amountBuf, amountOff, txSignBuf, (short) 21);
-        UInt32Util.copy(newBalBuf, newBalOff, txSignBuf, (short) 25);
-        UInt32Util.copy(tsBuf, tsOff, txSignBuf, (short) 29);
-        Util.arrayCopyNonAtomic(nonceBuf, nonceOff, txSignBuf, (short) 33, NONCE_LEN);
+        txSignBuf[0] = DOMAIN_TX;
+        Util.arrayCopyNonAtomic(cardUid, (short) 0, txSignBuf, (short) 1, CARD_UID_LEN);
+        txSignBuf[17] = txType;
+        UInt32Util.copy(counterBuf, counterOff, txSignBuf, (short) 18);
+        UInt32Util.copy(amountBuf, amountOff, txSignBuf, (short) 22);
+        UInt32Util.copy(newBalBuf, newBalOff, txSignBuf, (short) 26);
+        UInt32Util.copy(tsBuf, tsOff, txSignBuf, (short) 30);
+        Util.arrayCopyNonAtomic(nonceBuf, nonceOff, txSignBuf, (short) 34, NONCE_LEN);
     }
 
-    // Ghi 17B [txType(1B)|txCounter(4B)|amount(4B)|balanceAfter(4B)|timestamp(4B)] vào ring buffer EEPROM
+    /** Ký payload 42B (miền TX) bằng Card Private Key -> out[outOff..]. Trả về độ dài chữ ký. */
+    private short signTxPayload(byte[] out, short outOff) {
+        rsaSigner.init(rsaKeyPair.getPrivate(), Signature.MODE_SIGN);
+        short sigLen = rsaSigner.sign(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, out, outOff);
+        Util.arrayFillNonAtomic(txSignBuf, (short) 0, TX_SIGN_PAYLOAD_LEN, (byte) 0);
+        return sigLen;
+    }
+
+    // Ghi 17B [txType|txCounter|amount|balanceAfter|timestamp] (txSignBuf[17..33]) vào ring buffer — gọi TRONG transaction
     private void appendTxLogAtomic() {
         short destOff = (short) (txLogHead * TX_LOG_RECORD_LEN);
-        Util.arrayCopy(txSignBuf, (short) 16, txLogBuf, destOff, TX_LOG_RECORD_LEN);
+        Util.arrayCopy(txSignBuf, (short) 17, txLogBuf, destOff, TX_LOG_RECORD_LEN);
         short nextHead = (short) (txLogHead + (short) 1);
         txLogHead = (nextHead >= TX_LOG_CAPACITY) ? (byte) 0 : (byte) nextHead;
         if (txLogCount < (byte) TX_LOG_CAPACITY) {
@@ -1506,12 +1595,12 @@ public class EMobilityApplet extends Applet {
         }
     }
 
-    // INS 0x43: Đọc tối đa 5 giao dịch gần nhất trên EEPROM (mới nhất trước): [1B count][count * 17B]
+    // INS 0x43: Đọc tối đa 5 giao dịch gần nhất (mới nhất trước): [1B count][count * 17B] (yêu cầu PIN đã xác minh)
     private void handleGetTxLogs(APDU apdu, byte[] buf) {
         if (!isIssued) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
-        if (hasPin && !userPin.isValidated()) {
+        if (!hasPin || !userPin.isValidated()) {
             ISOException.throwIt(SW_AUTH_REQUIRED);
         }
         short count = (short) (txLogCount & (short) 0x00FF);
