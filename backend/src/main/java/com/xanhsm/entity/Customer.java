@@ -1,7 +1,9 @@
 package com.xanhsm.entity;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -13,6 +15,7 @@ import java.time.Instant;
 
 @Entity
 @Table(name = "customers")
+@EntityListeners(CustomerPiiListener.class)
 public class Customer {
 
     @Id
@@ -25,11 +28,19 @@ public class Customer {
     @Column(name = "full_name", nullable = false, length = 100)
     private String fullName;
 
-    @Column(name = "dob", nullable = false, length = 12)
+    /** R2-3: ngày sinh — bản rõ chỉ trong bộ nhớ; CSDL lưu AES-256-GCM (cột dob_enc). */
+    @Convert(converter = PiiDobConverter.class)
+    @Column(name = "dob_enc", nullable = false, columnDefinition = "TEXT")
     private String dob;
 
-    @Column(name = "id_number", nullable = false, unique = true, length = 20)
+    /** R2-3: số CCCD/GPLX — bản rõ chỉ trong bộ nhớ; CSDL lưu AES-256-GCM (cột id_number_enc). */
+    @Convert(converter = PiiIdNumberConverter.class)
+    @Column(name = "id_number_enc", nullable = false, columnDefinition = "TEXT")
     private String idNumber;
+
+    /** R2-3: chỉ mục mù HMAC-SHA256 của CCCD (UNIQUE) — do CustomerPiiListener tính khi lưu. */
+    @Column(name = "id_number_hmac", nullable = false, unique = true, length = 64)
+    private String idNumberHmac;
 
     @Column(name = "phone", unique = true, length = 20)
     private String phone;
@@ -45,6 +56,15 @@ public class Customer {
 
     @Column(name = "avatar_url", length = 500)
     private String avatarUrl;
+
+    @Column(name = "token_version", nullable = false)
+    private int tokenVersion = 0;
+
+    @Column(name = "activation_code_hash", length = 255)
+    private String activationCodeHash;
+
+    @Column(name = "activation_code_expires_at")
+    private Instant activationCodeExpiresAt;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
@@ -108,6 +128,14 @@ public class Customer {
         this.idNumber = idNumber;
     }
 
+    public String getIdNumberHmac() {
+        return idNumberHmac;
+    }
+
+    void setIdNumberHmac(String idNumberHmac) {
+        this.idNumberHmac = idNumberHmac;
+    }
+
     public String getPhone() {
         return phone;
     }
@@ -162,5 +190,33 @@ public class Customer {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public int getTokenVersion() {
+        return tokenVersion;
+    }
+
+    public void setTokenVersion(int tokenVersion) {
+        this.tokenVersion = tokenVersion;
+    }
+
+    public void bumpTokenVersion() {
+        this.tokenVersion = this.tokenVersion + 1;
+    }
+
+    public String getActivationCodeHash() {
+        return activationCodeHash;
+    }
+
+    public void setActivationCodeHash(String activationCodeHash) {
+        this.activationCodeHash = activationCodeHash;
+    }
+
+    public Instant getActivationCodeExpiresAt() {
+        return activationCodeExpiresAt;
+    }
+
+    public void setActivationCodeExpiresAt(Instant activationCodeExpiresAt) {
+        this.activationCodeExpiresAt = activationCodeExpiresAt;
     }
 }

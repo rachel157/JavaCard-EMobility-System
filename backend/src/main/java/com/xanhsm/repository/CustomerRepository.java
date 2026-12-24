@@ -13,7 +13,8 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     Optional<Customer> findByCustomerCode(String customerCode);
 
-    Optional<Customer> findByIdNumber(String idNumber);
+    /** R2-3: tra cứu theo chỉ mục mù HMAC của CCCD (cột id_number_enc mã hóa ngẫu nhiên, không truy vấn được). */
+    Optional<Customer> findByIdNumberHmac(String idNumberHmac);
 
     Optional<Customer> findByPhone(String phone);
 
