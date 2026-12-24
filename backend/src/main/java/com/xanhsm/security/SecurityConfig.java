@@ -3,7 +3,11 @@ package com.xanhsm.security;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xanhsm.common.ApiResponse;
 import jakarta.servlet.http.HttpServletResponse;
+import com.xanhsm.repository.CustomerRepository;
+import com.xanhsm.repository.StaffAccountRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -23,17 +27,41 @@ import java.nio.charset.StandardCharsets;
 @EnableWebSecurity
 public class SecurityConfig {
 
+    /** BCrypt cost dành cho mã bí mật ngắn (PUK 8 số, mã kích hoạt) — B1-12 yêu cầu >= 12. */
+    public static final int SECRET_CODE_BCRYPT_COST = 12;
+
+    /** R2-5: BCrypt cost mặc định cho mật khẩu nhân viên/khách hàng (dev/prod = 12; profile test có thể hạ). */
+    public static final int PASSWORD_BCRYPT_COST_DEFAULT = 12;
+
     @Bean
-    public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder();
+    @Primary
+    public PasswordEncoder passwordEncoder(
+            @org.springframework.beans.factory.annotation.Value("${xanhsm.security.password.bcrypt-cost:12}") int cost
+    ) {
+        // Hash cost-10 cũ vẫn xác minh được (cost nằm trong chuỗi hash); upgradeEncoding() báo cần băm lại
+        return new BCryptPasswordEncoder(Math.max(4, Math.min(31, cost)));
+    }
+
+    @Bean(name = "secretCodeEncoder")
+    public PasswordEncoder secretCodeEncoder() {
+        return new BCryptPasswordEncoder(SECRET_CODE_BCRYPT_COST);
     }
 
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            JwtCookieFilter jwtCookieFilter,
-            ObjectMapper objectMapper
+            JwtService jwtService,
+            StaffAccountRepository staffAccountRepository,
+            CustomerRepository customerRepository,
+            ObjectMapper objectMapper,
+            @Value("${xanhsm.kiosk.api-key:}") String kioskApiKey
     ) throws Exception {
+        SecurityErrorWriter errorWriter = new SecurityErrorWriter(objectMapper);
+        // Không đăng ký các filter này thành bean để Spring Boot không gắn chúng lần nữa vào servlet chain
+        KioskApiKeyFilter kioskApiKeyFilter = new KioskApiKeyFilter(kioskApiKey, errorWriter);
+        RequestedWithFilter requestedWithFilter = new RequestedWithFilter(errorWriter);
+        JwtCookieFilter jwtCookieFilter = new JwtCookieFilter(jwtService, staffAccountRepository, customerRepository);
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
@@ -64,7 +92,9 @@ public class SecurityConfig {
                         ).permitAll()
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(jwtCookieFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(kioskApiKeyFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(requestedWithFilter, KioskApiKeyFilter.class)
+                .addFilterAfter(jwtCookieFilter, RequestedWithFilter.class);
 
         return http.build();
     }
