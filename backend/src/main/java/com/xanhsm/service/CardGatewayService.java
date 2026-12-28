@@ -54,7 +54,7 @@ public class CardGatewayService {
 
         String displayLabel() {
             if (cardUid.isEmpty()) {
-                return slotId + " · Phôi trắng";
+                return slotId + " · Thẻ trắng";
             }
             String shortUid = cardUid.length() > 6 ? cardUid.substring(0, 6) : cardUid;
             if (!ownerName.isEmpty()) {
@@ -542,7 +542,7 @@ public class CardGatewayService {
         checkSw(r);
         byte[] nonce = r.getData();
         if (nonce.length != 16) {
-            throw new IllegalStateException("Không thể lấy mã thử thách quản trị từ thẻ.");
+            throw new IllegalStateException("Không thể xác thực kết nối với thẻ. Vui lòng thử lại.");
         }
         return nonce;
     }
@@ -581,7 +581,7 @@ public class CardGatewayService {
         if (explicitCardUid != null && !explicitCardUid.isBlank()) {
             byte[] uidBytes = explicitCardUid.trim().getBytes(StandardCharsets.US_ASCII);
             if (uidBytes.length != 16) {
-                throw new IllegalArgumentException("Mã thẻ ghi lên chip phải gồm đúng 16 ký tự.");
+                throw new IllegalArgumentException("Mã thẻ phải gồm đúng 16 ký tự.");
             }
             p1 = 1;
             System.arraycopy(uidBytes, 0, uidOrSeed, 0, 16);
@@ -620,7 +620,7 @@ public class CardGatewayService {
             throw new IllegalArgumentException("Hạng thẻ không hợp lệ.");
         }
         if (explicitCardUid16 == null || explicitCardUid16.trim().getBytes(StandardCharsets.US_ASCII).length != 16) {
-            throw new IllegalArgumentException("Mã thẻ ghi đè lên chip phải gồm đúng 16 ký tự.");
+            throw new IllegalArgumentException("Mã thẻ cấp lại phải gồm đúng 16 ký tự.");
         }
         byte[] oldUidBytes = readCurrentCardUidBytes(side);
         byte[] cardNonce = getAdminChallenge(side);
@@ -1000,7 +1000,7 @@ public class CardGatewayService {
         checkSw(r);
         byte[] d = r.getData();
         if (d.length < 140) {
-            throw new IllegalStateException("Phản hồi quy đổi Eco-Points có chữ ký số từ thẻ không hợp lệ.");
+            throw new IllegalStateException("Không thể xác thực giao dịch quy đổi Eco-Points từ thẻ.");
         }
         long txCounter = readUint32(d, 0);
         long newBalance = readUint32(d, 4);
@@ -1115,7 +1115,7 @@ public class CardGatewayService {
         checkSw(r);
         byte[] d = r.getData();
         if (d.length < 158) {
-            throw new IllegalStateException("Biên lai trả xe có chữ ký số từ thẻ không hợp lệ.");
+            throw new IllegalStateException("Không thể xác thực biên lai trả xe từ thẻ.");
         }
         int p = 0;
         long durationSec = readUint32(d, p);
@@ -1204,7 +1204,7 @@ public class CardGatewayService {
             }
             return out;
         }
-        throw new IllegalArgumentException("Định dạng mã thẻ không khớp 16 byte.");
+        throw new IllegalArgumentException("Định dạng mã thẻ không hợp lệ (cần đúng 16 ký tự).");
     }
 
     public static String toHex(byte[] bytes) {

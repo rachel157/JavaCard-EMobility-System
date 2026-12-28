@@ -480,7 +480,7 @@ export function CardListTable({
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-semibold text-[#475569]">
                         <ShieldCheck className="h-3 w-3 text-[#00B5AD]" />
-                        Đã bảo mật
+                        Lưu an toàn
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">

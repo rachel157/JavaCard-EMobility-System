@@ -550,7 +550,7 @@ public class KioskService {
         }
 
         logCustomerAction(cardUid, "RETURN",
-                "Trả xe điện " + vehicleId + " - Thanh toán: " + finalFee + " VND (Số dư còn: " + newBalance + " VND, TX #" + txCounter + ")");
+                "Trả xe điện " + vehicleId + " - Thanh toán: " + finalFee + " VND (Số dư còn: " + newBalance + " VND, Mã GD #" + txCounter + ")");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("receipt", receipt);
@@ -697,7 +697,7 @@ public class KioskService {
 
         logCustomerAction(cardUid, "REDEEM_ECO",
                 "Đổi " + points + " Eco-Points sang +" + creditedVnd + " VND (Số dư mới: "
-                        + newBalance + " VND, còn " + remainingPoints + " điểm, TX #" + txCounter + ")");
+                        + newBalance + " VND, còn " + remainingPoints + " điểm, Mã GD #" + txCounter + ")");
 
         Map<String, Object> txDto = new LinkedHashMap<>();
         txDto.put("txType", "REDEEM_ECO");

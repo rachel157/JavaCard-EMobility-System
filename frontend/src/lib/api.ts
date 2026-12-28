@@ -173,7 +173,7 @@ export async function uploadStaffAvatar(file: File): Promise<StaffUser> {
 
   if (!response.ok || !envelope || !envelope.ok) {
     const message =
-      envelope?.error || "Không thể tải ảnh đại diện lên Cloudflare R2.";
+      envelope?.error || "Không thể tải ảnh đại diện lên hệ thống.";
     throw new ApiError(message, response.status, envelope?.fieldErrors);
   }
 

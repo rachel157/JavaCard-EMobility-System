@@ -277,7 +277,7 @@ public class StaffCardService {
 
         Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
         if (!Boolean.TRUE.equals(preStatus.get("isIssued"))) {
-            throw new IllegalStateException("Thẻ hiện tại là phôi trắng. Vui lòng dùng chức năng Phát hành thẻ mới.");
+            throw new IllegalStateException("Thẻ hiện tại là thẻ trắng. Vui lòng dùng chức năng Phát hành thẻ mới.");
         }
         if (Boolean.TRUE.equals(preStatus.get("renting"))) {
             throw new IllegalStateException("Không thể ghi đè thẻ đang có giao dịch thuê xe chưa hoàn tất.");
@@ -389,7 +389,7 @@ public class StaffCardService {
         Map<String, Object> preStatus = cardGateway.getCardStatus(ADMIN_SIDE);
         String cardUid = String.valueOf(preStatus.getOrDefault("cardUid", ""));
         if (cardUid.isEmpty()) {
-            throw new IllegalStateException("Thẻ hiện tại là phôi trắng, chưa được phát hành.");
+            throw new IllegalStateException("Thẻ hiện tại là thẻ trắng, chưa được phát hành.");
         }
 
         Card card = cardRepository.findByCardUid(cardUid)
@@ -556,7 +556,7 @@ public class StaffCardService {
         cardGateway.removeVirtualCardByUid(card.getCardUid());
 
         writeAuditLog(card.getCardUid(), principal, "DELETE_CARD",
-                "Xóa mềm (thu hồi) thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName());
+                "Thu hồi thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName());
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("state", kioskService.buildState(ADMIN_SIDE));
@@ -644,7 +644,7 @@ public class StaffCardService {
         }
         Map<String, Object> status = cardGateway.getCardStatus(ADMIN_SIDE);
         if (!Boolean.TRUE.equals(status.get("isIssued"))) {
-            throw new IllegalStateException("Thẻ hiện tại là phôi trắng, chưa thể nạp tiền.");
+            throw new IllegalStateException("Thẻ hiện tại là thẻ trắng, chưa thể nạp tiền.");
         }
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
         long balanceBefore = ((Number) status.getOrDefault("walletBalance", 0L)).longValue();
@@ -699,7 +699,7 @@ public class StaffCardService {
                 cardUid,
                 principal,
                 "TOPUP",
-                "Nạp " + amount + " VND vào ví thẻ " + cardUid + " (Số dư mới: " + newBalance + " VND, TX #" + txCounter + ", RSA verified)"
+                "Nạp " + amount + " VND vào ví thẻ " + cardUid + " (Số dư mới: " + newBalance + " VND, Mã GD #" + txCounter + ")"
         );
 
         Map<String, Object> txDto = new LinkedHashMap<>();

@@ -53,7 +53,7 @@ public class IssuerKeyService {
             }
             fingerprint = sb.toString();
         } catch (Exception ex) {
-            throw new IllegalStateException("Không thể tính SHA-256 fingerprint của khóa Issuer.", ex);
+            throw new IllegalStateException("Không thể kiểm tra cấu hình bảo mật hệ thống.", ex);
         }
         byte[] mod = stripLeadingZero(pub.getModulus().toByteArray());
         StringBuilder modPreview = new StringBuilder();
@@ -104,7 +104,7 @@ public class IssuerKeyService {
             signer.update(payload.toByteArray());
             return signer.sign();
         } catch (Exception ex) {
-            throw new IllegalStateException("Không thể ký số lệnh quản trị bằng khóa Issuer RSA.", ex);
+            throw new IllegalStateException("Không thể xác thực thao tác quản trị. Vui lòng thử lại.", ex);
         }
     }
 
@@ -132,7 +132,7 @@ public class IssuerKeyService {
                     cachedKeyPair = new KeyPair(pub, priv);
                     return cachedKeyPair;
                 } catch (Exception ex) {
-                    throw new IllegalStateException("Không thể giải mã cặp khóa Issuer RSA từ CSDL.", ex);
+                    throw new IllegalStateException("Không thể tải cấu hình bảo mật hệ thống.", ex);
                 }
             }
 
@@ -151,7 +151,7 @@ public class IssuerKeyService {
                 cachedKeyPair = generated;
                 return cachedKeyPair;
             } catch (Exception ex) {
-                throw new IllegalStateException("Không thể khởi tạo cặp khóa Issuer RSA-1024.", ex);
+                throw new IllegalStateException("Không thể khởi tạo cấu hình bảo mật hệ thống.", ex);
             }
         }
     }

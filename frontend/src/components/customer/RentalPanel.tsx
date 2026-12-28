@@ -549,7 +549,7 @@ export function RentalPanel({
                     Đổi pin nhanh tại trạm
                   </h3>
                   <p className="text-xs text-[#64748B]">
-                    Đối chiếu mã seri pin trên chip • Pin trả ≥ 15% nhận ngay +10 Eco-Points • Tủ sạc hiện có {availableBatteries.length} pin sẵn sàng
+                    Đối chiếu mã seri pin trên xe • Pin trả ≥ 15% nhận ngay +10 Eco-Points • Tủ sạc hiện có {availableBatteries.length} pin sẵn sàng
                   </p>
                 </div>
               </div>
@@ -564,7 +564,7 @@ export function RentalPanel({
                   htmlFor="swap-old-battery"
                   className="mb-1 block text-xs font-semibold text-[#0F172A]"
                 >
-                  Mã seri pin cũ (đối chiếu chip)
+                  Mã seri pin cũ
                 </label>
                 <input
                   id="swap-old-battery"
@@ -656,7 +656,7 @@ export function RentalPanel({
                   {swapping ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Đang đổi pin trên chip...</span>
+                      <span>Đang xử lý đổi pin...</span>
                     </>
                   ) : (
                     <>

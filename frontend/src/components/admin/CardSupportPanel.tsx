@@ -508,7 +508,7 @@ export function CardSupportPanel({
               </span>
               <div>
                 <h3 className="text-sm font-bold text-[#0F172A]">
-                  Ghi đè / Cấp lại thẻ mới trên phôi cũ
+                  Cấp lại thẻ mới trên thẻ cũ
                 </h3>
                 <p className="text-xs text-[#64748B]">
                   Thu hồi thẻ cũ, cấp mã thẻ mới theo trạm/ngày và ghi thông tin chủ thẻ mới lên thẻ.

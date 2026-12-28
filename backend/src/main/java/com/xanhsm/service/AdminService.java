@@ -271,7 +271,7 @@ public class AdminService {
             errors.put("longitude", "Kinh độ phải nằm trong khoảng -180 đến 180.");
         }
         if (!VALID_STATION_STATUSES.contains(status)) {
-            errors.put("status", "Trạng thái trạm chỉ nhận ACTIVE hoặc INACTIVE.");
+            errors.put("status", "Trạng thái trạm không hợp lệ.");
         }
         ValidationRules.throwIfErrors(errors);
 
@@ -320,7 +320,7 @@ public class AdminService {
             errors.put("longitude", "Kinh độ phải nằm trong khoảng -180 đến 180.");
         }
         if (!VALID_STATION_STATUSES.contains(status)) {
-            errors.put("status", "Trạng thái trạm chỉ nhận ACTIVE hoặc INACTIVE.");
+            errors.put("status", "Trạng thái trạm không hợp lệ.");
         }
         ValidationRules.throwIfErrors(errors);
 
@@ -331,7 +331,7 @@ public class AdminService {
         station.setStatus(status);
         Station saved = stationRepository.save(station);
 
-        writeAuditLog(null, admin, "UPDATE_STATION", "Cập nhật trạm " + saved.getCode() + " (" + status + ")");
+        writeAuditLog(null, admin, "UPDATE_STATION", "Cập nhật trạm " + saved.getCode() + " (" + ("ACTIVE".equalsIgnoreCase(status) ? "Hoạt động" : "Tạm ngưng") + ")");
         return mapStation(saved);
     }
 
@@ -373,7 +373,7 @@ public class AdminService {
         ValidationRules.validatePassword("password", password, errors);
         ValidationRules.validateFullName("fullName", fullName, errors);
         if (!VALID_ROLES.contains(role)) {
-            errors.put("role", "Vai trò không hợp lệ (chọn STAFF hoặc ADMIN).");
+            errors.put("role", "Vai trò không hợp lệ (chọn Nhân viên hoặc Quản trị viên).");
         }
         if ("STAFF".equals(role) && req.stationId() == null) {
             errors.put("stationId", "Vui lòng chọn trạm phụ trách cho nhân viên quầy.");
@@ -407,7 +407,7 @@ public class AdminService {
                 null,
                 admin,
                 "CREATE_STAFF",
-                "Tạo tài khoản nhân sự " + username + " (" + role + ")"
+                "Tạo tài khoản nhân sự " + username + " (" + ("ADMIN".equalsIgnoreCase(role) ? "Quản trị viên" : "Nhân viên") + ")"
         );
 
         return mapStaff(account);
@@ -462,7 +462,7 @@ public class AdminService {
         Map<String, String> errors = new LinkedHashMap<>();
         ValidationRules.validateFullName("fullName", fullName, errors);
         if (!VALID_ROLES.contains(role)) {
-            errors.put("role", "Vai trò không hợp lệ (chọn STAFF hoặc ADMIN).");
+            errors.put("role", "Vai trò không hợp lệ (chọn Nhân viên hoặc Quản trị viên).");
         }
         if (admin != null && admin.id().equals(staffId) && !"ADMIN".equals(role)) {
             errors.put("role", "Không thể tự hạ vai trò tài khoản quản trị đang đăng nhập.");
@@ -487,7 +487,7 @@ public class AdminService {
                 null,
                 admin,
                 "UPDATE_STAFF",
-                "Cập nhật nhân sự " + account.getUsername() + " (" + role
+                "Cập nhật nhân sự " + account.getUsername() + " (" + ("ADMIN".equalsIgnoreCase(role) ? "Quản trị viên" : "Nhân viên")
                         + (station != null ? " · " + station.getName() : " · Toàn hệ thống") + ")"
         );
         return mapStaff(account);
@@ -669,19 +669,26 @@ public class AdminService {
                     });
 
             vehicle = vehicleRepository.save(vehicle);
+            String statusLabel = "AVAILABLE".equalsIgnoreCase(newStatus) ? "Sẵn sàng" : "Bảo trì";
             writeAuditLog(
                     prevCardUid,
                     admin,
                     "FORCE_CLOSE_VEHICLE",
-                    "Quản trị viên cưỡng chế đóng phiên thuê xe " + vehicleId + " sang trạng thái " + newStatus
+                    "Quản trị viên cưỡng chế đóng phiên thuê xe " + vehicleId + " sang trạng thái " + statusLabel
             );
         } else {
             vehicle = vehicleRepository.save(vehicle);
+            String statusLabel = switch (newStatus) {
+                case "AVAILABLE" -> "Sẵn sàng";
+                case "RENTED" -> "Đang thuê";
+                case "MAINTENANCE" -> "Bảo trì";
+                default -> newStatus;
+            };
             writeAuditLog(
                     null,
                     admin,
                     "UPDATE_VEHICLE",
-                    "Cập nhật thông tin xe " + vehicleId + " (" + newStatus + ")"
+                    "Cập nhật thông tin xe " + vehicleId + " (" + statusLabel + ")"
             );
         }
 

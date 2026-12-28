@@ -109,7 +109,7 @@ export function StaffProfileModal({
     try {
       const updated = await uploadStaffAvatar(file);
       onUserUpdated(updated);
-      setAvatarSuccess("Đã cập nhật ảnh đại diện lên Cloudflare R2.");
+      setAvatarSuccess("Đã cập nhật ảnh đại diện thành công.");
     } catch (err) {
       setAvatarError(
         err instanceof ApiError

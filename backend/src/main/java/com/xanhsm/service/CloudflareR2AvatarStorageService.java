@@ -80,7 +80,7 @@ public class CloudflareR2AvatarStorageService implements AvatarStorageService {
     @Override
     public String uploadAvatar(String keyPrefix, byte[] jpegBytes) {
         if (!enabled || s3Client == null) {
-            throw new AvatarStorageException("Hệ thống chưa cấu hình lưu trữ ảnh Cloudflare R2.");
+            throw new AvatarStorageException("Hệ thống hiện chưa hỗ trợ tải ảnh đại diện.");
         }
         String normalizedPrefix = stripSlashes(safeTrim(keyPrefix));
         String objectKey = (normalizedPrefix.isEmpty() ? "avatars" : normalizedPrefix)
@@ -97,7 +97,7 @@ public class CloudflareR2AvatarStorageService implements AvatarStorageService {
             return publicBaseUrl + "/" + objectKey;
         } catch (Exception ex) {
             log.error("Failed to upload avatar to Cloudflare R2 (key={}): {}", objectKey, ex.getMessage());
-            throw new AvatarStorageException("Không thể tải ảnh lên Cloudflare R2. Vui lòng thử lại sau.", ex);
+            throw new AvatarStorageException("Không thể tải ảnh đại diện lên hệ thống. Vui lòng thử lại sau.", ex);
         }
     }
 

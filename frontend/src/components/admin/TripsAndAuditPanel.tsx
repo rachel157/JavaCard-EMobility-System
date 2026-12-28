@@ -346,7 +346,11 @@ export function TripsAndAuditPanel({
                     t.billedMinutes ?? "",
                     t.discountPercent ?? 0,
                     t.finalFee ?? 0,
-                    t.status,
+                    t.status === "COMPLETED"
+                      ? "Hoàn tất"
+                      : t.status === "FORCE_CLOSED"
+                        ? "Đóng cưỡng chế"
+                        : "Đang thuê",
                   ])
                 )
               }

@@ -54,7 +54,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleUnreadableBody(HttpMessageNotReadableException ex) {
         return ResponseEntity.badRequest()
-                .body(ApiResponse.error("Dữ liệu JSON gửi lên không đúng định dạng."));
+                .body(ApiResponse.error("Dữ liệu gửi lên không đúng định dạng."));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

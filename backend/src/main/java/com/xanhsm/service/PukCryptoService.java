@@ -56,7 +56,7 @@ public class PukCryptoService {
             System.arraycopy(ciphertext, 0, combined, iv.length, ciphertext.length);
             return PREFIX + Base64.getEncoder().encodeToString(combined);
         } catch (Exception ex) {
-            throw new IllegalStateException("Không thể mã hóa mã PUK để lưu trữ.", ex);
+            throw new IllegalStateException("Không thể xử lý mã mở khóa (PUK). Vui lòng thử lại.", ex);
         }
     }
 
@@ -71,7 +71,7 @@ public class PukCryptoService {
         try {
             byte[] combined = Base64.getDecoder().decode(storedPuk.substring(PREFIX.length()));
             if (combined.length <= GCM_IV_LEN) {
-                throw new IllegalStateException("Dữ liệu mã hóa PUK không hợp lệ.");
+                throw new IllegalStateException("Dữ liệu mã mở khóa (PUK) không hợp lệ.");
             }
             byte[] iv = new byte[GCM_IV_LEN];
             byte[] ciphertext = new byte[combined.length - GCM_IV_LEN];
@@ -87,7 +87,7 @@ public class PukCryptoService {
             byte[] plain = cipher.doFinal(ciphertext);
             return new String(plain, StandardCharsets.UTF_8);
         } catch (Exception ex) {
-            throw new IllegalStateException("Không thể giải mã mã PUK cho thẻ " + cardUid + ".", ex);
+            throw new IllegalStateException("Không thể đọc thông tin mở khóa cho thẻ " + cardUid + ".", ex);
         }
     }
 

@@ -127,7 +127,7 @@ public class BatteryService {
         b = batteryRepository.save(b);
 
         writeAuditLog(principal, "CREATE_BATTERY",
-                "Thêm pin " + serial + " (" + soc + "%, " + b.getStatus() + ") vào tủ sạc trạm " + station.getName());
+                "Thêm pin " + serial + " (" + soc + "%, " + statusLabel(b.getStatus()) + ") vào tủ sạc trạm " + station.getName());
         return mapBattery(b);
     }
 
@@ -150,7 +150,7 @@ public class BatteryService {
         b = batteryRepository.save(b);
 
         writeAuditLog(principal, "CHARGE_BATTERY",
-                "Sạc đầy pin " + b.getBatterySerial() + " lên 100% (" + b.getStatus() + ")");
+                "Sạc đầy pin " + b.getBatterySerial() + " lên 100% (" + statusLabel(b.getStatus()) + ")");
         return mapBattery(b);
     }
 
@@ -171,7 +171,7 @@ public class BatteryService {
         b = batteryRepository.save(b);
 
         writeAuditLog(principal, "UPDATE_BATTERY_STATUS",
-                (maintenance ? "Đưa pin " : "Mở lại pin ") + b.getBatterySerial() + " -> " + b.getStatus());
+                (maintenance ? "Đưa pin " : "Mở lại pin ") + b.getBatterySerial() + " -> " + statusLabel(b.getStatus()));
         return mapBattery(b);
     }
 
@@ -207,7 +207,7 @@ public class BatteryService {
         String oldName = oldStation != null ? oldStation.getName() : "Chưa gán trạm";
         writeAuditLog(admin, "TRANSFER_BATTERY",
                 "Điều chuyển pin " + b.getBatterySerial() + " từ " + oldName + " sang " + targetStation.getName()
-                        + " (" + b.getStatus() + ")");
+                        + " (" + statusLabel(b.getStatus()) + ")");
         return mapBattery(b);
     }
 
@@ -345,6 +345,17 @@ public class BatteryService {
         m.put("eligibleForSwap", isEligibleAvailable(b));
         m.put("updatedAt", b.getUpdatedAt() != null ? b.getUpdatedAt().toString() : null);
         return m;
+    }
+
+    private static String statusLabel(String status) {
+        if (status == null) return "";
+        return switch (status.toUpperCase()) {
+            case "AVAILABLE" -> "Sẵn sàng";
+            case "CHARGING" -> "Đang sạc";
+            case "IN_USE" -> "Đang gắn xe";
+            case "MAINTENANCE" -> "Bảo trì";
+            default -> status;
+        };
     }
 
     private void writeAuditLog(StaffPrincipal principal, String action, String details) {

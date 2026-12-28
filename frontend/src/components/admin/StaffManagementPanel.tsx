@@ -382,8 +382,8 @@ export function StaffManagementPanel({
                 }}
                 className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs text-[#0F172A] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
               >
-                <option value="STAFF">Nhân viên (STAFF)</option>
-                <option value="ADMIN">Quản trị viên (ADMIN)</option>
+                <option value="STAFF">Nhân viên</option>
+                <option value="ADMIN">Quản trị viên</option>
               </select>
             </div>
 

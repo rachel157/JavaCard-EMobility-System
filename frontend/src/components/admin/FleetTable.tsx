@@ -319,7 +319,7 @@ export function FleetTable({
   async function handleReleaseRented(v: VehicleItem | AdminVehicleItem) {
     if (!onUpdateVehicle) return;
     const confirmed = window.confirm(
-      `Xác nhận đóng cưỡng chế xe ${v.vehicleId} về Sẵn sàng?\n\nLưu ý: Thao tác này chỉ giải phóng xe trên CSDL — thẻ của khách vẫn giữ trạng thái đang thuê trên chip cho tới khi được ghi đè tại Quầy Nhân viên.`
+      `Xác nhận đóng cưỡng chế xe ${v.vehicleId} về Sẵn sàng?\n\nLưu ý: Thao tác này chỉ cập nhật trạng thái xe trên hệ thống — thẻ của khách vẫn giữ trạng thái đang thuê cho tới khi được xử lý tại Quầy Nhân viên.`
     );
     if (!confirmed) return;
     setEditFormError(null);

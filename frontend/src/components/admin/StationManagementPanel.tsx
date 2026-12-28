@@ -301,7 +301,7 @@ export function StationManagementPanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                Vĩ độ (Latitude)
+                Vĩ độ
               </label>
               <input
                 type="text"
@@ -316,7 +316,7 @@ export function StationManagementPanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                Kinh độ (Longitude)
+                Kinh độ
               </label>
               <input
                 type="text"
@@ -417,7 +417,7 @@ export function StationManagementPanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                Vĩ độ (Latitude)
+                Vĩ độ
               </label>
               <input
                 type="text"
@@ -431,7 +431,7 @@ export function StationManagementPanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                Kinh độ (Longitude)
+                Kinh độ
               </label>
               <input
                 type="text"
