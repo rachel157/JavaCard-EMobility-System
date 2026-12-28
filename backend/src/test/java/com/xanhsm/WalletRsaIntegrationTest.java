@@ -297,7 +297,13 @@ class WalletRsaIntegrationTest {
                 .andExpect(jsonPath("$.data.ecoPoints").value(0))
                 .andExpect(jsonPath("$.data.state.rental.batterySerial").value("BAT-2026-9001"));
 
-        // 3. SoC 20% (>=15%) -> swap succeeds, +10 Eco-Points
+        // 3. SoC 20% (15%-50%) after 5-min cooldown -> swap succeeds, +10 Eco-Points
+        cardAuditLogRepository.findAll().forEach(log -> {
+            if ("SWAP_BATTERY".equals(log.getAction())) {
+                log.setCreatedAt(java.time.Instant.now().minusSeconds(600));
+                cardAuditLogRepository.save(log);
+            }
+        });
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)

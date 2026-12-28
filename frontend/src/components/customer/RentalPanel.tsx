@@ -549,7 +549,7 @@ export function RentalPanel({
                     Đổi pin nhanh tại trạm
                   </h3>
                   <p className="text-xs text-[#64748B]">
-                    Đối chiếu mã seri pin trên xe • Pin trả ≥ 15% nhận ngay +10 Eco-Points • Tủ sạc hiện có {availableBatteries.length} pin sẵn sàng
+                    Đổi pin khi còn ≤ 80% • Thưởng +10 Eco-Points khi pin trả 15%–50% (tối đa 3 lần/ngày, cách nhau 5 phút) • Tủ sạc có {availableBatteries.length} pin sẵn sàng
                   </p>
                 </div>
               </div>
@@ -629,10 +629,20 @@ export function RentalPanel({
                   <span>Pin trả lại: {swapSoc}%</span>
                   <span
                     className={
-                      swapSoc >= 15 ? "text-[#10B981]" : "text-[#D97706]"
+                      swapSoc > 80
+                        ? "text-[#EF4444]"
+                        : swapSoc >= 15 && swapSoc <= 50
+                          ? "text-[#10B981]"
+                          : "text-[#D97706]"
                     }
                   >
-                    {swapSoc >= 15 ? "+10 Eco-Points" : "0 điểm (<15%)"}
+                    {swapSoc > 80
+                      ? "Trên 80% (chưa cần đổi)"
+                      : swapSoc >= 15 && swapSoc <= 50
+                        ? "+10 Eco-Points"
+                        : swapSoc < 15
+                          ? "0 điểm (<15%)"
+                          : "0 điểm (>50%)"}
                   </span>
                 </label>
                 <input

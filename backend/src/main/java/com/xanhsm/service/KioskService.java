@@ -579,6 +579,9 @@ public class KioskService {
             throw new FieldValidationException("returnedSoc", "Dung lượng pin trả lại phải từ 0% đến 100%.");
         }
         int returnedSoc = req.returnedSoc();
+        if (returnedSoc > 80) {
+            throw new FieldValidationException("returnedSoc", "Pin hiện tại vẫn còn trên 80%, chưa cần đổi pin.");
+        }
 
         Map<String, Object> rental = cardGateway.getRentalState(side);
         if (!Boolean.TRUE.equals(rental.get("renting"))) {
@@ -589,14 +592,41 @@ public class KioskService {
             throw new FieldValidationException("oldBatterySerial", "Mã seri pin cũ không khớp với pin đang gắn trên xe.");
         }
 
+        Map<String, Object> status = cardGateway.getCardStatus(side);
+        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
+
+        final long swapCooldownSeconds = 300L;
+        final long maxDailyEcoRewards = 3L;
+        boolean allowReward = true;
+        if (!cardUid.isEmpty()) {
+            Instant now = Instant.now();
+            auditLogRepository.findFirstByCardUidAndActionOrderByCreatedAtDesc(cardUid, "SWAP_BATTERY")
+                    .ifPresent(lastSwap -> {
+                        long elapsedSec = java.time.Duration.between(lastSwap.getCreatedAt(), now).getSeconds();
+                        if (elapsedSec >= 0 && elapsedSec < swapCooldownSeconds) {
+                            long remainSec = swapCooldownSeconds - elapsedSec;
+                            long mins = remainSec / 60;
+                            long secs = remainSec % 60;
+                            String waitStr = mins > 0
+                                    ? (mins + " phút " + (secs > 0 ? secs + " giây" : "")).trim()
+                                    : (secs + " giây");
+                            throw new IllegalStateException(
+                                    "Bạn vừa đổi pin gần đây. Vui lòng chờ thêm " + waitStr + " trước khi đổi pin tiếp.");
+                        }
+                    });
+            Instant startOfDayVn = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+                    .atStartOfDay(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+                    .toInstant();
+            long swapsToday = auditLogRepository.countByCardUidAndActionAndCreatedAtGreaterThanEqual(
+                    cardUid, "SWAP_BATTERY", startOfDayVn);
+            allowReward = swapsToday < maxDailyEcoRewards;
+        }
+
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
         Station swapStation = getDefaultStation();
         batteryService.validateCabinetBatteryForSwap(newBat, vehicleId, swapStation != null ? swapStation.getId() : null);
 
-        Map<String, Object> status = cardGateway.getCardStatus(side);
-        String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-
-        Map<String, Object> swapRes = cardGateway.swapBattery(side, oldBat, newBat, returnedSoc);
+        Map<String, Object> swapRes = cardGateway.swapBattery(side, oldBat, newBat, returnedSoc, allowReward);
         long earnedPoints = ((Number) swapRes.get("earnedPoints")).longValue();
         long ecoPoints = ((Number) swapRes.get("ecoPoints")).longValue();
 
@@ -628,6 +658,7 @@ public class KioskService {
         result.put("oldBatterySerial", oldBat);
         result.put("newBatterySerial", newBat);
         result.put("returnedSoc", returnedSoc);
+        result.put("dailyLimitReached", !allowReward);
         result.put("state", buildState(side));
         return result;
     }

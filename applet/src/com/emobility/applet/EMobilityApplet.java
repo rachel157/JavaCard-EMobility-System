@@ -101,6 +101,8 @@ public class EMobilityApplet extends Applet {
     public static final byte  TX_TYPE_PAY_RENTAL    = (byte) 0x02;
     public static final byte  TX_TYPE_REDEEM_ECO    = (byte) 0x03;
     public static final byte  ECO_MIN_SOC_PERCENT   = (byte) 15;
+    public static final byte  ECO_MAX_SOC_PERCENT   = (byte) 50;
+    public static final byte  SWAP_MAX_SOC_PERCENT  = (byte) 80;
     public static final short ECO_REWARD_POINTS     = (short) 10;
     public static final short ECO_POINT_VALUE_VND   = (short) 500;
     public static final short NONCE_LEN             = (short) 8;
@@ -1225,9 +1227,13 @@ public class EMobilityApplet extends Applet {
         short newOff = pos;
         pos = (short) (pos + newLen);
 
+        byte p1 = buf[ISO7816.OFFSET_P1];
         short returnedSoc = (short) (buf[pos] & (short) 0x00FF);
         if (returnedSoc > (short) 100) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        if (returnedSoc > (short) SWAP_MAX_SOC_PERCENT) {
+            ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
 
         // Đối chiếu mã seri pin cũ khớp với pin đang lưu trên chip
@@ -1240,7 +1246,9 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
 
-        short earned = (returnedSoc >= (short) ECO_MIN_SOC_PERCENT) ? ECO_REWARD_POINTS : (short) 0;
+        boolean eligibleSoc = (returnedSoc >= (short) ECO_MIN_SOC_PERCENT
+                && returnedSoc <= (short) ECO_MAX_SOC_PERCENT);
+        short earned = (p1 == (byte) 0 && eligibleSoc) ? ECO_REWARD_POINTS : (short) 0;
         UInt32Util.setShort(ramScratch, (short) 0, earned);
         if (earned > (short) 0) {
             UInt32Util.addShort(ecoPoints, (short) 0, earned, ramScratch, (short) 4);

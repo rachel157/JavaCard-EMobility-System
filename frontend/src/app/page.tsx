@@ -37,6 +37,7 @@ interface SwapBatteryResponse {
   ecoPoints: number;
   newBatterySerial: string;
   returnedSoc: number;
+  dailyLimitReached?: boolean;
   state: KioskState;
 }
 
@@ -371,7 +372,9 @@ export default function CustomerKioskPage() {
       "success",
       res.earnedPoints > 0
         ? `Đổi pin thành công sang ${res.newBatterySerial}! Cộng +${res.earnedPoints} Eco-Points.`
-        : `Đổi pin thành công sang ${res.newBatterySerial} (Pin trả ${res.returnedSoc}% < 15%, +0 Eco-Points).`
+        : res.dailyLimitReached
+          ? `Đổi pin thành công sang ${res.newBatterySerial} (đã đạt tối đa 3 lần nhận thưởng hôm nay, +0 Eco-Points).`
+          : `Đổi pin thành công sang ${res.newBatterySerial} (Pin trả ${res.returnedSoc}% ngoài mức 15%–50%, +0 Eco-Points).`
     );
   }
 

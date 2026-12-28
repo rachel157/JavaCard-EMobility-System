@@ -184,15 +184,22 @@ class BatteryCabinetIntegrationTest {
         mockMvc.perform(post("/api/staff/batteries/BAT-2026-0001/charge").cookie(staffCookie))
                 .andExpect(status().isBadRequest());
 
-        // 7. Cycle limit (999 -> 1000) auto-flags MAINTENANCE even when returnedSoc >= 90%
+        // 7. Cycle limit (999 -> 1000) auto-flags MAINTENANCE (backdate prior swap past 5-min cooldown)
+        cardAuditLogRepository.findAll().forEach(log -> {
+            if ("SWAP_BATTERY".equals(log.getAction())) {
+                log.setCreatedAt(java.time.Instant.now().minusSeconds(600));
+                cardAuditLogRepository.save(log);
+            }
+        });
         newBat.setCycleCount(BatteryService.MAX_CYCLE_COUNT - 1);
         batteryRepository.save(newBat);
 
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":95}"))
-                .andExpect(status().isOk());
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":80}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(0));
 
         Battery agedBat = batteryRepository.findById("BAT-CAB-0001").orElseThrow();
         assertThat(agedBat.getCycleCount()).isEqualTo(BatteryService.MAX_CYCLE_COUNT);
@@ -200,6 +207,90 @@ class BatteryCabinetIntegrationTest {
 
         // Cleanup extra test battery
         batteryRepository.deleteById("BAT-LOW-01");
+    }
+
+    @Test
+    void swapAntiFarmingEnforcesSocCapRewardWindowCooldownAndDailyLimit() throws Exception {
+        Cookie staffCookie = login("nhanvien", "Staff@123");
+
+        mockMvc.perform(post("/api/card/reset").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        MvcResult issueRes = mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fullName\":\"Trần Chống Farm\",\"dob\":\"10/10/1998\",\"idNumber\":\"001098777888\",\"tier\":0}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String cardUid = objectMapper.readTree(issueRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("issued").path("cardUid").asText();
+
+        mockMvc.perform(post("/api/staff/topup")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":20000}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/select-sim").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"cardUid\":\"" + cardUid + "\"}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "customer")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/create").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"123456\"}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/verify").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"123456\"}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/rental/rent").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}")).andExpect(status().isOk());
+
+        // 1. returnedSoc > 80% -> rejected 400 before chip mutation
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-0001\",\"newBatterySerial\":\"BAT-CAB-0001\",\"returnedSoc\":85}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.returnedSoc").exists());
+
+        // 2. returnedSoc = 65% (51%..80%) -> swap succeeds, earnedPoints = 0
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-0001\",\"newBatterySerial\":\"BAT-CAB-0001\",\"returnedSoc\":65}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(0));
+
+        // 3. Immediate 2nd swap within 5-minute cooldown -> rejected 400
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":25}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        // 4. Backdate prior swap and seed 2 more swaps today (total 3 swaps today > 5 min ago)
+        //    -> 4th swap at 25% succeeds but dailyLimitReached=true & earnedPoints=0
+        java.time.Instant earlierToday = java.time.Instant.now().minusSeconds(600);
+        cardAuditLogRepository.findAll().forEach(log -> {
+            if ("SWAP_BATTERY".equals(log.getAction())) {
+                log.setCreatedAt(earlierToday);
+                cardAuditLogRepository.save(log);
+            }
+        });
+        for (int i = 0; i < 2; i++) {
+            com.xanhsm.entity.CardAuditLog extra = new com.xanhsm.entity.CardAuditLog();
+            extra.setCardUid(cardUid);
+            extra.setActorRole("CUSTOMER");
+            extra.setAction("SWAP_BATTERY");
+            extra.setDetails("Prior swap " + i);
+            extra.setCreatedAt(earlierToday);
+            cardAuditLogRepository.save(extra);
+        }
+
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":25}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(0))
+                .andExpect(jsonPath("$.data.dailyLimitReached").value(true));
     }
 
     private Cookie login(String username, String password) throws Exception {

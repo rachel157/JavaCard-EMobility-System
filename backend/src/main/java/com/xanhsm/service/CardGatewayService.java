@@ -941,6 +941,16 @@ public class CardGatewayService {
             String newBatterySerial,
             int returnedSoc
     ) {
+        return swapBattery(side, oldBatterySerial, newBatterySerial, returnedSoc, true);
+    }
+
+    public synchronized Map<String, Object> swapBattery(
+            String side,
+            String oldBatterySerial,
+            String newBatterySerial,
+            int returnedSoc,
+            boolean allowReward
+    ) {
         byte[] oldB = (oldBatterySerial == null ? "" : oldBatterySerial.trim()).getBytes(StandardCharsets.UTF_8);
         byte[] newB = (newBatterySerial == null ? "" : newBatterySerial.trim()).getBytes(StandardCharsets.UTF_8);
         if (oldB.length == 0 || oldB.length > 20) {
@@ -963,7 +973,8 @@ public class CardGatewayService {
         out.write(newB, 0, newB.length);
         out.write(returnedSoc);
 
-        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x32, 0, 0, out.toByteArray(), 256));
+        int p1 = allowReward ? 0 : 1;
+        ResponseAPDU r = send(side, new CommandAPDU(0x80, 0x32, p1, 0, out.toByteArray(), 256));
         checkSw(r);
         byte[] d = r.getData();
         if (d.length < 8) {
