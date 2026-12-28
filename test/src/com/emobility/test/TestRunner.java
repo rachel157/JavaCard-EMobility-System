@@ -4,6 +4,7 @@ import com.emobility.test.suites.AvatarAppletTest;
 import com.emobility.test.suites.CryptoAuthAndOverwriteTest;
 import com.emobility.test.suites.Milestone1AppletTest;
 import com.emobility.test.suites.RentalTest;
+import com.emobility.test.suites.SecurityHardeningTest;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
@@ -24,6 +25,7 @@ public class TestRunner {
         RentalTest.runAll(ctx);
         AvatarAppletTest.runAll(ctx);
         CryptoAuthAndOverwriteTest.runAll(ctx);
+        SecurityHardeningTest.runAll(ctx);
 
         ctx.log("------------------------------------------------------------------");
         ctx.log("TOTAL: " + (ctx.getPassed() + ctx.getFailed())

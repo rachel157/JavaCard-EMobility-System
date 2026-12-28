@@ -26,7 +26,7 @@ public class JwtService {
 
     public JwtService(
             @Value("${xanhsm.jwt.secret}") String secret,
-            @Value("${xanhsm.cookie.secure:false}") boolean cookieSecure
+            @Value("${xanhsm.cookie.secure:true}") boolean cookieSecure
     ) {
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.cookieSecure = cookieSecure;
@@ -42,11 +42,19 @@ public class JwtService {
                 .build();
     }
 
-    public String generateToken(StaffPrincipal principal) {
+    /**
+     * Claims tối thiểu dùng để nạp lại principal từ CSDL ở mỗi request (B1-4).
+     * Vai trò/trạm/trạng thái KHÔNG lấy từ token mà đọc lại từ DB; {@code ver} phải khớp token_version.
+     */
+    public record TokenRef(long id, int version) {
+    }
+
+    public String generateToken(StaffPrincipal principal, int tokenVersion) {
         Instant now = Instant.now();
         JwtBuilder builder = Jwts.builder()
                 .subject(principal.username())
                 .claim("id", principal.id())
+                .claim("ver", tokenVersion)
                 .claim("username", principal.username())
                 .claim("fullName", principal.fullName())
                 .claim("role", principal.role())
@@ -60,45 +68,12 @@ public class JwtService {
         return builder.compact();
     }
 
-    public Optional<StaffPrincipal> parseToken(String token) {
-        if (token == null || token.isBlank()) {
-            return Optional.empty();
-        }
-        try {
-            Claims claims = Jwts.parser()
-                    .verifyWith(signingKey)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-
-            Number idNum = claims.get("id", Number.class);
-            String username = claims.get("username", String.class);
-            String fullName = claims.get("fullName", String.class);
-            String role = claims.get("role", String.class);
-            Number stationIdNum = claims.get("stationId", Number.class);
-
-            if (idNum == null || username == null || role == null) {
-                return Optional.empty();
-            }
-
-            Long stationId = stationIdNum != null ? stationIdNum.longValue() : null;
-            return Optional.of(new StaffPrincipal(
-                    idNum.longValue(),
-                    username,
-                    fullName,
-                    role,
-                    stationId
-            ));
-        } catch (JwtException | IllegalArgumentException ex) {
-            return Optional.empty();
-        }
-    }
-
-    public String generateCustomerToken(CustomerPrincipal principal) {
+    public String generateCustomerToken(CustomerPrincipal principal, int tokenVersion) {
         Instant now = Instant.now();
         JwtBuilder builder = Jwts.builder()
                 .subject(principal.customerCode())
                 .claim("id", principal.id())
+                .claim("ver", tokenVersion)
                 .claim("customerCode", principal.customerCode())
                 .claim("fullName", principal.fullName())
                 .claim("role", "CUSTOMER")
@@ -112,7 +87,15 @@ public class JwtService {
         return builder.compact();
     }
 
-    public Optional<CustomerPrincipal> parseCustomerToken(String token) {
+    public Optional<TokenRef> parseStaffTokenRef(String token) {
+        return parseRef(token, false);
+    }
+
+    public Optional<TokenRef> parseCustomerTokenRef(String token) {
+        return parseRef(token, true);
+    }
+
+    private Optional<TokenRef> parseRef(String token, boolean customer) {
         if (token == null || token.isBlank()) {
             return Optional.empty();
         }
@@ -122,23 +105,16 @@ public class JwtService {
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
-
             Number idNum = claims.get("id", Number.class);
-            String customerCode = claims.get("customerCode", String.class);
-            String fullName = claims.get("fullName", String.class);
+            Number verNum = claims.get("ver", Number.class);
             String role = claims.get("role", String.class);
-            String phone = claims.get("phone", String.class);
-
-            if (idNum == null || customerCode == null || !"CUSTOMER".equals(role)) {
+            if (idNum == null || verNum == null || role == null) {
                 return Optional.empty();
             }
-
-            return Optional.of(new CustomerPrincipal(
-                    idNum.longValue(),
-                    customerCode,
-                    fullName,
-                    phone
-            ));
+            if (customer != "CUSTOMER".equals(role)) {
+                return Optional.empty();
+            }
+            return Optional.of(new TokenRef(idNum.longValue(), verNum.intValue()));
         } catch (JwtException | IllegalArgumentException ex) {
             return Optional.empty();
         }

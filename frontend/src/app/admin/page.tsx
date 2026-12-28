@@ -46,7 +46,7 @@ import {
   type TripsFilterState,
 } from "@/components/admin/TripsAndAuditPanel";
 import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
-import { ApiError, apiRequest, subscribeSync } from "@/lib/api";
+import { ApiError, apiRequest, subscribeSync, isSessionExpired } from "@/lib/api";
 import type {
   AdminDashboardData,
   AdminSecurityCenterData,
@@ -187,7 +187,7 @@ export default function AdminPortalPage() {
         setSecurityData(secData);
         setWalletAudit(walletData);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/admin/login");
           return;
         }
@@ -223,7 +223,7 @@ export default function AdminPortalPage() {
         setTripsReport(tripsData);
         tripsPageRef.current = tripsData.pagination?.page ?? safePage;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/admin/login");
           return;
         }
@@ -255,7 +255,7 @@ export default function AdminPortalPage() {
         setTripsReport(tripsData);
         tripsPageRef.current = tripsData.pagination?.page ?? 0;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/admin/login");
           return;
         }
@@ -285,7 +285,7 @@ export default function AdminPortalPage() {
         );
         setAuditLogs(logsData);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/admin/login");
           return;
         }
@@ -315,7 +315,7 @@ export default function AdminPortalPage() {
         );
         setWalletAudit(walletData);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/admin/login");
           return;
         }
@@ -347,7 +347,7 @@ export default function AdminPortalPage() {
         await refreshAdminResources(true);
       } catch (err) {
         if (!active) return;
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/admin/login");
           return;
         }

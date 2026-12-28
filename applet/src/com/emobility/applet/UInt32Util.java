@@ -5,6 +5,7 @@ package com.emobility.applet;
  * cho Java Card 3.0.4 Classic (không dùng int/long, không cấp phát bộ nhớ động).
  *
  * Dùng để xử lý Unix timestamp (giây) và tiền tệ VND (tối đa ~4 tỷ) ngay trên chip.
+ * Các phép cộng/nhân đều báo tràn (giá trị trả về != 0) thay vì âm thầm quay vòng.
  */
 public final class UInt32Util {
     private UInt32Util() {}
@@ -48,7 +49,7 @@ public final class UInt32Util {
         return (byte) 0;
     }
 
-    /** out = a + b (uint32). Trả về carry (0 hoặc 1). */
+    /** out = a + b (uint32). Trả về carry (1 = tràn, out không hợp lệ; người gọi phải kiểm tra). */
     public static byte add(byte[] a, short aOff, byte[] b, short bOff, byte[] out, short outOff) {
         short carry = (short) 0;
         for (short i = (short) 3; i >= (short) 0; i--) {
@@ -61,7 +62,7 @@ public final class UInt32Util {
         return (byte) carry;
     }
 
-    /** out = a + val (0 <= val <= 32767). */
+    /** out = a + val (0 <= val <= 32767). Trả về 1 nếu tràn uint32 (người gọi phải kiểm tra). */
     public static byte addShort(byte[] a, short aOff, short val, byte[] out, short outOff) {
         short carry = val;
         for (short i = (short) 3; i >= (short) 0; i--) {
@@ -90,36 +91,49 @@ public final class UInt32Util {
         return (byte) borrow;
     }
 
-    /** Dịch trái 1 bit: a <<= 1. */
-    private static void shiftLeft1(byte[] a, short off) {
+    /** Dịch trái 1 bit: a <<= 1. Trả về bit bị đẩy ra ngoài (1 = tràn). */
+    private static byte shiftLeft1(byte[] a, short off) {
         short carry = (short) 0;
         for (short i = (short) 3; i >= (short) 0; i--) {
             short v = (short) (((a[(short) (off + i)] & (short) 0x00FF) << 1) | carry);
             a[(short) (off + i)] = (byte) (v & (short) 0x00FF);
             carry = (short) ((v >>> 8) & (short) 0x0001);
         }
+        return (byte) carry;
     }
 
     /**
      * out = a * factor (0 <= factor <= 32767) bằng phép dịch-cộng nhị phân (không tràn short).
      * Yêu cầu scratch có tối thiểu 8 byte kể từ scratchOff (không trùng vùng nhớ với out).
+     * Trả về 1 nếu kết quả vượt quá uint32 (khi đó out KHÔNG hợp lệ, người gọi phải từ chối), 0 nếu hợp lệ.
      */
-    public static void mulShort(byte[] a, short aOff, short factor, byte[] out, short outOff,
+    public static byte mulShort(byte[] a, short aOff, short factor, byte[] out, short outOff,
                                 byte[] scratch, short scratchOff) {
         short accOff = scratchOff;
         short baseOff = (short) (scratchOff + 4);
         setZero(scratch, accOff);
         copy(a, aOff, scratch, baseOff);
 
+        byte overflow = (byte) 0;
         short f = factor;
+        if (f < (short) 0) {
+            overflow = (byte) 1;
+            f = (short) 0;
+        }
         while (f > (short) 0) {
             if ((f & (short) 1) != (short) 0) {
-                add(scratch, accOff, scratch, baseOff, scratch, accOff);
+                if (add(scratch, accOff, scratch, baseOff, scratch, accOff) != (byte) 0) {
+                    overflow = (byte) 1;
+                }
             }
-            shiftLeft1(scratch, baseOff);
             f = (short) (f >>> 1);
+            // Chỉ cần dịch base khi còn bit của factor; bit bị đẩy ra khi còn bit => tràn
+            if (f > (short) 0 && shiftLeft1(scratch, baseOff) != (byte) 0) {
+                overflow = (byte) 1;
+            }
         }
         copy(scratch, accOff, out, outOff);
+        return overflow;
     }
 
     /**

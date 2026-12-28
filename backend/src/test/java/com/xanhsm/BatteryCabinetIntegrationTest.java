@@ -193,6 +193,11 @@ class BatteryCabinetIntegrationTest {
         });
         newBat.setCycleCount(BatteryService.MAX_CYCLE_COUNT - 1);
         batteryRepository.save(newBat);
+        // B1-10: đổi pin có thưởng bị giới hạn 1 lần / 10 phút — giả lập đã qua 11 phút kể từ lần thưởng trước
+        cardRepository.findByCardUid(cardUid).ifPresent(c -> {
+            c.setLastEcoRewardAt(java.time.Instant.now().minus(java.time.Duration.ofMinutes(11)));
+            cardRepository.save(c);
+        });
 
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")
@@ -257,12 +262,12 @@ class BatteryCabinetIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.earnedPoints").value(0));
 
-        // 3. Immediate 2nd swap within 5-minute cooldown -> rejected 400
+        // 3. Immediate 2nd swap within 5-minute cooldown -> rejected 429
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":25}"))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.ok").value(false));
 
         // 4. Backdate prior swap and seed 2 more swaps today (total 3 swaps today > 5 min ago)

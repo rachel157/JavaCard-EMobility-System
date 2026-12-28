@@ -12,7 +12,7 @@ import {
   Route,
   User,
 } from "lucide-react";
-import { ApiError, apiRequest } from "@/lib/api";
+import { ApiError, apiRequest, isSessionExpired } from "@/lib/api";
 import type {
   CustomerAppOverview,
   CustomerAppTrip,
@@ -89,7 +89,7 @@ export default function CustomerMobileAppPage() {
         setStations(stationsData ?? []);
         setTrips(tripsData ?? []);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/app/login");
           return;
         }
@@ -123,7 +123,7 @@ export default function CustomerMobileAppPage() {
         );
         setStations(data ?? []);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
+        if (isSessionExpired(err)) {
           router.replace("/app/login");
           return;
         }
@@ -144,7 +144,7 @@ export default function CustomerMobileAppPage() {
       setOverview(meData);
       setTrips(tripsData ?? []);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (isSessionExpired(err)) {
         router.replace("/app/login");
         return;
       }

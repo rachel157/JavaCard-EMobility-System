@@ -131,10 +131,7 @@ class KioskIntegrationTest {
     @Test
     void customerInfoUpdateValidatesVietnameseRulesAndUtf8ByteLimit() throws Exception {
         cardGatewayService.connect("customer", null);
-        cardGatewayService.issueCard(
-                "customer", 0,
-                "KH-2026-010", "Nguyễn Văn An", "15/07/2000", "001200001234", null
-        );
+        cardGatewayService.issueCard("customer", 0, null, "Nguyễn Văn An");
         cardGatewayService.createPin("customer", "123456");
         cardGatewayService.verifyPin("customer", "123456");
 
@@ -197,10 +194,7 @@ class KioskIntegrationTest {
 
         // 2. Issue card on chip and seed matching Customer + Card in DB (tier 0 => 400 VND / min)
         String puk = "87654321";
-        String cardUid = cardGatewayService.issueCard(
-                "customer", 0,
-                "KH-2026-001", "Phạm Viết Hùng", "15/07/2004", "022204001234", null
-        );
+        String cardUid = cardGatewayService.issueCard("customer", 0, null, "Phạm Viết Hùng");
 
         Customer customer = new Customer();
         customer.setCustomerCode("KH-2026-001");
@@ -219,7 +213,26 @@ class KioskIntegrationTest {
         card.setPinTries((short) 3);
         card.setHasAvatar(false);
         card.setStatus("ACTIVE");
+        // B1-8: giao dịch giá trị yêu cầu khóa công khai của thẻ đã được đăng ký trong CSDL
+        card.setPublicKey(cardGatewayService.getCardPublicKeyBase64("customer"));
         cardRepository.save(card);
+
+        // 3a. Create PIN -> Verify PIN (B2: ISSUE không mang hồ sơ; backend đẩy hồ sơ từ CSDL sau CREATE_PIN)
+        mockMvc.perform(post("/api/pin/create")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.card.hasPin").value(true));
+
+        mockMvc.perform(post("/api/pin/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.card.authenticated").value(true))
+                .andExpect(jsonPath("$.data.info.customerId").value("KH-2026-001"))
+                .andExpect(jsonPath("$.data.info.fullName").value("Phạm Viết Hùng"));
 
         // Before upload, GET /api/avatar returns 404
         mockMvc.perform(get("/api/avatar"))
@@ -248,21 +261,6 @@ class KioskIntegrationTest {
         assertThat(reloadedCustomer.getAvatarBytes()).isEqualTo(chipAvatarBytes);
         Card reloadedCard = cardRepository.findByCardUid(cardUid).orElseThrow();
         assertThat(reloadedCard.isHasAvatar()).isTrue();
-
-        // 4. Create PIN -> Verify PIN
-        mockMvc.perform(post("/api/pin/create")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"pin\":\"123456\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.ok").value(true))
-                .andExpect(jsonPath("$.data.card.hasPin").value(true));
-
-        mockMvc.perform(post("/api/pin/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"pin\":\"123456\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.ok").value(true))
-                .andExpect(jsonPath("$.data.card.authenticated").value(true));
 
         // 5. Update info (omitting customerId keeps existing KH-2026-001)
         mockMvc.perform(post("/api/info")
@@ -321,7 +319,7 @@ class KioskIntegrationTest {
     void rentVehicleWithUnregisteredCardRejectsBeforeMutatingChip() throws Exception {
         // Issue card directly on chip without inserting into DB cards table
         cardGatewayService.connect("customer", null);
-        cardGatewayService.issueCard("customer", 0, "KH-UNREG", "Khách Lạ", "01/01/1995", "001095009988", null);
+        cardGatewayService.issueCard("customer", 0, null, "Khách Lạ");
         cardGatewayService.createPin("customer", "123456");
         cardGatewayService.verifyPin("customer", "123456");
 

@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   IdCard,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
@@ -21,12 +22,14 @@ import {
 } from "lucide-react";
 import { ApiError, apiRequest } from "@/lib/api";
 import {
+  normalizeActivationCode,
+  validateActivationCode,
   validateCustomerCode,
+  validateCustomerPassword,
   validateDob,
   validateFullName,
   validateIdNumber,
   validateOptionalEmail,
-  validatePassword,
   validatePhone,
 } from "@/lib/validation";
 
@@ -47,6 +50,7 @@ export default function CustomerAppLoginPage() {
   // Activate fields
   const [customerCode, setCustomerCode] = useState("");
   const [activateIdNumber, setActivateIdNumber] = useState("");
+  const [activationCode, setActivationCode] = useState("");
   const [activatePhone, setActivatePhone] = useState("");
   const [activateEmail, setActivateEmail] = useState("");
   const [activatePassword, setActivatePassword] = useState("");
@@ -83,8 +87,9 @@ export default function CustomerAppLoginPage() {
     if (!identifier.trim()) {
       errors.identifier = "Vui lòng nhập số điện thoại hoặc email.";
     }
-    const pwdErr = validatePassword(loginPassword);
-    if (pwdErr) errors.password = pwdErr;
+    // Login input is only checked for presence: the backend no longer applies the
+    // password policy on login so that legacy accounts can still sign in.
+    if (!loginPassword) errors.password = "Vui lòng nhập mật khẩu.";
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
@@ -115,11 +120,13 @@ export default function CustomerAppLoginPage() {
     if (codeErr) errors.customerCode = codeErr;
     const idErr = validateIdNumber(activateIdNumber);
     if (idErr) errors.idNumber = idErr;
+    const activationErr = validateActivationCode(activationCode);
+    if (activationErr) errors.activationCode = activationErr;
     const phoneErr = validatePhone(activatePhone);
     if (phoneErr) errors.phone = phoneErr;
     const emailErr = validateOptionalEmail(activateEmail);
     if (emailErr) errors.email = emailErr;
-    const pwdErr = validatePassword(activatePassword);
+    const pwdErr = validateCustomerPassword(activatePassword);
     if (pwdErr) errors.password = pwdErr;
 
     if (Object.keys(errors).length > 0) {
@@ -133,6 +140,7 @@ export default function CustomerAppLoginPage() {
       await apiRequest<unknown>("customer", "POST", "/api/customer-auth/activate", {
         customerCode: customerCode.trim(),
         idNumber: activateIdNumber.trim(),
+        activationCode: normalizeActivationCode(activationCode),
         phone: activatePhone.trim(),
         email: activateEmail.trim() || null,
         password: activatePassword,
@@ -160,7 +168,7 @@ export default function CustomerAppLoginPage() {
     if (phoneErr) errors.phone = phoneErr;
     const emailErr = validateOptionalEmail(registerEmail);
     if (emailErr) errors.email = emailErr;
-    const pwdErr = validatePassword(registerPassword);
+    const pwdErr = validateCustomerPassword(registerPassword);
     if (pwdErr) errors.password = pwdErr;
 
     if (Object.keys(errors).length > 0) {
@@ -398,6 +406,20 @@ export default function CustomerAppLoginPage() {
               />
 
               <InputField
+                id="activate-activation-code"
+                label="Mã kích hoạt (nhân viên cấp khi phát hành thẻ)"
+                value={activationCode}
+                onChange={(val) => {
+                  setActivationCode(val.toUpperCase());
+                  clearFieldError("activationCode");
+                }}
+                placeholder="10 ký tự, ví dụ: ABCD2EFGH3"
+                icon={<KeyRound className="h-4 w-4" />}
+                error={fieldErrors.activationCode}
+                autoComplete="one-time-code"
+              />
+
+              <InputField
                 id="activate-phone"
                 label="Số điện thoại"
                 value={activatePhone}
@@ -437,7 +459,7 @@ export default function CustomerAppLoginPage() {
                 }}
                 show={showPassword}
                 onToggle={() => setShowPassword((v) => !v)}
-                placeholder="Tối thiểu 6 ký tự"
+                placeholder="Tối thiểu 8 ký tự, gồm chữ và số"
                 error={fieldErrors.password}
                 autoComplete="new-password"
               />
@@ -546,7 +568,7 @@ export default function CustomerAppLoginPage() {
                 }}
                 show={showPassword}
                 onToggle={() => setShowPassword((v) => !v)}
-                placeholder="Tối thiểu 6 ký tự"
+                placeholder="Tối thiểu 8 ký tự, gồm chữ và số"
                 error={fieldErrors.password}
                 autoComplete="new-password"
               />

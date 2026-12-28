@@ -151,10 +151,7 @@ class CustomerAvatarR2IntegrationTest {
                 .andExpect(jsonPath("$.ok").value(true));
 
         String puk = "87654321";
-        String cardUid = cardGatewayService.issueCard(
-                "customer", 0,
-                "KH-R2-03", "Nguyễn Văn R2", "10/10/1995", "001098000333", null
-        );
+        String cardUid = cardGatewayService.issueCard("customer", 0, null, "Nguyễn Văn R2");
         Station station = stationRepository.findByCode("ST-HN-01").orElseThrow();
 
         Customer customer = createCustomerWithPassword("0911223366", "Pass@123", "KH-R2-03", "001098000333");
@@ -169,7 +166,12 @@ class CustomerAvatarR2IntegrationTest {
         card.setPinTries((short) 3);
         card.setHasAvatar(false);
         card.setStatus("ACTIVE");
+        // R2-4: thao tác thẻ tại Kiosk yêu cầu thẻ có khóa công khai + vượt qua AUTH challenge
+        card.setPublicKey(cardGatewayService.getCardPublicKeyBase64("customer"));
         cardRepository.save(card);
+        // B2: hồ sơ/ảnh trên chip chỉ ghi được trong phiên PIN đã xác minh
+        cardGatewayService.createPin("customer", "123456");
+        cardGatewayService.verifyPin("customer", "123456");
 
         // 1. Fail-fast 503 when R2 fails -> chip & DB stay untouched
         when(avatarStorageService.isEnabled()).thenReturn(true);

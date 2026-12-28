@@ -211,56 +211,72 @@ public class BatteryService {
         return mapBattery(b);
     }
 
-    public Optional<Battery> validateCabinetBatteryForSwap(String newBatSerial, String vehicleId) {
-        return validateCabinetBatteryForSwap(newBatSerial, vehicleId, null);
+    /**
+     * Kiểm tra điều kiện đổi pin TRƯỚC khi gọi chip 0x32 để tránh lệch EEPROM & DB.
+     * B1-10: KHÔNG còn chấp nhận mã pin "nhập tay" chưa có trong hệ thống — pin mới bắt buộc phải nằm
+     * trong tủ sạc của đúng trạm Kiosk, trạng thái AVAILABLE và không gắn trên xe nào.
+     */
+    public Battery validateCabinetBatteryForSwap(String newBatSerial, String vehicleId, Long expectedStationId) {
+        if (expectedStationId == null) {
+            throw new IllegalStateException("Không xác định được trạm hiện tại để đổi pin.");
+        }
+        Battery bat = batteryRepository.findByIdForUpdate(newBatSerial)
+                .orElseThrow(() -> new FieldValidationException("newBatterySerial",
+                        "Pin " + newBatSerial + " không có trong tủ sạc của trạm hiện tại."));
+        if ("IN_USE".equalsIgnoreCase(bat.getStatus()) || (bat.getVehicleId() != null && !bat.getVehicleId().isBlank())) {
+            throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " hiện đang gắn trên xe khác.");
+        }
+        if (vehicleRepository.findByBatterySerial(newBatSerial).isPresent()) {
+            throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " đang được ghi nhận trên một xe khác.");
+        }
+        if ("MAINTENANCE".equalsIgnoreCase(bat.getStatus())) {
+            throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " đang bảo trì, không thể đổi.");
+        }
+        if (bat.getCycleCount() >= MAX_CYCLE_COUNT) {
+            throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " đã vượt ngưỡng chu kỳ bảo dưỡng.");
+        }
+        if (bat.getSoc() < AVAILABLE_MIN_SOC) {
+            throw new FieldValidationException("newBatterySerial",
+                    "Pin " + newBatSerial + " đang sạc (" + bat.getSoc() + "% < " + AVAILABLE_MIN_SOC + "%), chưa sẵn sàng đổi.");
+        }
+        if (!"AVAILABLE".equalsIgnoreCase(bat.getStatus())) {
+            throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " chưa sẵn sàng để đổi.");
+        }
+        if (bat.getStation() == null || !"ACTIVE".equalsIgnoreCase(bat.getStation().getStatus())) {
+            throw new FieldValidationException("newBatterySerial", "Trạm chứa pin " + newBatSerial + " hiện không hoạt động.");
+        }
+        if (!expectedStationId.equals(bat.getStation().getId())) {
+            throw new FieldValidationException("newBatterySerial",
+                    "Pin " + newBatSerial + " thuộc trạm " + bat.getStation().getName()
+                            + ", không nằm trong tủ sạc tại trạm hiện tại.");
+        }
+        return bat;
     }
 
     /**
-     * Kiểm tra điều kiện đổi pin TRƯỚC khi gọi chip 0x32 để tránh lệch EEPROM & DB.
+     * SoC của pin lúc được giao cho xe (pin IN_USE giữ nguyên SoC lúc rời tủ). Pin chỉ xả, không tự sạc khi chạy,
+     * nên SoC trả lại không được lớn hơn giá trị này (B1-10).
      */
-    public Optional<Battery> validateCabinetBatteryForSwap(String newBatSerial, String vehicleId, Long expectedStationId) {
-        Optional<Battery> opt = batteryRepository.findByIdForUpdate(newBatSerial);
-        if (opt.isPresent()) {
-            Battery bat = opt.get();
-            if ("IN_USE".equalsIgnoreCase(bat.getStatus()) || (bat.getVehicleId() != null && !bat.getVehicleId().isBlank())) {
-                throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " hiện đang gắn trên xe khác.");
+    public int getHandoutSoc(String batterySerial, Vehicle vehicle) {
+        return batteryRepository.findById(batterySerial)
+                .map(b -> (int) b.getSoc())
+                .orElse(vehicle != null ? (int) vehicle.getBatterySoc() : 0);
+    }
+
+    /** Khi trả xe ở trạm khác, pin đang gắn trên xe cũng được ghi nhận chuyển về trạm đó (B1-6). */
+    public void relocateAttachedBattery(String batterySerial, Station station) {
+        batteryRepository.findByIdForUpdate(batterySerial).ifPresent(b -> {
+            if (station != null && (b.getStation() == null || !station.getId().equals(b.getStation().getId()))) {
+                b.setStation(station);
+                batteryRepository.save(b);
             }
-            if ("MAINTENANCE".equalsIgnoreCase(bat.getStatus())) {
-                throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " đang bảo trì, không thể đổi.");
-            }
-            if (bat.getCycleCount() >= MAX_CYCLE_COUNT) {
-                throw new FieldValidationException("newBatterySerial", "Pin " + newBatSerial + " đã vượt ngưỡng chu kỳ bảo dưỡng.");
-            }
-            if (bat.getSoc() < AVAILABLE_MIN_SOC) {
-                throw new FieldValidationException("newBatterySerial",
-                        "Pin " + newBatSerial + " đang sạc (" + bat.getSoc() + "% < " + AVAILABLE_MIN_SOC + "%), chưa sẵn sàng đổi.");
-            }
-            if (bat.getStation() == null || !"ACTIVE".equalsIgnoreCase(bat.getStation().getStatus())) {
-                throw new FieldValidationException("newBatterySerial", "Trạm chứa pin " + newBatSerial + " hiện không hoạt động.");
-            }
-            if (expectedStationId != null && !expectedStationId.equals(bat.getStation().getId())) {
-                throw new FieldValidationException("newBatterySerial",
-                        "Pin " + newBatSerial + " thuộc trạm " + bat.getStation().getName()
-                                + ", không nằm trong tủ sạc tại trạm hiện tại.");
-            }
-            return opt;
-        }
-        // Fallback cho mã pin nhập tay chưa có trong bảng batteries: vẫn chặn trùng với xe khác
-        vehicleRepository.findByBatterySerial(newBatSerial)
-                .filter(other -> !other.getVehicleId().equals(vehicleId))
-                .ifPresent(other -> {
-                    throw new FieldValidationException(
-                            "newBatterySerial",
-                            "Mã seri pin mới này đã được gắn cho xe " + other.getVehicleId() + "."
-                    );
-                });
-        return Optional.empty();
+        });
     }
 
     /**
      * Cập nhật kho pin sau khi chip 0x32 đã ghi thành công:
      * - Pin cũ -> vào tủ sạc tại trạm hiện tại (tăng cycleCount, soc=returnedSoc, status=CHARGING/AVAILABLE/MAINTENANCE)
-     * - Pin mới -> IN_USE gắn lên vehicle
+     * - Pin mới -> IN_USE gắn lên vehicle (pin mới bắt buộc đã tồn tại — đã kiểm tra ở validateCabinetBatteryForSwap)
      */
     public short completeSwapInDb(
             String oldBatSerial,
@@ -272,6 +288,7 @@ public class BatteryService {
         Station targetStation = swapStation != null ? swapStation : vehicle.getStation();
 
         Battery oldBat = batteryRepository.findByIdForUpdate(oldBatSerial).orElseGet(() -> {
+            // Tương thích dữ liệu cũ: pin đang gắn trên xe nhưng chưa có hồ sơ trong bảng batteries
             Battery created = new Battery();
             created.setBatterySerial(oldBatSerial);
             created.setStation(targetStation);
@@ -286,14 +303,8 @@ public class BatteryService {
         oldBat.setStatus(computeCabinetStatus((short) returnedSoc, nextCycle, targetStation));
         batteryRepository.save(oldBat);
 
-        Battery newBat = batteryRepository.findByIdForUpdate(newBatSerial).orElseGet(() -> {
-            Battery created = new Battery();
-            created.setBatterySerial(newBatSerial);
-            created.setStation(targetStation);
-            created.setSoc((short) 100);
-            created.setCycleCount(0);
-            return created;
-        });
+        Battery newBat = batteryRepository.findByIdForUpdate(newBatSerial)
+                .orElseThrow(() -> new IllegalStateException("Pin mới " + newBatSerial + " không tồn tại trong hệ thống."));
         newBat.setStation(targetStation);
         newBat.setVehicleId(vehicle.getVehicleId());
         newBat.setStatus("IN_USE");

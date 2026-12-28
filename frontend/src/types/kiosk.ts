@@ -68,13 +68,14 @@ export interface VehicleItem {
   stationId?: number | null;
   stationName?: string | null;
   currentCardUid?: string | null;
-  rentedByUid: string | null;
-  rentedByName: string | null;
+  /** Staff side only — omitted from the customer-side /api/state (PII minimisation). */
+  rentedByUid?: string | null;
+  rentedByName?: string | null;
   rentedAt: string | null;
 }
 
 export interface ChipTxLogItem {
-  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | string;
+  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | "ECO_REWARD" | string;
   txCounter: number;
   amount: number;
   balanceAfter: number;
@@ -322,7 +323,7 @@ export interface AdminWalletAuditTx {
   customerName: string | null;
   stationId: number | null;
   stationName: string | null;
-  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | string;
+  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | "ECO_REWARD" | string;
   txCounter: number;
   amount: number;
   balanceBefore: number;
@@ -331,6 +332,8 @@ export interface AdminWalletAuditTx {
   serverNonceHex: string;
   rsaSignatureBase64: string;
   signatureVerified: boolean;
+  /** COMPLETED, or PENDING_RECONCILIATION when the chip committed but the DB transaction rolled back. */
+  status?: "COMPLETED" | "PENDING_RECONCILIATION" | string | null;
 }
 
 export interface AdminWalletAuditData {
@@ -421,7 +424,7 @@ export interface CustomerAppStats {
 export interface WalletTransactionItem {
   id: number;
   cardUid: string;
-  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | string;
+  txType: "TOPUP" | "PAY_RENTAL" | "REDEEM_ECO" | "ECO_REWARD" | string;
   txCounter: number;
   amount: number;
   balanceBefore: number;

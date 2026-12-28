@@ -22,9 +22,10 @@ import java.util.Map;
 
 /**
  * Quản lý cặp khóa RSA-1024 của Hệ thống phát hành Xanh-SM (Issuer Keypair).
- * - Public Key được nạp xuống EEPROM của thẻ khi phát hành (INS 0x07).
- * - Private Key chỉ nằm trên Server (lưu mã hóa AES-256-GCM trong bảng system_keys),
- *   dùng để ký các lệnh quản trị (Mở khóa PIN, Nạp tiền, Đổi hạng, Xóa thẻ) kèm cardNonce 16B của chip.
+ * - Public Key được nạp xuống EEPROM của thẻ MỘT lần duy nhất (INS 0x07, chỉ khi GET_STATUS báo chưa có khóa).
+ * - Private Key chỉ nằm trên Server (lưu mã hóa AES-256-GCM trong bảng system_keys), dùng để ký
+ *   {@code uid(16) ‖ INS ‖ cmdData ‖ nonce(16)} cho mọi lệnh có issuer-sig: ISSUE (uid = 16 byte 0x00), WIPE,
+ *   UNBLOCK_PIN, SET_TIER, TOPUP, RENT, SWAP, RETURN, REDEEM. Nonce lấy mới từ INS 0x06 cho từng lệnh (dùng một lần).
  */
 @Service
 public class IssuerKeyService {
@@ -32,10 +33,10 @@ public class IssuerKeyService {
     private static final String KEY_NAME = "ISSUER_RSA_1024";
 
     private final JdbcTemplate jdbcTemplate;
-    private final PukCryptoService cryptoService;
+    private final SecretBoxService cryptoService;
     private volatile KeyPair cachedKeyPair;
 
-    public IssuerKeyService(JdbcTemplate jdbcTemplate, PukCryptoService cryptoService) {
+    public IssuerKeyService(JdbcTemplate jdbcTemplate, SecretBoxService cryptoService) {
         this.jdbcTemplate = jdbcTemplate;
         this.cryptoService = cryptoService;
     }
@@ -125,7 +126,7 @@ public class IssuerKeyService {
                 try {
                     String pubB64 = String.valueOf(rows.get(0).get("public_key_b64"));
                     String privEnc = String.valueOf(rows.get(0).get("private_key_enc"));
-                    String privB64 = cryptoService.decryptPuk(KEY_NAME, privEnc);
+                    String privB64 = cryptoService.open(KEY_NAME, privEnc);
                     KeyFactory kf = KeyFactory.getInstance("RSA");
                     PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pubB64)));
                     PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(privB64)));
@@ -142,7 +143,7 @@ public class IssuerKeyService {
                 KeyPair generated = kpg.generateKeyPair();
                 String pubB64 = Base64.getEncoder().encodeToString(generated.getPublic().getEncoded());
                 String privB64 = Base64.getEncoder().encodeToString(generated.getPrivate().getEncoded());
-                String privEnc = cryptoService.encryptPuk(KEY_NAME, privB64);
+                String privEnc = cryptoService.seal(KEY_NAME, privB64);
 
                 jdbcTemplate.update(
                         "INSERT INTO system_keys (key_name, public_key_b64, private_key_enc) VALUES (?, ?, ?)",

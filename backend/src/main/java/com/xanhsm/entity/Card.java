@@ -64,6 +64,9 @@ public class Card {
     @Column(name = "issued_by")
     private Long issuedBy;
 
+    @Column(name = "last_eco_reward_at")
+    private Instant lastEcoRewardAt;
+
     @Column(name = "issued_at", nullable = false)
     private Instant issuedAt;
 
@@ -223,5 +226,13 @@ public class Card {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public Instant getLastEcoRewardAt() {
+        return lastEcoRewardAt;
+    }
+
+    public void setLastEcoRewardAt(Instant lastEcoRewardAt) {
+        this.lastEcoRewardAt = lastEcoRewardAt;
     }
 }

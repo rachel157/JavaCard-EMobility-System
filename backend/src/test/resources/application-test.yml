@@ -18,3 +18,17 @@ spring:
 xanhsm:
   jwt:
     secret: xanh-sm-test-jwt-secret-key-at-least-32-bytes-long-2026
+  kiosk:
+    api-key: xanh-sm-test-kiosk-key-2026
+  issuer:
+    key-secret: xanh-sm-test-issuer-key-secret-at-least-32-bytes
+  pii:
+    key-secret: xanh-sm-test-pii-aes-key-secret-at-least-32-bytes
+    index-secret: xanh-sm-test-pii-hmac-index-secret-at-least-32-bytes
+  security:
+    default-accounts:
+      # Test dùng tài khoản mặc định admin/nhanvien; kiểm thử riêng trong DefaultAccountGuardTest
+      enforce: false
+    password:
+      # R2-5: dev/prod mặc định cost 12; test hạ xuống 10 để giữ thời gian chạy (vẫn kiểm rehash 4 -> 10)
+      bcrypt-cost: 10

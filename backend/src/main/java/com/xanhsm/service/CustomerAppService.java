@@ -18,6 +18,7 @@ import com.xanhsm.repository.RentalSessionRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.security.CustomerPrincipal;
+import com.xanhsm.security.LoginThrottleService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -44,6 +45,14 @@ public class CustomerAppService {
     private final PasswordEncoder passwordEncoder;
     private final AvatarImageService avatarImageService;
     private final AvatarStorageService avatarStorageService;
+    private final ActivationCodeService activationCodeService;
+    private final LoginThrottleService loginThrottleService;
+    private final SecurityAuditService securityAuditService;
+
+    // BCrypt của một chuỗi giả — chỉ để cân bằng thời gian khi không tìm thấy tài khoản
+    private final String dummyHash;
+
+    private final PiiCryptoService piiCrypto;
 
     public CustomerAppService(
             CustomerRepository customerRepository,
@@ -53,8 +62,13 @@ public class CustomerAppService {
             RentalSessionRepository rentalSessionRepository,
             PasswordEncoder passwordEncoder,
             AvatarImageService avatarImageService,
-            AvatarStorageService avatarStorageService
+            AvatarStorageService avatarStorageService,
+            ActivationCodeService activationCodeService,
+            LoginThrottleService loginThrottleService,
+            SecurityAuditService securityAuditService,
+            PiiCryptoService piiCrypto
     ) {
+        this.piiCrypto = piiCrypto;
         this.customerRepository = customerRepository;
         this.cardRepository = cardRepository;
         this.stationRepository = stationRepository;
@@ -63,16 +77,33 @@ public class CustomerAppService {
         this.passwordEncoder = passwordEncoder;
         this.avatarImageService = avatarImageService;
         this.avatarStorageService = avatarStorageService;
+        this.activationCodeService = activationCodeService;
+        this.loginThrottleService = loginThrottleService;
+        this.securityAuditService = securityAuditService;
+        this.dummyHash = passwordEncoder.encode("xanhsm-dummy-password-for-timing");
     }
 
+    /** Kết quả xác thực khách hàng: principal + token_version để cấp JWT. */
+    public record CustomerAuthResult(CustomerPrincipal principal, int tokenVersion) {
+    }
+
+    private static final String ERR_ACTIVATION_FAILED =
+            "Thông tin kích hoạt không chính xác hoặc mã kích hoạt đã hết hạn. Vui lòng liên hệ quầy để được cấp mã mới.";
+    private static final String ERR_LOGIN_FAILED = "Thông tin đăng nhập hoặc mật khẩu không chính xác.";
+
+    /**
+     * B1-11: Kích hoạt tài khoản ứng dụng từ thẻ = Mã KH + CCCD/GPLX + mã kích hoạt dùng 1 lần (cấp tại quầy).
+     * Mọi sai lệch trả về CÙNG một thông báo; bị giới hạn số lần thử theo mã KH và theo IP (B1-3).
+     */
     @Transactional
-    public CustomerPrincipal activateFromCard(CustomerActivateRequest req) {
+    public CustomerAuthResult activateFromCard(CustomerActivateRequest req, String ip) {
         Map<String, String> errors = new LinkedHashMap<>();
         ValidationRules.validateCustomerCode("customerCode", req.customerCode(), errors);
         ValidationRules.validateIdNumber("idNumber", req.idNumber(), errors);
+        ValidationRules.validateActivationCode("activationCode", req.activationCode(), errors);
         ValidationRules.validatePhone("phone", req.phone(), errors);
         ValidationRules.validateOptionalEmail("email", req.email(), errors);
-        ValidationRules.validatePassword("password", req.password(), errors);
+        ValidationRules.validateCustomerPassword("password", req.password(), errors);
         ValidationRules.throwIfErrors(errors);
 
         String code = req.customerCode().trim();
@@ -80,13 +111,29 @@ public class CustomerAppService {
         String phone = req.phone().trim();
         String email = normalizeOptional(req.email());
 
-        Customer customer = customerRepository.findByCustomerCode(code)
-                .filter(c -> idNumber.equals(c.getIdNumber()))
-                .orElseThrow(() -> new FieldValidationException(
-                        "customerCode",
-                        "Không tìm thấy hồ sơ thẻ khớp với Mã khách hàng và số CCCD/GPLX này."
-                ));
+        String codeKey = LoginThrottleService.accountKey("activate", code);
+        String ipKey = LoginThrottleService.ipKey(ip);
+        try {
+            loginThrottleService.assertNotLocked(codeKey, ipKey);
+        } catch (RuntimeException locked) {
+            securityAuditService.recordAuth("CUSTOMER", code, "ACTIVATE_THROTTLED", false, ip, null);
+            throw locked;
+        }
 
+        Optional<Customer> found = customerRepository.findByCustomerCode(code)
+                .filter(c -> piiCrypto.matchesIdNumber(idNumber, c.getIdNumberHmac()));
+        boolean codeOk = found.isPresent() && activationCodeService.matches(found.get(), req.activationCode());
+        if (!codeOk) {
+            if (found.isEmpty()) {
+                // Cân bằng thời gian xử lý với nhánh có khách hàng (BCrypt)
+                passwordEncoder.matches(req.activationCode(), dummyHash);
+            }
+            loginThrottleService.recordFailure(codeKey, ipKey);
+            securityAuditService.recordAuth("CUSTOMER", code, "ACTIVATE_FAILED", false, ip, null);
+            throw new FieldValidationException("activationCode", ERR_ACTIVATION_FAILED);
+        }
+
+        Customer customer = found.get();
         if (customer.getPasswordHash() != null && !customer.getPasswordHash().isBlank()) {
             throw new IllegalStateException("Tài khoản ứng dụng của thẻ này đã được kích hoạt. Vui lòng đăng nhập.");
         }
@@ -96,28 +143,34 @@ public class CustomerAppService {
         customer.setPhone(phone);
         customer.setEmail(email);
         customer.setPasswordHash(passwordEncoder.encode(req.password()));
+        // Mã kích hoạt chỉ dùng 1 lần
+        customer.setActivationCodeHash(null);
+        customer.setActivationCodeExpiresAt(null);
+        customer.bumpTokenVersion();
         customer.setUpdatedAt(Instant.now());
         customerRepository.save(customer);
 
-        return toPrincipal(customer);
+        loginThrottleService.recordSuccess(codeKey, ipKey);
+        securityAuditService.recordAuth("CUSTOMER", code, "ACTIVATE_SUCCESS", true, ip, null);
+        return new CustomerAuthResult(toPrincipal(customer), customer.getTokenVersion());
     }
 
     @Transactional
-    public CustomerPrincipal registerNew(CustomerRegisterRequest req) {
+    public CustomerAuthResult registerNew(CustomerRegisterRequest req) {
         Map<String, String> errors = new LinkedHashMap<>();
         ValidationRules.validateFullName("fullName", req.fullName(), errors);
         ValidationRules.validateDob("dob", req.dob(), errors);
         ValidationRules.validateIdNumber("idNumber", req.idNumber(), errors);
         ValidationRules.validatePhone("phone", req.phone(), errors);
         ValidationRules.validateOptionalEmail("email", req.email(), errors);
-        ValidationRules.validatePassword("password", req.password(), errors);
+        ValidationRules.validateCustomerPassword("password", req.password(), errors);
         ValidationRules.throwIfErrors(errors);
 
         String idNumber = req.idNumber().trim();
         String phone = req.phone().trim();
         String email = normalizeOptional(req.email());
 
-        if (customerRepository.findByIdNumber(idNumber).isPresent()) {
+        if (customerRepository.findByIdNumberHmac(piiCrypto.blindIndex(idNumber)).isPresent()) {
             throw new FieldValidationException(
                     "idNumber",
                     "Số CCCD / GPLX này đã có hồ sơ. Nếu bạn đã được cấp thẻ tại quầy, hãy chọn mục Kích hoạt từ thẻ."
@@ -138,32 +191,60 @@ public class CustomerAppService {
         customer.setUpdatedAt(now);
         Customer saved = customerRepository.save(customer);
 
-        return toPrincipal(saved);
+        return new CustomerAuthResult(toPrincipal(saved), saved.getTokenVersion());
     }
 
-    @Transactional(readOnly = true)
-    public CustomerPrincipal login(CustomerLoginRequest req) {
+    @Transactional // R2-5: có thể băm lại mật khẩu (rehash)
+    public CustomerAuthResult login(CustomerLoginRequest req, String ip) {
         Map<String, String> errors = new LinkedHashMap<>();
         String identifier = req.identifier() == null ? "" : req.identifier().trim();
         if (identifier.isEmpty()) {
             errors.put("identifier", "Vui lòng nhập số điện thoại hoặc email.");
         }
-        ValidationRules.validatePassword("password", req.password(), errors);
+        if (req.password() == null || req.password().isEmpty()) {
+            errors.put("password", "Vui lòng nhập mật khẩu.");
+        }
         ValidationRules.throwIfErrors(errors);
+
+        String userKey = LoginThrottleService.accountKey("customer", identifier);
+        String ipKey = LoginThrottleService.ipKey(ip);
+        try {
+            loginThrottleService.assertNotLocked(userKey, ipKey);
+        } catch (RuntimeException locked) {
+            securityAuditService.recordAuth("CUSTOMER", identifier, "LOGIN_THROTTLED", false, ip, null);
+            throw locked;
+        }
 
         Optional<Customer> found = identifier.contains("@")
                 ? customerRepository.findByEmailIgnoreCase(identifier)
                 : customerRepository.findByPhone(identifier);
 
-        Customer customer = found.orElseThrow(() ->
-                new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Thông tin đăng nhập hoặc mật khẩu không chính xác."));
-
-        if (customer.getPasswordHash() == null
-                || !passwordEncoder.matches(req.password(), customer.getPasswordHash())) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Thông tin đăng nhập hoặc mật khẩu không chính xác.");
+        String hash = found.map(Customer::getPasswordHash).filter(h -> !h.isBlank()).orElse(null);
+        boolean passwordOk = passwordEncoder.matches(req.password(), hash != null ? hash : dummyHash) && hash != null;
+        if (!passwordOk) {
+            loginThrottleService.recordFailure(userKey, ipKey);
+            securityAuditService.recordAuth("CUSTOMER", identifier, "LOGIN_FAILED", false, ip, null);
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, ERR_LOGIN_FAILED);
         }
 
-        return toPrincipal(customer);
+        Customer customer = found.get();
+        // R2-5: băm lại mật khẩu cost cũ lên cost hiện hành khi đăng nhập thành công
+        if (passwordEncoder.upgradeEncoding(customer.getPasswordHash())) {
+            customer.setPasswordHash(passwordEncoder.encode(req.password()));
+            customerRepository.save(customer);
+        }
+        loginThrottleService.recordSuccess(userKey, ipKey);
+        securityAuditService.recordAuth("CUSTOMER", identifier, "LOGIN_SUCCESS", true, ip, customer.getCustomerCode());
+        return new CustomerAuthResult(toPrincipal(customer), customer.getTokenVersion());
+    }
+
+    /** Đăng xuất: thu hồi mọi token đã cấp của khách hàng (B1-4). */
+    @Transactional
+    public void revokeTokens(Long customerId) {
+        customerRepository.findById(customerId).ifPresent(c -> {
+            c.bumpTokenVersion();
+            customerRepository.save(c);
+        });
     }
 
     @Transactional(readOnly = true)
@@ -320,11 +401,14 @@ public class CustomerAppService {
         return getCustomerOverview(customerId);
     }
 
+    /** Đổi mật khẩu: thu hồi token cũ, trả về kết quả để cấp lại cookie cho phiên hiện tại. */
     @Transactional
-    public void changePassword(Long customerId, CustomerChangePasswordRequest req) {
+    public CustomerAuthResult changePassword(Long customerId, CustomerChangePasswordRequest req) {
         Map<String, String> errors = new LinkedHashMap<>();
-        ValidationRules.validatePassword("oldPassword", req.oldPassword(), errors);
-        ValidationRules.validatePassword("newPassword", req.newPassword(), errors);
+        if (req.oldPassword() == null || req.oldPassword().isEmpty()) {
+            errors.put("oldPassword", "Vui lòng nhập mật khẩu hiện tại.");
+        }
+        ValidationRules.validateCustomerPassword("newPassword", req.newPassword(), errors);
         ValidationRules.throwIfErrors(errors);
 
         if (req.oldPassword().equals(req.newPassword())) {
@@ -340,8 +424,10 @@ public class CustomerAppService {
         }
 
         customer.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        customer.bumpTokenVersion();
         customer.setUpdatedAt(Instant.now());
         customerRepository.save(customer);
+        return new CustomerAuthResult(toPrincipal(customer), customer.getTokenVersion());
     }
 
     @Transactional(readOnly = true)

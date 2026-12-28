@@ -4,6 +4,11 @@ import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.CustomerChangePasswordRequest;
 import com.xanhsm.dto.CustomerProfileUpdateRequest;
 import com.xanhsm.security.CustomerPrincipal;
+import com.xanhsm.security.JwtCookieFilter;
+import com.xanhsm.security.JwtService;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import com.xanhsm.service.CustomerAppService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -26,9 +31,11 @@ import java.util.Map;
 public class CustomerAppController {
 
     private final CustomerAppService customerAppService;
+    private final JwtService jwtService;
 
-    public CustomerAppController(CustomerAppService customerAppService) {
+    public CustomerAppController(CustomerAppService customerAppService, JwtService jwtService) {
         this.customerAppService = customerAppService;
+        this.jwtService = jwtService;
     }
 
     @GetMapping("/me")
@@ -67,9 +74,14 @@ public class CustomerAppController {
     @PostMapping("/change-password")
     public ApiResponse<Boolean> changePassword(
             @AuthenticationPrincipal CustomerPrincipal principal,
-            @RequestBody CustomerChangePasswordRequest req
+            @RequestBody CustomerChangePasswordRequest req,
+            HttpServletResponse response
     ) {
-        customerAppService.changePassword(principal.id(), req);
+        CustomerAppService.CustomerAuthResult result = customerAppService.changePassword(principal.id(), req);
+        // Token cũ bị thu hồi (B1-4) — cấp lại cookie cho phiên hiện tại
+        String token = jwtService.generateCustomerToken(result.principal(), result.tokenVersion());
+        ResponseCookie cookie = jwtService.buildCookie(JwtCookieFilter.CUSTOMER_COOKIE_NAME, token, JwtService.EXPIRATION);
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
         return ApiResponse.ok(Boolean.TRUE);
     }
 
