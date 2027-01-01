@@ -143,7 +143,7 @@ export function CardIssuancePanel({
               }}
             />
             <p className="mt-3 text-center text-[11px] leading-relaxed text-[#64748B]">
-              Ảnh đại diện tùy chọn. Ảnh sẽ tự động lưu lên thẻ ngay sau khi phát hành thành công.
+              Ảnh đại diện tùy chọn. Ảnh được lưu vào hồ sơ khách hàng và tự động đồng bộ xuống thẻ khi khách tạo mã PIN.
             </p>
           </div>
 

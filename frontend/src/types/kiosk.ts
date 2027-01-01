@@ -332,8 +332,23 @@ export interface AdminWalletAuditTx {
   serverNonceHex: string;
   rsaSignatureBase64: string;
   signatureVerified: boolean;
-  /** COMPLETED, or PENDING_RECONCILIATION when the chip committed but the DB transaction rolled back. */
-  status?: "COMPLETED" | "PENDING_RECONCILIATION" | string | null;
+  /** COMPLETED, PENDING_RECONCILIATION, or RESOLVED after admin reconciliation. */
+  status?: "COMPLETED" | "PENDING_RECONCILIATION" | "RESOLVED" | string | null;
+}
+
+export interface ResolveReconciliationResult {
+  transaction: {
+    id: number;
+    cardUid: string;
+    txType: string;
+    txCounter: number;
+    status: string;
+    signatureVerified: boolean;
+  };
+  cardUid: string;
+  cardStatus: string | null;
+  cardUnlocked: boolean;
+  remainingPending: boolean;
 }
 
 export interface AdminWalletAuditData {
@@ -341,6 +356,7 @@ export interface AdminWalletAuditData {
     totalCount: number;
     verifiedCount: number;
     failedCount: number;
+    pendingCount?: number;
     totalTopup: number;
     totalPaid: number;
     totalRedeem: number;

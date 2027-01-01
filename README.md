@@ -23,7 +23,7 @@ AID package `45 4D 4F 42 00 01`, applet `45 4D 4F 42 00 01 01`.
 - **Không có PUK trên chip.** PUK chỉ nằm trên Server, băm **BCrypt (cost 12)**, và chỉ **hiển thị đúng 1 lần** cho nhân viên lúc phát hành, ghi đè hoặc cấp lại. Không ai tra cứu lại được PUK; nếu khách làm mất thì nhân viên phải cấp lại PUK mới.
 - **PIN** 4–8 chữ số (`OwnerPIN`), khóa sau 3 lần nhập sai.
 - **Ủy quyền thao tác quản trị và giá trị bằng chữ ký Issuer.** Backend giữ khóa riêng Issuer RSA-1024, mã hóa AES-256-GCM bằng `ISSUER_KEY_SECRET`. Khóa công khai được nạp lên thẻ một lần lúc cá nhân hóa (`SET_ISSUER_KEY`).
-  - Các lệnh ISSUE, WIPE, UNBLOCK_PIN, SET_TIER, RENT, SWAP, RETURN, TOPUP và REDEEM đều phải kèm chữ ký `SHA1withRSA` trên `uid ‖ INS ‖ dữ liệu lệnh ‖ nonce`.
+  - Các lệnh ISSUE, WIPE, UNBLOCK_PIN, SET_TIER, RENT, SWAP, RETURN, TOPUP và REDEEM đều phải kèm chữ ký `SHA1withRSA` trên `uid ‖ INS ‖ P1 ‖ dữ liệu lệnh ‖ nonce`.
   - `nonce` 16 byte do thẻ sinh (`GET_ADMIN_CHALLENGE`), nằm trong RAM và chỉ dùng 1 lần, nên lệnh cũ không phát lại được.
 - **Xác thực thẻ.** Mỗi thẻ tự sinh cặp khóa RSA-1024 khi phát hành. Backend lưu khóa công khai và kiểm tra bằng thử thách–phản hồi (`SIGN_CHALLENGE`).
   - Thẻ chưa đăng ký khóa công khai bị từ chối mọi thao tác giá trị, với thông báo "Thẻ chưa đăng ký khóa công khai — cần phát hành lại".
@@ -56,7 +56,7 @@ AID package `45 4D 4F 42 00 01`, applet `45 4D 4F 42 00 01 01`.
 - **Tài khoản mặc định.** Ngoài profile dev, `admin/Admin@123` và `nhanvien/Staff@123` bị vô hiệu hóa. Nếu có `XANHSM_*_INITIAL_PASSWORD` thì mật khẩu được đổi tự động.
 - **Hạn mức nạp tiền** cho nhân viên và quản trị viên.
 - **Thuê và trả xe gắn với trạm của Kiosk** (`KIOSK_STATION_CODE`).
-- **Chống gian lận đổi pin.** Pin mới phải có trong kho tại trạm và SoC chỉ được giảm. Có thời gian chờ thưởng Eco-Points 10 phút.
+- **Chống gian lận đổi pin.** Pin mới phải có trong kho tại trạm và SoC chỉ được giảm. Thời gian chờ giữa 2 lần đổi pin là 5 phút; thưởng +10 Eco-Points khi pin trả 15%–50% tối đa 3 lần nhận thưởng/ngày.
 - **Giảm lộ thông tin cá nhân.** Ở phía khách hàng, `/api/state` chỉ trả nhãn và UID thẻ đã che, và không có thông tin người đang thuê xe.
 
 ### Frontend Next.js (`frontend/`, cổng `3000`)
@@ -146,9 +146,15 @@ Script sẽ:
 
 Sau khi khởi động:
 - **Trạm Khách Hàng:** `http://localhost:3000/`
-- **App Khách Hàng:** `http://localhost:3000/app`
-- **Quầy Nhân Viên:** `http://localhost:3000/staff` (`nhanvien` / `Staff@123`, dev)
-- **Cổng Quản Trị Viên:** `http://localhost:3000/admin` (`admin` / `Admin@123`, dev)
+- **App Khách Hàng:** `http://localhost:3000/app` (`0901000001` / `Customer@123`, hoặc kích hoạt tài khoản mới bằng `KH-CG-0003` + CCCD `001200001003` + mã `XSMDEV2345`)
+- **Quầy Nhân Viên:** `http://localhost:3000/staff` (`nhanvien` / `Staff@123` tại Cầu Giấy; `nhanvien_hk`, `nhanvien_md`, `nhanvien_dd`, `nhanvien_ht` tại 4 trạm còn lại)
+- **Cổng Quản Trị Viên:** `http://localhost:3000/admin` (`admin` / `Admin@123`, dev — sẵn 2 giao dịch `PENDING_RECONCILIATION` để thử luồng chốt đối soát)
+- **4 thẻ ảo `jCardSim` sống nạp sẵn (dev, bật/tắt qua `DEMO_SEED_ENABLED`):**
+  - `Thẻ #1` (`ST01-260101-0001`, VIP, PIN `123456`, PUK `11223344`): ví `119.000đ`, `10 Eco-Points`, sẵn ảnh & đủ 4 loại log on-chip.
+  - `Thẻ #2` (`ST01-260101-0002`, Vé tháng, PIN `123456`, PUK `22334455`): ví `80.000đ`, **đang thuê `EV-HN-002`** sẵn sàng đổi pin/trả xe ngay.
+  - `Thẻ #3` (`ST01-260101-0003`, Thường, chưa có PIN, PUK `33445566`): sẵn ảnh trong DB (tự đẩy xuống chip khi tạo PIN) & mã kích hoạt App `XSMDEV2345`.
+  - `Thẻ #4` (`ST01-260101-0004`, Vé tháng, **khóa PIN 0/3**, PUK `44556677`): ví `45.000đ`, sẵn sàng mở khóa PIN bằng PUK tại Quầy.
+  - `Thẻ #5`: phôi trắng sẵn sàng phát hành mới.
 - **Backend API:** `http://localhost:8090`. Gọi trực tiếp các endpoint kiosk mà không có `X-Kiosk-Key` sẽ nhận 401, vì phải đi qua Next.js.
 
 ## Kiểm thử & Build

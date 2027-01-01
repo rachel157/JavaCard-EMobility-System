@@ -171,6 +171,10 @@ function formatActionLabel(action: string): string {
       return "Điều chuyển xe liên trạm";
     case "FORCE_CLOSE_VEHICLE":
       return "Đóng cưỡng chế chuyến";
+    case "RECONCILIATION_REQUIRED":
+      return "Cảnh báo cần đối soát";
+    case "RECONCILIATION_RESOLVED":
+      return "Đã chốt đối soát";
     case "CREATE_BATTERY":
       return "Thêm pin vào tủ sạc";
     case "CHARGE_BATTERY":

@@ -2,7 +2,10 @@ package com.xanhsm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xanhsm.entity.Battery;
+import com.xanhsm.entity.Card;
+import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Vehicle;
+import com.xanhsm.entity.WalletTransaction;
 import com.xanhsm.repository.BatteryRepository;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
@@ -12,6 +15,8 @@ import com.xanhsm.repository.VehicleRepository;
 import com.xanhsm.repository.WalletTransactionRepository;
 import com.xanhsm.service.BatteryService;
 import com.xanhsm.service.CardGatewayService;
+import com.xanhsm.service.KioskService;
+import com.xanhsm.service.ReconciliationService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -193,11 +198,6 @@ class BatteryCabinetIntegrationTest {
         });
         newBat.setCycleCount(BatteryService.MAX_CYCLE_COUNT - 1);
         batteryRepository.save(newBat);
-        // B1-10: đổi pin có thưởng bị giới hạn 1 lần / 10 phút — giả lập đã qua 11 phút kể từ lần thưởng trước
-        cardRepository.findByCardUid(cardUid).ifPresent(c -> {
-            c.setLastEcoRewardAt(java.time.Instant.now().minus(java.time.Duration.ofMinutes(11)));
-            cardRepository.save(c);
-        });
 
         mockMvc.perform(post("/api/rental/swap-battery")
                         .header("X-Kiosk-Side", "customer")
@@ -270,23 +270,19 @@ class BatteryCabinetIntegrationTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.ok").value(false));
 
-        // 4. Backdate prior swap and seed 2 more swaps today (total 3 swaps today > 5 min ago)
-        //    -> 4th swap at 25% succeeds but dailyLimitReached=true & earnedPoints=0
+        // 4. Backdate prior swap past 5-min cooldown and seed 3 rewarded ECO_REWARD transactions today
+        //    -> next swap at 25% succeeds but dailyLimitReached=true & earnedPoints=0
         java.time.Instant earlierToday = java.time.Instant.now().minusSeconds(600);
+        java.time.Instant todayTs = java.time.Instant.now();
         cardAuditLogRepository.findAll().forEach(log -> {
             if ("SWAP_BATTERY".equals(log.getAction())) {
                 log.setCreatedAt(earlierToday);
                 cardAuditLogRepository.save(log);
             }
         });
-        for (int i = 0; i < 2; i++) {
-            com.xanhsm.entity.CardAuditLog extra = new com.xanhsm.entity.CardAuditLog();
-            extra.setCardUid(cardUid);
-            extra.setActorRole("CUSTOMER");
-            extra.setAction("SWAP_BATTERY");
-            extra.setDetails("Prior swap " + i);
-            extra.setCreatedAt(earlierToday);
-            cardAuditLogRepository.save(extra);
+        Card issuedCard = cardRepository.findByCardUid(cardUid).orElseThrow();
+        for (int i = 0; i < 3; i++) {
+            saveSyntheticEcoTx(issuedCard, 50L + i, 10, todayTs);
         }
 
         mockMvc.perform(post("/api/rental/swap-battery")
@@ -296,6 +292,157 @@ class BatteryCabinetIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.earnedPoints").value(0))
                 .andExpect(jsonPath("$.data.dailyLimitReached").value(true));
+    }
+
+    @Test
+    void swapAfterFiveMinutesSucceedsEvenWithinFormerTenMinuteWindow() throws Exception {
+        Cookie staffCookie = login("nhanvien", "Staff@123");
+        String cardUid = issueTopUpAndRent(staffCookie, "Phạm Đổi Pin Sáu Phút", "001098777891");
+
+        // Lần 1: đổi pin nhận thưởng +10 Eco-Points (SoC 40%)
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-0001\",\"newBatterySerial\":\"BAT-CAB-0001\",\"returnedSoc\":40}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(10));
+
+        // Giả lập đã trôi qua 6 phút (> 5 phút cooldown đổi pin, nhưng < 10 phút cooldown thưởng cũ)
+        java.time.Instant sixMinutesAgo = java.time.Instant.now().minusSeconds(360);
+        cardAuditLogRepository.findAll().forEach(log -> {
+            if ("SWAP_BATTERY".equals(log.getAction())) {
+                log.setCreatedAt(sixMinutesAgo);
+                cardAuditLogRepository.save(log);
+            }
+        });
+        cardRepository.findByCardUid(cardUid).ifPresent(c -> {
+            c.setLastEcoRewardAt(sixMinutesAgo);
+            cardRepository.save(c);
+        });
+
+        // Lần 2 sau 6 phút với pin 30% -> phải đổi pin thành công (không bị chặn 429 oan)
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":30}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(10))
+                .andExpect(jsonPath("$.data.ecoPoints").value(20))
+                .andExpect(jsonPath("$.data.dailyLimitReached").value(false));
+    }
+
+    @Test
+    void zeroPointSwapsDoNotConsumeDailyEcoRewardQuota() throws Exception {
+        Cookie staffCookie = login("nhanvien", "Staff@123");
+        String cardUid = issueTopUpAndRent(staffCookie, "Đỗ Không Mất Suất", "001098777892");
+        Card card = cardRepository.findByCardUid(cardUid).orElseThrow();
+
+        // 1 lần đổi pin thật ngoài khung thưởng (SoC 65% -> 0 điểm)
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-2026-0001\",\"newBatterySerial\":\"BAT-CAB-0001\",\"returnedSoc\":65}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(0));
+
+        // Đẩy log qua 5 phút và thêm 2 lượt đổi pin 0 điểm khác trong ngày (tổng 3 lần đổi pin, 0 lần nhận thưởng)
+        java.time.Instant pastCooldown = java.time.Instant.now().minusSeconds(360);
+        java.time.Instant todayTs = java.time.Instant.now();
+        cardAuditLogRepository.findAll().forEach(log -> {
+            if ("SWAP_BATTERY".equals(log.getAction())) {
+                log.setCreatedAt(pastCooldown);
+                cardAuditLogRepository.save(log);
+            }
+        });
+        for (int i = 0; i < 2; i++) {
+            CardAuditLog log = new CardAuditLog();
+            log.setCardUid(cardUid);
+            log.setActorRole("CUSTOMER");
+            log.setAction("SWAP_BATTERY");
+            log.setDetails("Zero-point swap #" + i);
+            log.setCreatedAt(pastCooldown);
+            cardAuditLogRepository.save(log);
+            saveSyntheticEcoTx(card, 100L + i, 0, todayTs);
+        }
+
+        // Lượt thứ 4 ở SoC 30% vẫn phải nhận +10 Eco-Points vì mới nhận 0/3 suất thưởng hôm nay
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":30}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(10))
+                .andExpect(jsonPath("$.data.dailyLimitReached").value(false));
+
+        // Ghi nhận thêm 2 giao dịch thưởng +10 điểm khác hôm nay (tổng 3/3 suất thưởng) -> lần tiếp theo nhận 0 điểm
+        saveSyntheticEcoTx(card, 201L, 10, todayTs);
+        saveSyntheticEcoTx(card, 202L, 10, todayTs);
+        cardAuditLogRepository.findAll().forEach(log -> {
+            if ("SWAP_BATTERY".equals(log.getAction())) {
+                log.setCreatedAt(pastCooldown);
+                cardAuditLogRepository.save(log);
+            }
+        });
+        mockMvc.perform(post("/api/staff/batteries/BAT-CAB-0001/charge").cookie(staffCookie))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/rental/swap-battery")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0002\",\"newBatterySerial\":\"BAT-CAB-0001\",\"returnedSoc\":25}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.earnedPoints").value(0))
+                .andExpect(jsonPath("$.data.dailyLimitReached").value(true));
+    }
+
+    private String issueTopUpAndRent(Cookie staffCookie, String fullName, String idNumber) throws Exception {
+        mockMvc.perform(post("/api/card/reset").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+        MvcResult issueRes = mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fullName\":\"" + fullName + "\",\"dob\":\"10/10/1998\",\"idNumber\":\"" + idNumber + "\",\"tier\":0}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String cardUid = objectMapper.readTree(issueRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("issued").path("cardUid").asText();
+
+        mockMvc.perform(post("/api/staff/topup")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":20000}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/select-sim").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"cardUid\":\"" + cardUid + "\"}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "customer")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/create").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"123456\"}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/verify").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"123456\"}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/rental/rent").header("X-Kiosk-Side", "customer")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}")).andExpect(status().isOk());
+        return cardUid;
+    }
+
+    private void saveSyntheticEcoTx(Card card, long txCounter, int points, java.time.Instant ts) {
+        WalletTransaction tx = new WalletTransaction();
+        tx.setCardUid(card.getCardUid());
+        tx.setCustomerId(card.getCustomer().getId());
+        tx.setStationId(card.getStation().getId());
+        tx.setTxType(KioskService.TX_TYPE_ECO_REWARD);
+        tx.setTxCounter(txCounter);
+        tx.setAmount(points);
+        tx.setBalanceBefore(0L);
+        tx.setBalanceAfter(points);
+        tx.setTxTimestamp(ts);
+        tx.setServerNonceHex("0000000000000000");
+        tx.setRsaSignatureBase64("TEST_SIG");
+        tx.setSignatureVerified(true);
+        tx.setStatus(ReconciliationService.STATUS_COMPLETED);
+        walletTransactionRepository.save(tx);
     }
 
     private Cookie login(String username, String password) throws Exception {

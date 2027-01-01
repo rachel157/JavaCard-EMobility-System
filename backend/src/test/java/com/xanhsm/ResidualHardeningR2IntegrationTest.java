@@ -65,7 +65,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -234,9 +237,126 @@ class ResidualHardeningR2IntegrationTest {
         assertThat(pending.getTxCounter()).isEqualTo(3L);
         Card locked = cardRepository.findByCardUid(uid).orElseThrow();
         assertThat(locked.getStatus()).isEqualTo("LOCKED");
-        assertThat(locked.getTxCounter()).isEqualTo(3L);
+        // Biên lai chưa xác thực -> giữ nguyên txCounter/ecoPoints/walletBalance đã xác thực trước đó trong DB
+        assertThat(locked.getTxCounter()).isEqualTo(2L);
         assertThat(locked.getEcoPoints()).isEqualTo(10L);
         assertThat(locked.getWalletBalance()).isEqualTo(50_000L); // ví VND không bị ghi đè bởi tổng điểm
+        assertThat(cardAuditLogRepository.findTop100ByOrderByCreatedAtDesc())
+                .extracting(CardAuditLog::getAction).contains("RECONCILIATION_REQUIRED");
+    }
+
+    @Test
+    void swapRejectsAndTriggersReconciliationWhenCardGrantsPointsDespiteDailyLimitSuppression() throws Exception {
+        Cookie staff = login("nhanvien", "Staff@123");
+        String uid = issueCardViaStaff(staff, "Ngô Vượt Hạn Mức", "001098223099").path("issued").path("cardUid").asText();
+        prepareWalletAndRent(staff, uid);
+
+        // Giả lập khách đã nhận thưởng Eco-Points 3 lần trong ngày hôm nay => allowReward phải là false
+        Card cardEntity = cardRepository.findByCardUid(uid).orElseThrow();
+        Instant todayTs = Instant.now();
+        for (int i = 0; i < 3; i++) {
+            WalletTransaction priorReward = new WalletTransaction();
+            priorReward.setCardUid(uid);
+            priorReward.setCustomerId(cardEntity.getCustomer().getId());
+            priorReward.setStationId(cardEntity.getStation().getId());
+            priorReward.setTxType(KioskService.TX_TYPE_ECO_REWARD);
+            priorReward.setTxCounter(50L + i);
+            priorReward.setAmount(10);
+            priorReward.setBalanceBefore(i * 10L);
+            priorReward.setBalanceAfter((i + 1) * 10L);
+            priorReward.setTxTimestamp(todayTs);
+            priorReward.setServerNonceHex("000000000000000" + i);
+            priorReward.setRsaSignatureBase64("PRIOR_SIG_" + i);
+            priorReward.setSignatureVerified(true);
+            priorReward.setStatus(ReconciliationService.STATUS_COMPLETED);
+            walletTransactionRepository.save(priorReward);
+        }
+
+        // Giả lập chip/đường truyền vẫn trả về biên lai ký hợp lệ nhưng earnedPoints = 10 dù server yêu cầu allowReward = false
+        doAnswer(inv -> cardGatewayService.swapBattery(
+                inv.getArgument(0),
+                inv.getArgument(1),
+                inv.getArgument(2),
+                inv.getArgument(3),
+                inv.getArgument(4),
+                inv.getArgument(5),
+                true
+        )).when(cardGatewayService).swapBattery(any(), any(), any(), anyInt(), anyLong(), any(), eq(false));
+
+        mockMvc.perform(swap("BAT-2026-0001", "BAT-CAB-0001", 40))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        List<WalletTransaction> ecoTxs = walletTransactionRepository.findByCardUidOrderByIdAsc(uid).stream()
+                .filter(t -> KioskService.TX_TYPE_ECO_REWARD.equals(t.getTxType())).toList();
+        assertThat(ecoTxs).hasSize(4);
+        WalletTransaction pending = ecoTxs.get(3);
+        assertThat(pending.getStatus()).isEqualTo(ReconciliationService.STATUS_PENDING);
+        assertThat(pending.isSignatureVerified()).isTrue(); // chữ ký biên lai từ chip thật hợp lệ nhưng vi phạm hạn mức
+        assertThat(pending.getAmount()).isEqualTo(10);
+
+        Card locked = cardRepository.findByCardUid(uid).orElseThrow();
+        assertThat(locked.getStatus()).isEqualTo("LOCKED");
+        assertThat(locked.getEcoPoints()).isEqualTo(10L);
+        assertThat(cardAuditLogRepository.findTop100ByOrderByCreatedAtDesc())
+                .extracting(CardAuditLog::getAction).contains("RECONCILIATION_REQUIRED");
+    }
+
+    @Test
+    void topUpRejectsClonedCardBeforeSendingTopUpApduWithoutLockingOrPoisoningDb() throws Exception {
+        Cookie staff = login("nhanvien", "Staff@123");
+        String uid = issueCardViaStaff(staff, "Lê Chống Giả Thẻ", "001098223097").path("issued").path("cardUid").asText();
+
+        // Giả lập thẻ giả mạo UID: khóa công khai trong DB là của thẻ thật, không khớp chip đang cắm
+        Card realCard = cardRepository.findByCardUid(uid).orElseThrow();
+        java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(1024);
+        realCard.setPublicKey(java.util.Base64.getEncoder().encodeToString(kpg.generateKeyPair().getPublic().getEncoded()));
+        cardRepository.save(realCard);
+
+        mockMvc.perform(post("/api/staff/topup").cookie(staff)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":20000}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        // Tuyệt đối không gửi INS_TOPUP xuống thẻ giả, không khóa và không sửa số dư của thẻ thật trong DB
+        verify(cardGatewayService, never()).topUp(any(), anyLong(), anyLong(), any());
+        Card reloaded = cardRepository.findByCardUid(uid).orElseThrow();
+        assertThat(reloaded.getStatus()).isEqualTo("ACTIVE");
+        assertThat(reloaded.getWalletBalance()).isEqualTo(0L);
+        assertThat(reloaded.getTxCounter()).isEqualTo(0L);
+        assertThat(walletTransactionRepository.findByCardUidOrderByIdAsc(uid)).isEmpty();
+    }
+
+    @Test
+    void topUpWithTamperedReceiptLocksCardForReconciliationWithoutPoisoningDbBalance() throws Exception {
+        Cookie staff = login("nhanvien", "Staff@123");
+        String uid = issueCardViaStaff(staff, "Trịnh Chống Đầu Độc", "001098223098").path("issued").path("cardUid").asText();
+
+        // Thẻ thật vượt qua verifyCardChallenge, nhưng phản hồi TOPUP bị sửa số dư thành 99,000,000₫ -> chữ ký sai
+        doAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) inv.callRealMethod();
+            m.put("newBalance", 99_000_000L);
+            m.put("txCounter", 999L);
+            return m;
+        }).when(cardGatewayService).topUp(any(), anyLong(), anyLong(), any());
+
+        mockMvc.perform(post("/api/staff/topup").cookie(staff)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":20000}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        List<WalletTransaction> txs = walletTransactionRepository.findByCardUidOrderByIdAsc(uid);
+        assertThat(txs).hasSize(1);
+        assertThat(txs.get(0).getStatus()).isEqualTo(ReconciliationService.STATUS_PENDING);
+        assertThat(txs.get(0).isSignatureVerified()).isFalse();
+
+        // Thẻ bị khóa chờ đối soát nhưng số dư & txCounter trong DB KHÔNG bị ghi đè bởi dữ liệu chưa xác thực
+        Card locked = cardRepository.findByCardUid(uid).orElseThrow();
+        assertThat(locked.getStatus()).isEqualTo("LOCKED");
+        assertThat(locked.getWalletBalance()).isEqualTo(0L);
+        assertThat(locked.getTxCounter()).isEqualTo(0L);
         assertThat(cardAuditLogRepository.findTop100ByOrderByCreatedAtDesc())
                 .extracting(CardAuditLog::getAction).contains("RECONCILIATION_REQUIRED");
     }

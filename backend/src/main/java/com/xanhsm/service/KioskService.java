@@ -93,12 +93,16 @@ public class KioskService {
     }
 
     public static final String ERR_NO_PUBLIC_KEY = "Thẻ chưa đăng ký khóa công khai — cần phát hành lại";
-    /** Ngưỡng SoC trả lại để chip cộng Eco-Points (khớp ECO_MIN_SOC_PERCENT trong applet). */
+    /** Ngưỡng SoC trả lại & số điểm thưởng Eco-Points (khớp hằng số trong applet). */
     public static final int ECO_MIN_SOC_PERCENT = 15;
-    /** B1-10: mỗi thẻ chỉ được nhận thưởng Eco-Points khi đổi pin tối đa 1 lần / 10 phút. */
+    public static final int ECO_MAX_SOC_PERCENT = 50;
+    public static final long ECO_REWARD_POINTS = 10L;
     /** R2-2: loại giao dịch DB cho biên lai đổi pin (TX type 0x04 trên thẻ); amount/balance_* tính bằng Eco-Points. */
     public static final String TX_TYPE_ECO_REWARD = "ECO_REWARD";
-    public static final java.time.Duration ECO_REWARD_COOLDOWN = java.time.Duration.ofMinutes(10);
+    /** Cooldown duy nhất giữa 2 lần đổi pin liên tiếp trên cùng một thẻ (khớp Kiosk UI). */
+    public static final java.time.Duration SWAP_COOLDOWN = java.time.Duration.ofMinutes(5);
+    /** Giới hạn số lần nhận thưởng Eco-Points (+10 điểm) tối đa trong ngày (giờ Việt Nam). */
+    public static final long MAX_DAILY_ECO_REWARDS = 3L;
 
     @Transactional(readOnly = true)
     public Map<String, Object> buildState(String side) {
@@ -538,7 +542,7 @@ public class KioskService {
         balanceBefore = newBalance + finalFee;
 
         // B1-9: chip đã trừ tiền — mọi lỗi từ đây trở đi phải để lại dấu vết đối soát
-        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+        ReconciliationService.ArmHandle recon = reconciliationService.armAfterChipCommit(
                 new ReconciliationService.ChipCommit(cardUid, "PAY_RENTAL", txCounter, finalFee, balanceBefore,
                         newBalance, null, Instant.ofEpochSecond(returnTs), CardGatewayService.toHex(nonce), sigBase64,
                         endStation.getId(), null, "CUSTOMER"));
@@ -547,9 +551,10 @@ public class KioskService {
                 cardEntity.getPublicKey(), cardUid, (byte) 0x02, txCounter, finalFee, newBalance, returnTs, nonce, sigBytes
         );
         if (!verified) {
-            reconReason.set("Xác thực biên lai thanh toán thất bại");
+            recon.setReason("Xác thực biên lai thanh toán thất bại");
             throw new IllegalStateException("Xác thực giao dịch thanh toán thất bại!");
         }
+        recon.markSignatureVerified();
         receipt.put("signatureVerified", true);
         receipt.put("vehicleId", vehicleId);
         receipt.put("batterySerial", expectedBat);
@@ -652,8 +657,7 @@ public class KioskService {
             throw new FieldValidationException("oldBatterySerial", "Mã seri pin cũ không khớp với pin đang gắn trên xe.");
         }
 
-        final long swapCooldownSeconds = 300L;
-        final long maxDailyEcoRewards = 3L;
+        final long swapCooldownSeconds = SWAP_COOLDOWN.toSeconds();
         Instant now = Instant.now();
         auditLogRepository.findFirstByCardUidAndActionOrderByCreatedAtDesc(cardUid, "SWAP_BATTERY")
                 .ifPresent(lastSwap -> {
@@ -673,9 +677,8 @@ public class KioskService {
         Instant startOfDayVn = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
                 .atStartOfDay(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
                 .toInstant();
-        long swapsToday = auditLogRepository.countByCardUidAndActionAndCreatedAtGreaterThanEqual(
-                cardUid, "SWAP_BATTERY", startOfDayVn);
-        boolean allowReward = swapsToday < maxDailyEcoRewards;
+        long ecoRewardsToday = walletTransactionRepository.countEcoRewardsSince(cardUid, startOfDayVn);
+        boolean allowReward = ecoRewardsToday < MAX_DAILY_ECO_REWARDS;
 
         String vehicleId = String.valueOf(rental.getOrDefault("vehicleId", ""));
         Vehicle vehicle = vehicleRepository.findByIdForUpdate(vehicleId)
@@ -696,15 +699,7 @@ public class KioskService {
         Station swapStation = getKioskStation();
         batteryService.validateCabinetBatteryForSwap(newBat, vehicleId, swapStation.getId());
 
-        boolean rewardBearing = allowReward && returnedSoc >= ECO_MIN_SOC_PERCENT && returnedSoc <= 50;
-        if (rewardBearing && card.getLastEcoRewardAt() != null
-                && now.isBefore(card.getLastEcoRewardAt().plus(ECO_REWARD_COOLDOWN))) {
-            long waitSec = java.time.Duration.between(now, card.getLastEcoRewardAt().plus(ECO_REWARD_COOLDOWN)).getSeconds();
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
-                    "Bạn vừa nhận thưởng Eco-Points khi đổi pin gần đây. Vui lòng thử lại sau "
-                            + Math.max(1, (waitSec + 59) / 60) + " phút.");
-        }
+        boolean rewardBearing = allowReward && returnedSoc >= ECO_MIN_SOC_PERCENT && returnedSoc <= ECO_MAX_SOC_PERCENT;
 
         // R2-2: SWAP mang ts ‖ nonce8 của Server; thẻ trả biên lai miền TX loại 0x04 (ECO_REWARD) có chữ ký
         byte[] nonce = CardGatewayService.generateNonce8();
@@ -721,7 +716,7 @@ public class KioskService {
 
         // Chip đã đổi pin + cộng điểm + tăng txCounter — lỗi phía sau (chữ ký sai, ghi DB lỗi) phải được đối soát.
         // Với ECO_REWARD, cột balance_* của wallet_transactions là Eco-Points (khớp trường newBalance đã ký).
-        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+        ReconciliationService.ArmHandle recon = reconciliationService.armAfterChipCommit(
                 new ReconciliationService.ChipCommit(cardUid, TX_TYPE_ECO_REWARD, txCounter, earnedPoints, pointsBefore,
                         ecoPoints, ecoPoints, Instant.ofEpochSecond(tsSec), CardGatewayService.toHex(nonce),
                         sigBase64, swapStation.getId(), null, "CUSTOMER"));
@@ -729,8 +724,21 @@ public class KioskService {
         boolean verified = cardGateway.verifyTransactionSignature(
                 card.getPublicKey(), cardUid, (byte) 0x04, txCounter, earnedPoints, ecoPoints, tsSec, nonce, sigBytes);
         if (!verified) {
-            reconReason.set("Chữ ký RSA của biên lai đổi pin / thưởng Eco-Points không hợp lệ");
+            recon.setReason("Chữ ký RSA của biên lai đổi pin / thưởng Eco-Points không hợp lệ");
             throw new IllegalStateException("Chữ ký số RSA-1024 của biên lai đổi pin (thưởng Eco-Points) không hợp lệ!");
+        }
+        recon.markSignatureVerified();
+        long expectedEarned = rewardBearing ? ECO_REWARD_POINTS : 0L;
+        if (!allowReward && earnedPoints > 0) {
+            recon.setReason("Thẻ cộng thưởng Eco-Points trái quy định khi đã vượt giới hạn thưởng trong ngày");
+            throw new IllegalStateException(
+                    "Biên lai đổi pin không khớp chính sách thưởng Eco-Points! Thẻ đã được khóa để đối soát.");
+        }
+        if (earnedPoints != expectedEarned) {
+            recon.setReason("Số điểm thưởng Eco-Points trên biên lai (" + earnedPoints
+                    + ") không khớp quy định (" + expectedEarned + ")");
+            throw new IllegalStateException(
+                    "Số điểm thưởng Eco-Points từ thẻ không hợp lệ! Thẻ đã được khóa để đối soát.");
         }
 
         short newBatSoc = batteryService.completeSwapInDb(oldBat, newBat, returnedSoc, vehicle, swapStation);
@@ -817,7 +825,7 @@ public class KioskService {
         balanceBefore = newBalance - creditedVnd;
 
         // B1-9: chip đã cộng tiền / trừ điểm — lỗi phía sau phải được ghi nhận đối soát
-        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+        ReconciliationService.ArmHandle recon = reconciliationService.armAfterChipCommit(
                 new ReconciliationService.ChipCommit(cardUid, "REDEEM_ECO", txCounter, creditedVnd, balanceBefore,
                         newBalance, remainingPoints, Instant.ofEpochSecond(tsSec), CardGatewayService.toHex(nonce),
                         sigBase64, station.getId(), null, "CUSTOMER"));
@@ -826,9 +834,10 @@ public class KioskService {
                 cardEntity.getPublicKey(), cardUid, (byte) 0x03, txCounter, creditedVnd, newBalance, tsSec, nonce, sigBytes
         );
         if (!verified) {
-            reconReason.set("Xác thực giao dịch quy đổi điểm thưởng thất bại");
+            recon.setReason("Xác thực giao dịch quy đổi điểm thưởng thất bại");
             throw new IllegalStateException("Xác thực giao dịch quy đổi điểm thưởng thất bại!");
         }
+        recon.markSignatureVerified();
 
         cardEntity.setWalletBalance(newBalance);
         cardEntity.setTxCounter(txCounter);

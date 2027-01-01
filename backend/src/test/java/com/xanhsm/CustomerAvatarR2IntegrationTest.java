@@ -1,18 +1,23 @@
 package com.xanhsm;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xanhsm.common.AvatarStorageException;
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.Customer;
+import com.xanhsm.entity.StaffAccount;
 import com.xanhsm.entity.Station;
 import com.xanhsm.repository.CardAuditLogRepository;
 import com.xanhsm.repository.CardRepository;
 import com.xanhsm.repository.CustomerRepository;
 import com.xanhsm.repository.RentalSessionRepository;
+import com.xanhsm.repository.StaffAccountRepository;
 import com.xanhsm.repository.StationRepository;
 import com.xanhsm.security.JwtCookieFilter;
 import com.xanhsm.service.AvatarStorageService;
 import com.xanhsm.service.CardGatewayService;
 import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -33,6 +38,7 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -53,6 +60,9 @@ class CustomerAvatarR2IntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Autowired
     private CustomerRepository customerRepository;
@@ -70,6 +80,9 @@ class CustomerAvatarR2IntegrationTest {
     private StationRepository stationRepository;
 
     @Autowired
+    private StaffAccountRepository staffAccountRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     @Autowired
@@ -81,12 +94,17 @@ class CustomerAvatarR2IntegrationTest {
     @BeforeEach
     void resetState() {
         Mockito.reset(avatarStorageService);
-        cardGatewayService.disconnect("customer");
-        cardGatewayService.disconnect("admin");
+        cardGatewayService.resetAllForTests();
         rentalSessionRepository.deleteAll();
         cardAuditLogRepository.deleteAll();
         cardRepository.deleteAll();
         customerRepository.deleteAll();
+        staffAccountRepository.findByUsername("nhanvien_hk_av").ifPresent(staffAccountRepository::delete);
+    }
+
+    @AfterEach
+    void cleanupExtraStaff() {
+        staffAccountRepository.findByUsername("nhanvien_hk_av").ifPresent(staffAccountRepository::delete);
     }
 
     @Test
@@ -204,6 +222,200 @@ class CustomerAvatarR2IntegrationTest {
         Customer reloaded = customerRepository.findById(customer.getId()).orElseThrow();
         assertThat(reloaded.getAvatarUrl()).isEqualTo(cloudUrl);
         assertThat(reloaded.getAvatarBytes()).isEqualTo(cardGatewayService.getAvatar("customer"));
+    }
+
+    @Test
+    void staffUploadCardAvatarAtIssuanceSavesToDbAndR2ThenKioskCreatePinPushesToChip() throws Exception {
+        Cookie staffCookie = loginStaff("nhanvien", "Staff@123");
+        String cardUid = issueBlankCardViaStaff(staffCookie, "Nguyễn Ảnh Thẻ", "001099004401");
+
+        Card issuedCard = cardRepository.findByCardUid(cardUid).orElseThrow();
+        Long customerId = issuedCard.getCustomer().getId();
+        assertThat(issuedCard.isHasPin()).isFalse();
+        assertThat(issuedCard.isHasAvatar()).isFalse();
+
+        String url1 = "https://pub-demo.r2.dev/avatars/customers/" + customerId + "/issue-v1.jpg";
+        String url2 = "https://pub-demo.r2.dev/avatars/customers/" + customerId + "/issue-v2.jpg";
+        when(avatarStorageService.isEnabled()).thenReturn(true);
+        when(avatarStorageService.uploadAvatar(eq("avatars/customers/" + customerId), any(byte[].class)))
+                .thenReturn(url1, url2);
+
+        MockMultipartFile file1 = new MockMultipartFile("file", "issue1.png", "image/png", createTestPng(300, 300));
+        mockMvc.perform(multipart("/api/staff/cards/" + cardUid + "/avatar")
+                        .file(file1)
+                        .cookie(staffCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.state.card.cardUid").value(cardUid))
+                .andExpect(jsonPath("$.data.admin.cards[0].cardUid").value(cardUid))
+                .andExpect(jsonPath("$.data.admin.cards[0].hasAvatar").value(true))
+                .andExpect(jsonPath("$.data.admin.cards[0].avatarUrl").value(url1));
+
+        Customer afterFirst = customerRepository.findById(customerId).orElseThrow();
+        assertThat(afterFirst.getAvatarUrl()).isEqualTo(url1);
+        assertThat(afterFirst.getAvatarBytes()).isNotEmpty();
+        assertThat(cardRepository.findByCardUid(cardUid).orElseThrow().isHasAvatar()).isFalse();
+
+        mockMvc.perform(get("/api/staff/cards/" + cardUid + "/avatar").cookie(staffCookie))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsByteArray())
+                        .isEqualTo(afterFirst.getAvatarBytes()));
+
+        MockMultipartFile file2 = new MockMultipartFile("file", "issue2.png", "image/png", createTestPng(260, 260));
+        mockMvc.perform(multipart("/api/staff/cards/" + cardUid + "/avatar")
+                        .file(file2)
+                        .cookie(staffCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.admin.cards[0].avatarUrl").value(url2));
+
+        verify(avatarStorageService).deleteByUrl(url1);
+        Customer afterSecond = customerRepository.findById(customerId).orElseThrow();
+        assertThat(afterSecond.getAvatarUrl()).isEqualTo(url2);
+        assertThat(afterSecond.getAvatarBytes()).isNotEmpty();
+
+        // Khách mang thẻ mới sang Kiosk tạo PIN -> hệ thống tự đẩy ảnh từ DB xuống chip
+        mockMvc.perform(post("/api/card/disconnect")
+                        .cookie(staffCookie)
+                        .header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/select-sim")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardUid\":\"" + cardUid + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/create")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.card.hasPin").value(true));
+        mockMvc.perform(post("/api/pin/verify")
+                        .header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.card.authenticated").value(true));
+
+        assertThat(cardRepository.findByCardUid(cardUid).orElseThrow().isHasAvatar()).isTrue();
+        assertThat(cardGatewayService.getAvatar("customer")).isEqualTo(afterSecond.getAvatarBytes());
+
+        mockMvc.perform(get("/api/avatar").header("X-Kiosk-Side", "customer"))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsByteArray())
+                        .isEqualTo(afterSecond.getAvatarBytes()));
+    }
+
+    @Test
+    void staffUploadCardAvatarWithR2DisabledSavesBytesAndFailsFast503OnR2Error() throws Exception {
+        Cookie staffCookie = loginStaff("nhanvien", "Staff@123");
+        String cardUid = issueBlankCardViaStaff(staffCookie, "Trần Ảnh Cục Bộ", "001099004402");
+        Long customerId = cardRepository.findByCardUid(cardUid).orElseThrow().getCustomer().getId();
+
+        when(avatarStorageService.isEnabled()).thenReturn(false);
+
+        MockMultipartFile localFile = new MockMultipartFile("file", "local.png", "image/png", createTestPng(240, 240));
+        mockMvc.perform(multipart("/api/staff/cards/" + cardUid + "/avatar")
+                        .file(localFile)
+                        .cookie(staffCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.data.admin.cards[0].hasAvatar").value(true))
+                .andExpect(jsonPath("$.data.admin.cards[0].avatarUrl").doesNotExist());
+
+        Customer savedLocal = customerRepository.findById(customerId).orElseThrow();
+        byte[] savedBytes = savedLocal.getAvatarBytes();
+        assertThat(savedLocal.getAvatarUrl()).isNull();
+        assertThat(savedBytes).isNotEmpty();
+
+        // Fail-fast 503 khi R2 lỗi -> giữ nguyên avatar cũ trong DB
+        Mockito.reset(avatarStorageService);
+        when(avatarStorageService.isEnabled()).thenReturn(true);
+        when(avatarStorageService.uploadAvatar(eq("avatars/customers/" + customerId), any(byte[].class)))
+                .thenThrow(new AvatarStorageException("Không thể tải ảnh lên Cloudflare R2. Vui lòng thử lại sau."));
+
+        MockMultipartFile failFile = new MockMultipartFile("file", "fail.png", "image/png", createTestPng(200, 200));
+        mockMvc.perform(multipart("/api/staff/cards/" + cardUid + "/avatar")
+                        .file(failFile)
+                        .cookie(staffCookie))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        Customer afterFail = customerRepository.findById(customerId).orElseThrow();
+        assertThat(afterFail.getAvatarBytes()).isEqualTo(savedBytes);
+        assertThat(afterFail.getAvatarUrl()).isNull();
+    }
+
+    @Test
+    void staffUploadCardAvatarEnforcesStationScopeAndRejectsDeletedCard() throws Exception {
+        Cookie staffCg = loginStaff("nhanvien", "Staff@123");
+        String cardUid = issueBlankCardViaStaff(staffCg, "Lê Bảo Vệ Trạm", "001099004403");
+        Long customerId = cardRepository.findByCardUid(cardUid).orElseThrow().getCustomer().getId();
+
+        Station otherStation = stationRepository.findByCode("ST-HN-02").orElseThrow();
+        StaffAccount otherStaff = new StaffAccount();
+        otherStaff.setUsername("nhanvien_hk_av");
+        otherStaff.setStaffCode("NV-HK-AV");
+        otherStaff.setPasswordHash(passwordEncoder.encode("Staff@123"));
+        otherStaff.setFullName("Nhân viên Trạm Hai");
+        otherStaff.setRole("STAFF");
+        otherStaff.setActive(true);
+        otherStaff.setStation(otherStation);
+        staffAccountRepository.save(otherStaff);
+
+        Cookie staffHk = loginStaff("nhanvien_hk_av", "Staff@123");
+        when(avatarStorageService.isEnabled()).thenReturn(false);
+
+        MockMultipartFile file = new MockMultipartFile("file", "scope.png", "image/png", createTestPng(200, 200));
+        mockMvc.perform(multipart("/api/staff/cards/" + cardUid + "/avatar")
+                        .file(file)
+                        .cookie(staffHk))
+                .andExpect(status().isForbidden());
+        assertThat(customerRepository.findById(customerId).orElseThrow().getAvatarBytes()).isNull();
+
+        // Thu hồi thẻ rồi upload ảnh -> từ chối 400
+        mockMvc.perform(delete("/api/staff/cards/" + cardUid).cookie(staffCg))
+                .andExpect(status().isOk());
+        mockMvc.perform(multipart("/api/staff/cards/" + cardUid + "/avatar")
+                        .file(file)
+                        .cookie(staffCg))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+        assertThat(customerRepository.findById(customerId).orElseThrow().getAvatarBytes()).isNull();
+    }
+
+    private Cookie loginStaff(String username, String password) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"%s","password":"%s"}
+                                """.formatted(username, password)))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie cookie = result.getResponse().getCookie(JwtCookieFilter.COOKIE_NAME);
+        assertThat(cookie).isNotNull();
+        return cookie;
+    }
+
+    private String issueBlankCardViaStaff(Cookie staffCookie, String fullName, String idNumber) throws Exception {
+        mockMvc.perform(post("/api/card/reset")
+                        .cookie(staffCookie)
+                        .header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+        MvcResult res = mockMvc.perform(post("/api/staff/issue")
+                        .cookie(staffCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fullName":"%s","dob":"12/08/1999","idNumber":"%s","tier":0}
+                                """.formatted(fullName, idNumber)))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode root = objectMapper.readTree(res.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        return root.path("data").path("issued").path("cardUid").asText();
     }
 
     private Customer createCustomerWithPassword(String phone, String password, String code, String idNumber) {

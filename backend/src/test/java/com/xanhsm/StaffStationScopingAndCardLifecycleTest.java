@@ -378,15 +378,19 @@ class StaffStationScopingAndCardLifecycleTest {
                 .andExpect(jsonPath("$.ok").value(false));
         assertThat(cardRepository.findByCardUid(cardUid).orElseThrow().getStatus()).isEqualTo("ACTIVE");
 
-        // Return vehicle
+        // Return vehicle (remaining wallet balance > 0 -> STAFF cannot revoke; ADMIN revokes after settlement)
         mockMvc.perform(post("/api/rental/return")
                         .header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"dockLocked\":true,\"dockBatterySerial\":\"BAT-2026-0001\"}"))
                 .andExpect(status().isOk());
 
-        // Now soft-delete succeeds
         mockMvc.perform(delete("/api/staff/cards/" + cardUid).cookie(staffCookie))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.ok").value(false));
+
+        Cookie adminCookie = login("admin", "Admin@123");
+        mockMvc.perform(delete("/api/admin/cards/" + cardUid).cookie(adminCookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.data.admin.cards.length()").value(0));

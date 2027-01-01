@@ -3,6 +3,7 @@ import type {
   CustomerAppOverview,
   KioskSide,
   KioskState,
+  StaffSnapshot,
   StaffUser,
 } from "@/types/kiosk";
 
@@ -212,6 +213,51 @@ export async function uploadStaffAvatar(file: File): Promise<StaffUser> {
 
   broadcastSync("admin", "/api/staff/profile/avatar");
   return envelope.data as StaffUser;
+}
+
+export async function uploadStaffCardAvatar(
+  cardUid: string,
+  file: File
+): Promise<{ state: KioskState; admin: StaffSnapshot }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const path = `/api/staff/cards/${encodeURIComponent(cardUid)}/avatar`;
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: { [REQUESTED_WITH_HEADER]: REQUESTED_WITH_VALUE },
+      credentials: "include",
+      body: formData,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(DEFAULT_ERROR_MESSAGE, 0);
+  }
+
+  let envelope: ApiEnvelope<{ state: KioskState; admin: StaffSnapshot }> | null = null;
+  try {
+    envelope = (await response.json()) as ApiEnvelope<{
+      state: KioskState;
+      admin: StaffSnapshot;
+    }>;
+  } catch {
+    envelope = null;
+  }
+
+  if (!response.ok || !envelope || !envelope.ok) {
+    const message =
+      envelope?.error ||
+      fallbackMessageForStatus(
+        response.status,
+        "Không thể lưu ảnh đại diện hồ sơ thẻ."
+      );
+    throw new ApiError(message, response.status, envelope?.fieldErrors);
+  }
+
+  broadcastSync("admin", path);
+  return envelope.data as { state: KioskState; admin: StaffSnapshot };
 }
 
 /**

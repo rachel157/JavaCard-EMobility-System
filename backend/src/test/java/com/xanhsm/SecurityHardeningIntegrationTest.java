@@ -87,6 +87,7 @@ class SecurityHardeningIntegrationTest {
     @Autowired private AuthAuditLogRepository authAuditLogRepository;
     @Autowired private WalletTransactionRepository walletTransactionRepository;
     @Autowired private LoginThrottleService loginThrottleService;
+    @Autowired private ReconciliationService reconciliationService;
     @Autowired private PasswordEncoder passwordEncoder;
 
     /** MockMvc "trần" — KHÔNG tự gắn X-Kiosk-Key / X-Requested-With như client hợp lệ. */
@@ -441,14 +442,16 @@ class SecurityHardeningIntegrationTest {
         assertThat(walletTransactionRepository.findByCardUidOrderByIdAsc(uid)).isEmpty();
     }
 
-    // ------------------------------------------------------------------ B1-9 Chip-then-DB reconciliation
+    // ------------------------------------------------------------------ B1-9 Chip-then-DB reconciliation & Pre-topup card auth
 
     @Test
     void chipCommittedTopUpWithUnverifiableReceiptIsRecordedForReconciliationAndCardLocked() throws Exception {
         Cookie staff = login("nhanvien", "Staff@123");
         String uid = issueCardViaStaff(staff, "Đỗ Đối Soát", "001098123004");
-        // Kẻ tấn công/sự cố: khóa công khai trong DB không khớp chip -> biên lai không xác minh được
+
+        // 1. Thẻ giả / khóa công khai không khớp chip bị chặn TRƯỚC khi gửi INS_TOPUP (không khóa/đầu độc DB thẻ thật)
         Card card = cardRepository.findByCardUid(uid).orElseThrow();
+        String genuinePubKey = card.getPublicKey();
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
         kpg.initialize(1024);
         card.setPublicKey(Base64.getEncoder().encodeToString(kpg.generateKeyPair().getPublic().getEncoded()));
@@ -459,14 +462,43 @@ class SecurityHardeningIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.ok").value(false));
 
+        assertThat(walletTransactionRepository.findByCardUidOrderByIdAsc(uid)).isEmpty();
+        Card untouched = cardRepository.findByCardUid(uid).orElseThrow();
+        assertThat(untouched.getStatus()).isEqualTo("ACTIVE");
+        assertThat(untouched.getWalletBalance()).isEqualTo(0L);
+        assertThat(untouched.getTxCounter()).isEqualTo(0L);
+
+        // Khôi phục khóa thật để kiểm tra đối soát B1-9 cho cả 2 nhánh: chưa xác thực vs đã xác thực biên lai
+        untouched.setPublicKey(genuinePubKey);
+        cardRepository.save(untouched);
+
+        // 2a. Biên lai chưa xác thực chữ ký -> khóa thẻ + PENDING_RECONCILIATION, KHÔNG ghi đè số dư DB
+        reconciliationService.recordPending(
+                new ReconciliationService.ChipCommit(uid, "TOPUP", 999L, 20000L, 0L, 99_000_000L, null,
+                        Instant.now(), "0102030405060708", "ZmFrZQ==", station("ST-HN-01").getId(), null, "STAFF"),
+                "Biên lai chưa xác thực", false);
+        Card afterUnverified = cardRepository.findByCardUid(uid).orElseThrow();
+        assertThat(afterUnverified.getStatus()).isEqualTo("LOCKED");
+        assertThat(afterUnverified.getWalletBalance()).isEqualTo(0L);
+        assertThat(afterUnverified.getTxCounter()).isEqualTo(0L);
+
+        // 2b. Biên lai đã xác thực chữ ký RSA nhưng DB lỗi rollback -> khóa thẻ + phản chiếu số dư đã xác thực
+        reconciliationService.recordPending(
+                new ReconciliationService.ChipCommit(uid, "TOPUP", 1L, 20000L, 0L, 20000L, null,
+                        Instant.now(), "0102030405060709", "dmVyaWZpZWQ=", station("ST-HN-01").getId(), null, "STAFF"),
+                "Lỗi ghi CSDL sau khi xác thực biên lai", true);
+
         List<WalletTransaction> txs = walletTransactionRepository.findByCardUidOrderByIdAsc(uid);
-        assertThat(txs).hasSize(1);
+        assertThat(txs).hasSize(2);
         assertThat(txs.get(0).getStatus()).isEqualTo(ReconciliationService.STATUS_PENDING);
         assertThat(txs.get(0).isSignatureVerified()).isFalse();
-        assertThat(txs.get(0).getAmount()).isEqualTo(20000);
+        assertThat(txs.get(1).getStatus()).isEqualTo(ReconciliationService.STATUS_PENDING);
+        assertThat(txs.get(1).isSignatureVerified()).isTrue();
+        assertThat(txs.get(1).getAmount()).isEqualTo(20000);
         Card reloaded = cardRepository.findByCardUid(uid).orElseThrow();
         assertThat(reloaded.getStatus()).isEqualTo("LOCKED");
-        assertThat(reloaded.getWalletBalance()).isEqualTo(20000L); // phản chiếu số dư chip
+        assertThat(reloaded.getWalletBalance()).isEqualTo(20000L);
+        assertThat(reloaded.getTxCounter()).isEqualTo(1L);
         assertThat(cardAuditLogRepository.findTop100ByOrderByCreatedAtDesc())
                 .extracting(CardAuditLog::getAction).contains("RECONCILIATION_REQUIRED");
     }
@@ -499,10 +531,10 @@ class SecurityHardeningIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.earnedPoints").value(10));
 
-        // Đổi pin có thưởng lần 2 trong vòng 10 phút -> 429, chip không đổi
+        // Đổi pin lần 2 trong vòng 5 phút -> 429, chip không đổi
         mockMvc.perform(post("/api/rental/swap-battery").header("X-Kiosk-Side", "customer")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":80}"))
+                        .content("{\"oldBatterySerial\":\"BAT-CAB-0001\",\"newBatterySerial\":\"BAT-CAB-0002\",\"returnedSoc\":40}"))
                 .andExpect(status().isTooManyRequests());
         assertThat(cardGatewayService.getRentalState("customer").get("batterySerial")).isEqualTo("BAT-CAB-0001");
         assertThat(cardGatewayService.getCardStatus("customer").get("ecoPoints")).isEqualTo(10L);

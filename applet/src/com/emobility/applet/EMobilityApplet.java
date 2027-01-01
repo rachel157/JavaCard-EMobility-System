@@ -25,7 +25,7 @@ import javacardx.crypto.Cipher;
  *  - Issuer Public Key (RSA-1024) nạp MỘT LẦN DUY NHẤT trong vòng đời thẻ (INS 0x07); WIPE không xóa khóa này.
  *  - "issuer-sig": mọi lệnh quản trị và mọi lệnh thay đổi giá trị (ISSUE, WIPE, UNBLOCK, SET_TIER, TOPUP,
  *    RENT, SWAP, RETURN, REDEEM) phải kèm chữ ký RSA-SHA1-PKCS1 128B của Issuer trên
- *        cardUid(16) | INS(1) | cmdData | nonce(16)
+ *        cardUid(16) | INS(1) | P1(1) | cmdData | nonce(16)
  *    với nonce lấy từ INS 0x06 (dùng một lần, nằm trong RAM). Riêng ISSUE dùng cardUid = 16 byte 0x00.
  *  - Cặp khóa RSA-1024 của thẻ sinh trên chip khi phát hành; chữ ký của thẻ được phân tách miền:
  *        INS 0x05 (xác thực thẻ) ký  0x41 'A' | cardUid(16) | challenge(16..32)
@@ -535,12 +535,12 @@ public class EMobilityApplet extends Applet {
     }
 
     /**
-     * Xác minh issuer-sig: RSA-SHA1-PKCS1 của Issuer trên  uid(16) | ins(1) | cmdData | nonce(16).
+     * Xác minh issuer-sig: RSA-SHA1-PKCS1 của Issuer trên  uid(16) | ins(1) | p1(1) | cmdData | nonce(16).
      * uid = cardUid, riêng ISSUE_CARD dùng 16 byte 0x00 (zeroUid = true) vì host chưa biết UID khi P1=0.
      * Nonce (INS 0x06) bị hủy ngay khi bắt đầu kiểm tra (dùng một lần, chống replay). Sai => 6982.
      */
     private void verifyIssuerSigOrThrow(
-            byte ins, boolean zeroUid,
+            byte ins, byte p1, boolean zeroUid,
             byte[] cmdDataBuf, short cmdDataOff, short cmdDataLen,
             byte[] sigBuf, short sigOff
     ) {
@@ -553,7 +553,8 @@ public class EMobilityApplet extends Applet {
             rsaSigner.init(issuerPublicKey, Signature.MODE_VERIFY);
             rsaSigner.update(zeroUid ? ZERO_UID : cardUid, (short) 0, CARD_UID_LEN);
             txSignBuf[0] = ins;
-            rsaSigner.update(txSignBuf, (short) 0, (short) 1);
+            txSignBuf[1] = p1;
+            rsaSigner.update(txSignBuf, (short) 0, (short) 2);
             if (cmdDataLen > (short) 0) {
                 rsaSigner.update(cmdDataBuf, cmdDataOff, cmdDataLen);
             }
@@ -562,6 +563,7 @@ public class EMobilityApplet extends Applet {
             ok = false;
         }
         txSignBuf[0] = (byte) 0;
+        txSignBuf[1] = (byte) 0;
         Util.arrayFillNonAtomic(adminNonce, (short) 0, ADMIN_NONCE_LEN, (byte) 0);
         if (!ok) {
             ISOException.throwIt(SW_AUTH_REQUIRED);
@@ -711,7 +713,7 @@ public class EMobilityApplet extends Applet {
         if (lc != RSA_SIG_LEN) {
             ISOException.throwIt(lc < RSA_SIG_LEN ? SW_AUTH_REQUIRED : ISO7816.SW_WRONG_LENGTH);
         }
-        verifyIssuerSigOrThrow(INS_WIPE_CARD, false, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
+        verifyIssuerSigOrThrow(INS_WIPE_CARD, buf[ISO7816.OFFSET_P1], false, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
 
         clearSessionSecrets();
 
@@ -752,7 +754,7 @@ public class EMobilityApplet extends Applet {
         if (dataLen != expected) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
-        verifyIssuerSigOrThrow(INS_ISSUE_CARD, true, buf, off, dataLen, buf, (short) (off + dataLen));
+        verifyIssuerSigOrThrow(INS_ISSUE_CARD, p1, true, buf, off, dataLen, buf, (short) (off + dataLen));
 
         byte tier = buf[off];
         if (tier < (byte) 0 || tier > (byte) 2) {
@@ -973,7 +975,7 @@ public class EMobilityApplet extends Applet {
         if (lc != RSA_SIG_LEN) {
             ISOException.throwIt(lc < RSA_SIG_LEN ? SW_AUTH_REQUIRED : ISO7816.SW_WRONG_LENGTH);
         }
-        verifyIssuerSigOrThrow(INS_UNBLOCK_PIN, false, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
+        verifyIssuerSigOrThrow(INS_UNBLOCK_PIN, buf[ISO7816.OFFSET_P1], false, buf, (short) 0, (short) 0, buf, ISO7816.OFFSET_CDATA);
 
         clearSessionSecrets();
 
@@ -1035,7 +1037,7 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         short off = ISO7816.OFFSET_CDATA;
-        verifyIssuerSigOrThrow(INS_SET_TIER, false, buf, off, (short) 1, buf, (short) (off + 1));
+        verifyIssuerSigOrThrow(INS_SET_TIER, buf[ISO7816.OFFSET_P1], false, buf, off, (short) 1, buf, (short) (off + 1));
         byte newTier = buf[off];
         if (newTier < (byte) 0 || newTier > (byte) 2) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
@@ -1215,7 +1217,7 @@ public class EMobilityApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
-        verifyIssuerSigOrThrow(INS_RENT_VEHICLE, false, buf, off, dataLen, buf, end);
+        verifyIssuerSigOrThrow(INS_RENT_VEHICLE, buf[ISO7816.OFFSET_P1], false, buf, off, dataLen, buf, end);
 
         // Kiểm tra nghiệp vụ chỉ sau khi chữ ký Issuer hợp lệ (máy trạm lạ không dò được trạng thái thẻ)
         if (rentalStatus != RENTAL_IDLE) {
@@ -1235,7 +1237,8 @@ public class EMobilityApplet extends Applet {
         JCSystem.commitTransaction();
     }
 
-    // INS 0x32: Đổi pin (PIN + issuer-sig). SoC ≥ 15% thưởng +10 Eco-Points. Mỗi lần đổi pin thành công
+    // INS 0x32: Đổi pin (PIN + issuer-sig, P1 = 0x00 cho phép thưởng / 0x01 tắt thưởng, P2 = 0x00).
+    // Pin trả <= 80%; nếu P1 = 0x00 và 15% <= SoC <= 50% thưởng +10 Eco-Points. Mỗi lần đổi pin thành công
     // tăng txCounter, ghi 1 bản ghi nhật ký loại 0x04 (ECO_REWARD, amount = điểm thưởng, có thể 0,
     // balanceAfter = tổng Eco-Points) và ký biên lai miền TX như TOPUP/RETURN/REDEEM.
     // Input: [1B oldBatLen][oldBat][1B newBatLen][newBat][1B returnedSoc (0..100)][4B ts][8B serverNonce][128B issuerSig]
@@ -1243,6 +1246,10 @@ public class EMobilityApplet extends Applet {
     //   cardSig ký 0x54 | uid16 | 0x04 | txCounter | earned | totalEcoPoints | ts | serverNonce
     private void handleSwapBattery(APDU apdu, byte[] buf) {
         requireUserAuthValueOp();
+        byte p1 = buf[ISO7816.OFFSET_P1];
+        if ((p1 != (byte) 0x00 && p1 != (byte) 0x01) || buf[ISO7816.OFFSET_P2] != (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
         short lc = receiveFull(apdu, buf);
         short dataLen = signedDataLen(lc);
         short off = ISO7816.OFFSET_CDATA;
@@ -1269,13 +1276,12 @@ public class EMobilityApplet extends Applet {
         short tsOff = (short) (socOff + 1);
         short nonceOff = (short) (tsOff + 4);
 
-        verifyIssuerSigOrThrow(INS_SWAP_BATTERY, false, buf, off, dataLen, buf, end);
+        verifyIssuerSigOrThrow(INS_SWAP_BATTERY, p1, false, buf, off, dataLen, buf, end);
 
         if (rentalStatus != RENTAL_ACTIVE) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
         }
 
-        byte p1 = buf[ISO7816.OFFSET_P1];
         short returnedSoc = (short) (buf[socOff] & (short) 0x00FF);
         if (returnedSoc > (short) MAX_SOC_PERCENT) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
@@ -1341,7 +1347,7 @@ public class EMobilityApplet extends Applet {
         }
         short retTsOff = ISO7816.OFFSET_CDATA;
         short nonceOff = (short) (retTsOff + 4);
-        verifyIssuerSigOrThrow(INS_RETURN_VEHICLE, false, buf, retTsOff, dataLen, buf, (short) (retTsOff + dataLen));
+        verifyIssuerSigOrThrow(INS_RETURN_VEHICLE, buf[ISO7816.OFFSET_P1], false, buf, retTsOff, dataLen, buf, (short) (retTsOff + dataLen));
 
         if (rentalStatus != RENTAL_ACTIVE) {
             ISOException.throwIt(SW_CONDITIONS_NOT_SATISFIED);
@@ -1463,7 +1469,7 @@ public class EMobilityApplet extends Applet {
         short nonceOff = (short) (tsOff + 4);
         short sigOff = (short) (nonceOff + NONCE_LEN);
 
-        verifyIssuerSigOrThrow(INS_TOPUP, false, buf, amountOff, dataLen, buf, sigOff);
+        verifyIssuerSigOrThrow(INS_TOPUP, buf[ISO7816.OFFSET_P1], false, buf, amountOff, dataLen, buf, sigOff);
 
         if (UInt32Util.isZero(buf, amountOff)) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
@@ -1511,7 +1517,7 @@ public class EMobilityApplet extends Applet {
         short ptsOff = ISO7816.OFFSET_CDATA;
         short tsOff = (short) (ptsOff + 4);
         short nonceOff = (short) (tsOff + 4);
-        verifyIssuerSigOrThrow(INS_REDEEM_POINTS, false, buf, ptsOff, dataLen, buf, (short) (ptsOff + dataLen));
+        verifyIssuerSigOrThrow(INS_REDEEM_POINTS, buf[ISO7816.OFFSET_P1], false, buf, ptsOff, dataLen, buf, (short) (ptsOff + dataLen));
 
         if (UInt32Util.isZero(buf, ptsOff)) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);

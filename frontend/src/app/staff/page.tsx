@@ -35,7 +35,7 @@ import {
   type VehicleUpsertPayload,
 } from "@/components/admin/FleetTable";
 import { BatteryCabinetPanel } from "@/components/admin/BatteryCabinetPanel";
-import { ApiError, apiRequest, subscribeSync, uploadAvatar, isSessionExpired } from "@/lib/api";
+import { ApiError, apiRequest, subscribeSync, uploadStaffCardAvatar, isSessionExpired } from "@/lib/api";
 import type {
   BatteryItem,
   IssuedCardRecord,
@@ -395,22 +395,27 @@ export default function StaffCounterPage() {
     );
 
     let nextState = res.state;
+    let nextAdmin = res.admin;
+    let avatarFailedMessage: string | null = null;
     if (avatarFile) {
       try {
-        nextState = await uploadAvatar("admin", avatarFile);
+        const avatarRes = await uploadStaffCardAvatar(
+          res.issued.cardUid,
+          avatarFile
+        );
+        nextState = avatarRes.state;
+        nextAdmin = avatarRes.admin;
         setAvatarVersion((v) => v + 1);
       } catch (avatarErr) {
-        showToast(
-          "info",
+        avatarFailedMessage =
           avatarErr instanceof ApiError
-            ? `Đã phát hành thẻ thành công, nhưng chưa tải được ảnh đại diện: ${avatarErr.message}`
-            : "Đã phát hành thẻ thành công, nhưng chưa tải được ảnh đại diện."
-        );
+            ? `Đã phát hành thẻ ${res.issued.cardUid}, nhưng chưa lưu được ảnh đại diện: ${avatarErr.message}`
+            : `Đã phát hành thẻ ${res.issued.cardUid}, nhưng chưa lưu được ảnh đại diện.`;
       }
     }
 
     applyKioskState(nextState);
-    setSnapshot(res.admin);
+    setSnapshot(nextAdmin);
     setIssuedBanner(res.issued);
     if (res.issuedPukOnce) {
       setOneTimePuk({
@@ -424,8 +429,9 @@ export default function StaffCounterPage() {
     applyOneTimeActivation(res, `Mã kích hoạt App cấp 1 lần cho ${res.issued.fullName} (thẻ ${res.issued.cardUid})`);
     await refreshCounterData(true);
     showToast(
-      "success",
-      `Phát hành thẻ ${res.issued.cardUid} (Mã KH: ${res.issued.customerId}) cho ${res.issued.fullName} thành công!`
+      avatarFailedMessage ? "info" : "success",
+      avatarFailedMessage ??
+        `Phát hành thẻ ${res.issued.cardUid} (Mã KH: ${res.issued.customerId}) cho ${res.issued.fullName} thành công!`
     );
   }
 

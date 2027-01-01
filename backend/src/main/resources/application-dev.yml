@@ -18,3 +18,6 @@ xanhsm:
     # R2-3: khóa mã hóa PII mặc định CHỈ CHO DEV (công khai trong mã nguồn)
     key-secret: ${PII_KEY_SECRET:xanh-sm-dev-pii-aes-key-secret-2026-not-for-prod}
     index-secret: ${PII_INDEX_SECRET:xanh-sm-dev-pii-hmac-index-secret-2026-not-for-prod}
+  demo:
+    # Bật seed dữ liệu demo trực quan (4 thẻ ảo jCardSim sống + dữ liệu đa trạm/đối soát)
+    seed-enabled: ${DEMO_SEED_ENABLED:true}

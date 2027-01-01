@@ -247,5 +247,40 @@ public class SecurityHardeningTest {
                 ctx.assertSw(0x6982, cmd(b, 0x41, 0, 0, concat(data, sig)), "cross-card TOPUP -> 6982");
             }
         });
+
+        ctx.run("SWAP P1 is bound by issuer-sig: flipping P1 0x01->0x00 to farm Eco-Points -> 6982 with no state change", new Runnable() {
+            @Override
+            public void run() {
+                CardSimulator sim = Milestone1AppletTest.newSim();
+                byte[] uid = Milestone1AppletTest.issueAndLogin(sim, 0, "123456");
+                ctx.assertSw(0x9000, RentalTest.topUp(sim, uid, 50000L, T0, N8), "TOPUP");
+                ctx.assertSw(0x9000, RentalTest.rent(sim, uid, T0, "EV-01", "BAT-A"), "RENT");
+
+                byte[] swapD = RentalTest.swapData("BAT-A", "BAT-B", 40);
+                // Issuer authorizes SWAP with P1=0x01 (reward suppressed, e.g. daily cap reached)
+                byte[] before = snapshot(sim);
+                byte[] sigForSuppress = Milestone1AppletTest.signAdminCmd(sim, ISSUER_KP, uid, (byte) 0x32, (byte) 0x01, swapD);
+                // MITM flips P1 from 0x01 -> 0x00 trying to mint +10 Eco-Points
+                ctx.assertSw(0x6982, cmd(sim, 0x32, 0x00, 0x00, concat(swapD, sigForSuppress)), "SWAP P1 tampered 0x01->0x00 -> 6982");
+                ctx.assertArrayEquals(before, snapshot(sim), "no Eco-Points farmed after P1 tamper");
+
+                // Flipping P1 from 0x00 -> 0x01 is also rejected
+                byte[] sigForAllow = Milestone1AppletTest.signAdminCmd(sim, ISSUER_KP, uid, (byte) 0x32, (byte) 0x00, swapD);
+                ctx.assertSw(0x6982, cmd(sim, 0x32, 0x01, 0x00, concat(swapD, sigForAllow)), "SWAP P1 tampered 0x00->0x01 -> 6982");
+                ctx.assertArrayEquals(before, snapshot(sim), "state unchanged after 0x00->0x01 tamper");
+
+                // Invalid P1 (0x02) or non-zero P2 -> 6A86
+                ctx.assertSw(0x6A86, cmd(sim, 0x32, 0x02, 0x00, concat(swapD, sigForAllow)), "SWAP invalid P1=0x02 -> 6A86");
+                ctx.assertSw(0x6A86, cmd(sim, 0x32, 0x00, 0x01, concat(swapD, sigForAllow)), "SWAP non-zero P2 -> 6A86");
+                ctx.assertArrayEquals(before, snapshot(sim), "state unchanged after invalid P1/P2");
+
+                // Legitimate P1=0x01 succeeds with 0 earned points despite 40% SoC
+                byte[] legitSuppressSig = Milestone1AppletTest.signAdminCmd(sim, ISSUER_KP, uid, (byte) 0x32, (byte) 0x01, swapD);
+                ResponseAPDU okSuppress = cmd(sim, 0x32, 0x01, 0x00, concat(swapD, legitSuppressSig));
+                ctx.assertSw(0x9000, okSuppress, "legit SWAP with P1=0x01 succeeds");
+                ctx.assertEquals(0L, RentalTest.readU32(okSuppress.getData(), 0), "earned 0 points when P1=0x01");
+                ctx.assertEquals(0L, RentalTest.readU32(okSuppress.getData(), 4), "total 0 Eco-Points");
+            }
+        });
     }
 }

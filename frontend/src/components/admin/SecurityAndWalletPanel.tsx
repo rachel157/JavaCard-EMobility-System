@@ -13,11 +13,13 @@ import {
   Wallet,
   XCircle,
 } from "lucide-react";
+import { ApiError } from "@/lib/api";
 import { downloadCsv } from "@/lib/csvExport";
 import { hasActiveFilter } from "@/lib/listFilters";
 import type {
   AdminSecurityCenterData,
   AdminWalletAuditData,
+  AdminWalletAuditTx,
 } from "@/types/kiosk";
 
 export interface WalletAuditFilterState {
@@ -42,6 +44,11 @@ export interface SecurityAndWalletPanelProps {
   walletLoading?: boolean;
   walletFilter: WalletAuditFilterState;
   onWalletFilterChange: (next: WalletAuditFilterState) => void;
+  onResolveReconciliation?: (
+    txId: number,
+    note: string,
+    unlockCard: boolean
+  ) => Promise<void>;
 }
 
 function formatVnd(amount: number | null | undefined): string {
@@ -82,6 +89,10 @@ function formatSensitiveAction(action: string): string {
       return "Thu hồi / Xóa thẻ";
     case "UPDATE_STAFF_STATUS":
       return "Khóa / Mở tài khoản nhân sự";
+    case "RECONCILIATION_REQUIRED":
+      return "Cảnh báo cần đối soát";
+    case "RECONCILIATION_RESOLVED":
+      return "Đã chốt đối soát";
     default:
       return action;
   }
@@ -115,6 +126,11 @@ function formatTxStatus(status: string | null | undefined): {
         label: "Chờ đối soát (thẻ đã khóa)",
         cls: "bg-[#FFFBEB] text-[#B45309]",
       };
+    case "RESOLVED":
+      return {
+        label: "Đã đối soát",
+        cls: "bg-[#E6F8F7] text-[#007F79]",
+      };
     default:
       return { label: normalized, cls: "bg-[#F1F5F9] text-[#475569]" };
   }
@@ -126,12 +142,51 @@ export function SecurityAndWalletPanel({
   walletLoading = false,
   walletFilter,
   onWalletFilterChange,
+  onResolveReconciliation,
 }: SecurityAndWalletPanelProps) {
   const [draft, setDraft] = useState<WalletAuditFilterState>(walletFilter);
+  const [pendingTx, setPendingTx] = useState<AdminWalletAuditTx | null>(null);
+  const [resolveNote, setResolveNote] = useState("");
+  const [resolveUnlockCard, setResolveUnlockCard] = useState(false);
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  const [resolving, setResolving] = useState(false);
 
   useEffect(() => {
     setDraft(walletFilter);
   }, [walletFilter]);
+
+  function openResolveModal(tx: AdminWalletAuditTx) {
+    setPendingTx(tx);
+    setResolveNote("");
+    // An toàn mặc định: chỉ tick sẵn mở khóa thẻ nếu chữ ký RSA hợp lệ; chữ ký cảnh báo mặc định giữ khóa
+    setResolveUnlockCard(tx.signatureVerified);
+    setResolveError(null);
+  }
+
+  async function handleSubmitResolve(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pendingTx || !onResolveReconciliation) return;
+    const trimmed = resolveNote.trim();
+    if (trimmed.length < 3) {
+      setResolveError("Vui lòng nhập ghi chú kết quả đối soát (tối thiểu 3 ký tự).");
+      return;
+    }
+    setResolveError(null);
+    setResolving(true);
+    try {
+      await onResolveReconciliation(pendingTx.id, trimmed, resolveUnlockCard);
+      setPendingTx(null);
+      setResolveNote("");
+    } catch (err) {
+      setResolveError(
+        err instanceof ApiError
+          ? err.message
+          : "Không thể chốt đối soát giao dịch này. Vui lòng thử lại."
+      );
+    } finally {
+      setResolving(false);
+    }
+  }
 
   const sensitiveLogs = securityData?.recentSensitiveLogs ?? [];
   const summary = walletAudit?.summary;
@@ -249,9 +304,17 @@ export function SecurityAndWalletPanel({
               <Wallet className="h-4 w-4" />
             </span>
             <div>
-              <h2 className="text-sm font-bold text-[#0F172A]">
-                Đối soát giao dịch ví ({txs.length})
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[#0F172A]">
+                  Đối soát giao dịch ví ({txs.length})
+                </h2>
+                {(summary?.pendingCount ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FFFBEB] px-2.5 py-0.5 text-[11px] font-semibold text-[#B45309] ring-1 ring-[#F59E0B]/30">
+                    <AlertTriangle className="h-3 w-3" />
+                    {summary?.pendingCount} chờ đối soát
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-[#64748B]">
                 Theo dõi toàn bộ giao dịch nạp tiền, thanh toán cước và quy đổi điểm thưởng trong hệ thống.
               </p>
@@ -404,12 +467,17 @@ export function SecurityAndWalletPanel({
                   <th className="px-4 py-3">Mã giao dịch</th>
                   <th className="px-4 py-3">Xác thực</th>
                   <th className="px-4 py-3">Trạng thái</th>
+                  {onResolveReconciliation && (
+                    <th className="px-4 py-3 text-right">Xử lý</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {txs.map((t) => {
                   const typeMeta = formatTxType(t.txType);
                   const statusMeta = formatTxStatus(t.status);
+                  const isPending =
+                    (t.status || "").toUpperCase() === "PENDING_RECONCILIATION";
                   return (
                     <tr key={t.id} className="hover:bg-[#F8FAFC]">
                       <td className="px-4 py-3 whitespace-nowrap text-[#475569]">
@@ -461,6 +529,22 @@ export function SecurityAndWalletPanel({
                           {statusMeta.label}
                         </span>
                       </td>
+                      {onResolveReconciliation && (
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {isPending ? (
+                            <button
+                              type="button"
+                              onClick={() => openResolveModal(t)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-semibold text-[#B45309] transition hover:bg-[#FEF3C7]"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              <span>Chốt đối soát</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-[#94A3B8]">—</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -469,6 +553,124 @@ export function SecurityAndWalletPanel({
           </div>
         )}
       </section>
+
+      {pendingTx && onResolveReconciliation && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="resolve-reconciliation-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="resolve-reconciliation-title"
+                  className="text-base font-bold text-[#0F172A]"
+                >
+                  Chốt đối soát giao dịch #{pendingTx.txCounter}
+                </h3>
+                <p className="mt-1 text-xs text-[#64748B]">
+                  Thẻ <span className="font-mono font-semibold text-[#0F172A]">{pendingTx.cardUid}</span>
+                  {" · "}
+                  {formatTxType(pendingTx.txType).label}
+                  {" · "}
+                  {pendingTx.txType === "ECO_REWARD"
+                    ? formatPoints(pendingTx.amount)
+                    : formatVnd(pendingTx.amount)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={resolving}
+                onClick={() => setPendingTx(null)}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+              >
+                Đóng
+              </button>
+            </div>
+
+            {!pendingTx.signatureVerified && (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Biên lai này có trạng thái <strong>Cảnh báo xác thực RSA</strong>. Hãy kiểm tra nhật ký trên chip vật lý trước khi quyết định có mở khóa lại thẻ hay không.
+                </span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitResolve} className="mt-4 space-y-4">
+              {resolveError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-3.5 py-2 text-xs font-medium text-[#991B1B]"
+                >
+                  {resolveError}
+                </p>
+              )}
+
+              <div>
+                <label
+                  htmlFor="resolve-reconciliation-note"
+                  className="mb-1.5 block text-xs font-semibold text-[#0F172A]"
+                >
+                  Ghi chú kết quả đối soát <span className="text-[#EF4444]">*</span>
+                </label>
+                <textarea
+                  id="resolve-reconciliation-note"
+                  rows={3}
+                  maxLength={300}
+                  value={resolveNote}
+                  disabled={resolving}
+                  onChange={(e) => {
+                    setResolveNote(e.target.value);
+                    setResolveError(null);
+                  }}
+                  placeholder="Ví dụ: Đã kiểm tra log EEPROM trên thẻ và phiếu thu tại quầy, khớp số dư thực tế."
+                  className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#00B5AD] focus:outline-none disabled:opacity-60"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#0F172A]">
+                <input
+                  type="checkbox"
+                  checked={resolveUnlockCard}
+                  disabled={resolving}
+                  onChange={(e) => setResolveUnlockCard(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] accent-[#00B5AD]"
+                />
+                <span>
+                  <strong className="block font-semibold">
+                    Mở khóa lại thẻ sau khi chốt đối soát
+                  </strong>
+                  <span className="text-[11px] text-[#64748B]">
+                    Thẻ chỉ được mở khóa nếu không còn giao dịch chờ đối soát nào khác. Bỏ chọn nếu cần giữ khóa để điều tra/thu hồi.
+                  </span>
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={resolving}
+                  onClick={() => setPendingTx(null)}
+                  className="inline-flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-white px-4 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC] disabled:opacity-60"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={resolving}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00B5AD] px-4 text-xs font-semibold text-white hover:bg-[#009B94] disabled:opacity-60"
+                >
+                  {resolving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Xác nhận chốt đối soát</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

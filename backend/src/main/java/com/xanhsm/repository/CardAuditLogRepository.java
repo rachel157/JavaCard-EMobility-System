@@ -4,7 +4,6 @@ import com.xanhsm.entity.CardAuditLog;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -13,6 +12,4 @@ public interface CardAuditLogRepository extends JpaRepository<CardAuditLog, Long
     List<CardAuditLog> findTop100ByOrderByCreatedAtDesc();
 
     Optional<CardAuditLog> findFirstByCardUidAndActionOrderByCreatedAtDesc(String cardUid, String action);
-
-    long countByCardUidAndActionAndCreatedAtGreaterThanEqual(String cardUid, String action, Instant since);
 }

@@ -22,4 +22,9 @@ public interface WalletTransactionRepository extends JpaRepository<WalletTransac
     @Query("SELECT COALESCE(SUM(t.amount), 0) FROM WalletTransaction t "
             + "WHERE t.actorStaffId = :staffId AND t.txType = 'TOPUP' AND t.txTimestamp >= :since")
     long sumTopUpByStaffSince(@Param("staffId") Long staffId, @Param("since") Instant since);
+
+    /** Số lần thẻ đã thực sự nhận thưởng Eco-Points (> 0 điểm) kể từ mốc thời gian (hạn mức thưởng/ngày). */
+    @Query("SELECT COUNT(t) FROM WalletTransaction t "
+            + "WHERE t.cardUid = :cardUid AND t.txType = 'ECO_REWARD' AND t.amount > 0 AND t.txTimestamp >= :since")
+    long countEcoRewardsSince(@Param("cardUid") String cardUid, @Param("since") Instant since);
 }

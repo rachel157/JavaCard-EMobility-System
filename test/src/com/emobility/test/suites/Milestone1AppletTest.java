@@ -74,8 +74,13 @@ public class Milestone1AppletTest {
         sim.selectApplet(AIDUtil.create(AID_HEX));
     }
 
-    /** issuer-sig = SHA1withRSA(cardUid(16) | ins | cmdData | nonce(16)), nonce lấy từ INS 0x06. */
+    /** issuer-sig = SHA1withRSA(cardUid(16) | ins | p1 | cmdData | nonce(16)), nonce lấy từ INS 0x06. */
     public static byte[] signAdminCmd(CardSimulator sim, KeyPair kp, byte[] cardUid, byte ins, byte[] cmdData) {
+        return signAdminCmd(sim, kp, cardUid, ins, (byte) 0, cmdData);
+    }
+
+    /** issuer-sig = SHA1withRSA(cardUid(16) | ins | p1 | cmdData | nonce(16)), nonce lấy từ INS 0x06. */
+    public static byte[] signAdminCmd(CardSimulator sim, KeyPair kp, byte[] cardUid, byte ins, byte p1, byte[] cmdData) {
         try {
             ResponseAPDU ch = sim.transmitCommand(new CommandAPDU(0x80, 0x06, 0, 0, 256));
             if (ch.getSW() != 0x9000) {
@@ -85,6 +90,7 @@ public class Milestone1AppletTest {
             ByteArrayOutputStream payload = new ByteArrayOutputStream();
             payload.write(cardUid, 0, 16);
             payload.write(ins);
+            payload.write(p1);
             if (cmdData != null && cmdData.length > 0) {
                 payload.write(cmdData, 0, cmdData.length);
             }
@@ -98,21 +104,27 @@ public class Milestone1AppletTest {
         }
     }
 
-    /** cmdData || issuer-sig. */
+    /** cmdData || issuer-sig (p1 = 0). */
     public static byte[] signed(CardSimulator sim, KeyPair kp, byte[] cardUid, byte ins, byte[] cmdData) {
-        byte[] sig = signAdminCmd(sim, kp, cardUid, ins, cmdData);
+        return signed(sim, kp, cardUid, ins, (byte) 0, cmdData);
+    }
+
+    /** cmdData || issuer-sig với p1 tường minh. */
+    public static byte[] signed(CardSimulator sim, KeyPair kp, byte[] cardUid, byte ins, byte p1, byte[] cmdData) {
+        byte[] sig = signAdminCmd(sim, kp, cardUid, ins, p1, cmdData);
         byte[] out = new byte[cmdData.length + sig.length];
         System.arraycopy(cmdData, 0, out, 0, cmdData.length);
         System.arraycopy(sig, 0, out, cmdData.length, sig.length);
         return out;
     }
 
-    /** ISSUE_CARD payload: [tier]([uid16]) + issuer-sig tính với cardUid = 16 byte 0x00. */
+    /** ISSUE_CARD payload: [tier]([uid16]) + issuer-sig tính với cardUid = 16 byte 0x00 và P1 = 0/1. */
     public static byte[] packIssue(CardSimulator sim, KeyPair kp, int tier, byte[] explicitUid) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(tier & 0xFF);
         if (explicitUid != null) out.write(explicitUid, 0, explicitUid.length);
-        return signed(sim, kp, ZERO_UID, (byte) 0x02, out.toByteArray());
+        byte p1 = (byte) (explicitUid != null ? 0x01 : 0x00);
+        return signed(sim, kp, ZERO_UID, (byte) 0x02, p1, out.toByteArray());
     }
 
     public static byte[] issueCard(CardSimulator sim, int tier) {

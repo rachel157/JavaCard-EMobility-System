@@ -148,6 +148,15 @@ public class StaffController {
                 .body(avatar);
     }
 
+    @PostMapping(value = "/cards/{cardUid}/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<Map<String, Object>> uploadCardAvatar(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String cardUid,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.ok(staffCardService.uploadCardAvatar(principal, cardUid, file));
+    }
+
     @PostMapping("/issue")
     public ApiResponse<Map<String, Object>> issueCard(
             @AuthenticationPrincipal StaffPrincipal principal,

@@ -4,6 +4,7 @@ import com.xanhsm.common.FieldValidationException;
 import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.CreateStaffRequest;
 import com.xanhsm.dto.ResetStaffPasswordRequest;
+import com.xanhsm.dto.ResolveReconciliationRequest;
 import com.xanhsm.dto.TransferStationRequest;
 import com.xanhsm.dto.UpdateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
@@ -63,7 +64,9 @@ public class AdminService {
             "RESET_STAFF_PASSWORD",
             "LOCK_CARD",
             "DELETE_CARD",
-            "UPDATE_STAFF_STATUS"
+            "UPDATE_STAFF_STATUS",
+            "RECONCILIATION_REQUIRED",
+            "RECONCILIATION_RESOLVED"
     );
 
     private final StationRepository stationRepository;
@@ -1032,6 +1035,7 @@ public class AdminService {
 
         long verifiedCount = 0;
         long failedCount = 0;
+        long pendingCount = 0;
         long totalTopup = 0;
         long totalPaid = 0;
         long totalRedeem = 0;
@@ -1040,6 +1044,9 @@ public class AdminService {
         for (WalletTransaction tx : rows) {
             if (tx.isSignatureVerified()) verifiedCount++;
             else failedCount++;
+            if (ReconciliationService.STATUS_PENDING.equalsIgnoreCase(tx.getStatus())) {
+                pendingCount++;
+            }
 
             if ("TOPUP".equalsIgnoreCase(tx.getTxType())) totalTopup += tx.getAmount();
             else if ("PAY_RENTAL".equalsIgnoreCase(tx.getTxType())) totalPaid += tx.getAmount();
@@ -1070,6 +1077,7 @@ public class AdminService {
         summary.put("totalCount", rows.size());
         summary.put("verifiedCount", verifiedCount);
         summary.put("failedCount", failedCount);
+        summary.put("pendingCount", pendingCount);
         summary.put("totalTopup", totalTopup);
         summary.put("totalPaid", totalPaid);
         summary.put("totalRedeem", totalRedeem);
@@ -1078,6 +1086,76 @@ public class AdminService {
         result.put("summary", summary);
         result.put("transactions", txDtos);
         return result;
+    }
+
+    @Transactional
+    public Map<String, Object> resolveWalletReconciliation(
+            StaffPrincipal principal,
+            Long txId,
+            ResolveReconciliationRequest req
+    ) {
+        String note = req != null ? trim(req.note()) : "";
+        Map<String, String> errors = new LinkedHashMap<>();
+        if (note.length() < 3) {
+            errors.put("note", "Vui lòng nhập ghi chú kết quả đối soát (tối thiểu 3 ký tự).");
+        } else if (note.length() > 300) {
+            errors.put("note", "Ghi chú đối soát tối đa 300 ký tự.");
+        }
+        ValidationRules.throwIfErrors(errors);
+
+        WalletTransaction tx = walletTransactionRepository.findById(txId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy giao dịch cần đối soát."));
+
+        if (!ReconciliationService.STATUS_PENDING.equalsIgnoreCase(tx.getStatus())) {
+            throw new IllegalStateException("Giao dịch này không ở trạng thái chờ đối soát.");
+        }
+
+        tx.setStatus(ReconciliationService.STATUS_RESOLVED);
+        walletTransactionRepository.saveAndFlush(tx);
+
+        boolean remainingPending = walletTransactionRepository.existsByCardUidAndStatus(
+                tx.getCardUid(), ReconciliationService.STATUS_PENDING);
+
+        Card card = cardRepository.findByCardUid(tx.getCardUid()).orElse(null);
+        boolean requestUnlock = req != null && Boolean.TRUE.equals(req.unlockCard());
+        boolean cardUnlocked = false;
+        if (requestUnlock && !remainingPending && card != null && "LOCKED".equalsIgnoreCase(card.getStatus())) {
+            card.setStatus("ACTIVE");
+            cardRepository.save(card);
+            cardUnlocked = true;
+        }
+        String cardStatus = card != null ? card.getStatus() : null;
+
+        writeAuditLog(
+                tx.getCardUid(),
+                principal,
+                "RECONCILIATION_RESOLVED",
+                "Chốt đối soát " + tx.getTxType() + " TX #" + tx.getTxCounter()
+                        + " (GD #" + tx.getId() + ", RSA: "
+                        + (tx.isSignatureVerified() ? "Hợp lệ" : "Cảnh báo")
+                        + "): " + note
+                        + (cardUnlocked
+                                ? " — đã mở khóa lại thẻ."
+                                : (remainingPending
+                                        ? " — giữ khóa thẻ do còn giao dịch chờ đối soát khác."
+                                        : " — giữ nguyên trạng thái thẻ."))
+        );
+
+        Map<String, Object> txDto = new LinkedHashMap<>();
+        txDto.put("id", tx.getId());
+        txDto.put("cardUid", tx.getCardUid());
+        txDto.put("txType", tx.getTxType());
+        txDto.put("txCounter", tx.getTxCounter());
+        txDto.put("status", tx.getStatus());
+        txDto.put("signatureVerified", tx.isSignatureVerified());
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("transaction", txDto);
+        out.put("cardUid", tx.getCardUid());
+        out.put("cardStatus", cardStatus);
+        out.put("cardUnlocked", cardUnlocked);
+        out.put("remainingPending", remainingPending);
+        return out;
     }
 
     @Transactional(readOnly = true)

@@ -4,6 +4,7 @@ import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.CreateStaffRequest;
 import com.xanhsm.dto.ResetPukRequest;
 import com.xanhsm.dto.ResetStaffPasswordRequest;
+import com.xanhsm.dto.ResolveReconciliationRequest;
 import com.xanhsm.dto.TransferStationRequest;
 import com.xanhsm.dto.UpdateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
@@ -221,6 +222,15 @@ public class AdminController {
             @RequestParam(required = false) String to
     ) {
         return ApiResponse.ok(adminService.getWalletTransactionsAudit(q, txType, verified, from, to));
+    }
+
+    @PostMapping("/wallet-transactions/{id}/resolve")
+    public ApiResponse<Map<String, Object>> resolveWalletReconciliation(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable Long id,
+            @RequestBody(required = false) ResolveReconciliationRequest request
+    ) {
+        return ApiResponse.ok(adminService.resolveWalletReconciliation(principal, id, request));
     }
 
     @GetMapping("/security-center")

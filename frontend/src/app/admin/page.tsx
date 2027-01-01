@@ -55,6 +55,7 @@ import type {
   AuditLogItem,
   BatteryItem,
   IssuedCardRecord,
+  ResolveReconciliationResult,
   StaffAccountItem,
   StaffUser,
   StationItem,
@@ -559,6 +560,36 @@ export default function AdminPortalPage() {
     showToast("success", `Đã cấp lại mã PUK mới cho thẻ ${res.cardUid} (chỉ hiển thị 1 lần).`);
   }
 
+  async function handleResolveReconciliation(
+    txId: number,
+    note: string,
+    unlockCard: boolean
+  ) {
+    const res = await apiRequest<ResolveReconciliationResult>(
+      "admin",
+      "POST",
+      `/api/admin/wallet-transactions/${txId}/resolve`,
+      { note, unlockCard }
+    );
+    await refreshAdminResources(true);
+    if (res.cardUnlocked) {
+      showToast(
+        "success",
+        `Đã chốt đối soát GD #${res.transaction.txCounter} và mở khóa lại thẻ ${res.cardUid}.`
+      );
+    } else if (res.remainingPending) {
+      showToast(
+        "info",
+        `Đã chốt đối soát GD #${res.transaction.txCounter}. Thẻ ${res.cardUid} vẫn đang khóa vì còn giao dịch chờ đối soát khác.`
+      );
+    } else {
+      showToast(
+        "success",
+        `Đã chốt đối soát GD #${res.transaction.txCounter} cho thẻ ${res.cardUid} (giữ nguyên trạng thái thẻ).`
+      );
+    }
+  }
+
   async function handleToggleStaffStatus(id: number, active: boolean) {
     try {
       await apiRequest<StaffAccountItem>(
@@ -850,6 +881,7 @@ export default function AdminPortalPage() {
             walletLoading={walletLoading}
             walletFilter={walletFilter}
             onWalletFilterChange={handleWalletFilterChange}
+            onResolveReconciliation={handleResolveReconciliation}
           />
         )}
       </main>

@@ -33,8 +33,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -76,6 +78,8 @@ public class StaffCardService {
     private final SecurityAuditService securityAuditService;
     private final PukUnblockThrottleService pukThrottle;
     private final PiiCryptoService piiCrypto;
+    private final AvatarImageService avatarImageService;
+    private final AvatarStorageService avatarStorageService;
     private final long staffMaxTopUpPerTx;
     private final long staffMaxTopUpPerDay;
     private final long adminMaxTopUpPerTx;
@@ -99,6 +103,8 @@ public class StaffCardService {
             SecurityAuditService securityAuditService,
             PukUnblockThrottleService pukThrottle,
             PiiCryptoService piiCrypto,
+            AvatarImageService avatarImageService,
+            AvatarStorageService avatarStorageService,
             @Value("${xanhsm.topup.staff-max-per-tx:5000000}") long staffMaxTopUpPerTx,
             @Value("${xanhsm.topup.staff-max-per-day:20000000}") long staffMaxTopUpPerDay,
             @Value("${xanhsm.topup.admin-max-per-tx:50000000}") long adminMaxTopUpPerTx
@@ -121,6 +127,8 @@ public class StaffCardService {
         this.securityAuditService = securityAuditService;
         this.pukThrottle = pukThrottle;
         this.piiCrypto = piiCrypto;
+        this.avatarImageService = avatarImageService;
+        this.avatarStorageService = avatarStorageService;
         this.staffMaxTopUpPerTx = staffMaxTopUpPerTx;
         this.staffMaxTopUpPerDay = staffMaxTopUpPerDay;
         this.adminMaxTopUpPerTx = adminMaxTopUpPerTx;
@@ -216,6 +224,55 @@ public class StaffCardService {
         assertCardInStaffScope(principal, card);
         byte[] bytes = card.getCustomer().getAvatarBytes();
         return (bytes == null || bytes.length == 0) ? null : bytes;
+    }
+
+    @Transactional
+    public Map<String, Object> uploadCardAvatar(StaffPrincipal principal, String cardUid, MultipartFile file) {
+        Card card = findCardForStaff(principal, cardUid);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ đã bị thu hồi/xóa, không thể cập nhật ảnh đại diện.");
+        }
+
+        AvatarImageService.ProcessedAvatar processed = avatarImageService.processForChipAndCloud(file);
+        Customer customer = card.getCustomer();
+        String oldAvatarUrl = customer.getAvatarUrl();
+
+        String newAvatarUrl = null;
+        if (avatarStorageService.isEnabled()) {
+            newAvatarUrl = avatarStorageService.uploadAvatar(
+                    "avatars/customers/" + customer.getId(),
+                    processed.cloudBytes()
+            );
+        }
+
+        try {
+            customer.setAvatarBytes(processed.chipBytes());
+            customer.setAvatarUrl(newAvatarUrl);
+            customer.setUpdatedAt(Instant.now());
+            customerRepository.saveAndFlush(customer);
+        } catch (RuntimeException ex) {
+            if (newAvatarUrl != null) {
+                avatarStorageService.deleteByUrl(newAvatarUrl);
+            }
+            throw ex;
+        }
+
+        if (oldAvatarUrl != null && !oldAvatarUrl.equals(newAvatarUrl)) {
+            avatarStorageService.deleteByUrl(oldAvatarUrl);
+        }
+
+        writeAuditLog(
+                card.getCardUid(),
+                principal,
+                "UPDATE_AVATAR",
+                "Cập nhật ảnh đại diện hồ sơ cho thẻ " + card.getCardUid()
+                        + " (tự đồng bộ xuống chip khi khách tạo PIN)"
+        );
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
     }
 
     @Transactional
@@ -339,7 +396,7 @@ public class StaffCardService {
                         "Thẻ còn số dư %,d đ và %,d điểm Eco-Points. Cần tất toán/hoàn tiền cho khách trước khi ghi đè thẻ.",
                         oldCard.getWalletBalance(), oldCard.getEcoPoints()));
             }
-            if (walletTransactionRepository.existsByCardUidAndStatus(oldCardUid, "PENDING_RECONCILIATION")) {
+            if (walletTransactionRepository.existsByCardUidAndStatus(oldCardUid, ReconciliationService.STATUS_PENDING)) {
                 throw new IllegalStateException("Thẻ còn giao dịch chờ đối soát. Cần xử lý đối soát trước khi ghi đè thẻ.");
             }
         }
@@ -601,6 +658,10 @@ public class StaffCardService {
         if (!STATUS_LOCKED.equalsIgnoreCase(card.getStatus())) {
             throw new IllegalStateException("Thẻ này không ở trạng thái bị khóa.");
         }
+        if (walletTransactionRepository.existsByCardUidAndStatus(card.getCardUid(), ReconciliationService.STATUS_PENDING)) {
+            throw new IllegalStateException(
+                    "Thẻ đang có giao dịch chờ đối soát. Cần Quản trị viên chốt đối soát trước khi mở khóa thẻ.");
+        }
 
         card.setStatus(STATUS_ACTIVE);
         cardRepository.save(card);
@@ -624,13 +685,26 @@ public class StaffCardService {
                 || vehicleRepository.existsByCurrentCardUid(card.getCardUid())) {
             throw new IllegalStateException("Không thể xóa thẻ đang có giao dịch thuê xe chưa hoàn tất.");
         }
+        if (walletTransactionRepository.existsByCardUidAndStatus(card.getCardUid(), ReconciliationService.STATUS_PENDING)) {
+            throw new IllegalStateException(
+                    "Thẻ đang có giao dịch chờ đối soát. Cần Quản trị viên xử lý đối soát trước khi thu hồi/xóa thẻ.");
+        }
+        if (!isAdmin(principal) && (card.getWalletBalance() > 0 || card.getEcoPoints() > 0)) {
+            throw new IllegalStateException(String.format(
+                    "Thẻ còn số dư %,d đ và %,d điểm Eco-Points. Vui lòng liên hệ Quản trị viên để tất toán trước khi thu hồi thẻ.",
+                    card.getWalletBalance(), card.getEcoPoints()));
+        }
 
         card.setStatus(STATUS_DELETED);
         cardRepository.save(card);
         cardGateway.removeVirtualCardByUid(card.getCardUid());
 
+        String settlementNote = (card.getWalletBalance() > 0 || card.getEcoPoints() > 0)
+                ? String.format(" (Admin tất toán số dư ví %,d đ, %,d Eco-Points)",
+                        card.getWalletBalance(), card.getEcoPoints())
+                : "";
         writeAuditLog(card.getCardUid(), principal, "DELETE_CARD",
-                "Thu hồi thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName());
+                "Thu hồi thẻ " + card.getCardUid() + " của " + card.getCustomer().getFullName() + settlementNote);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("state", kioskService.buildState(ADMIN_SIDE));
@@ -735,6 +809,8 @@ public class StaffCardService {
         if (card.getPublicKey() == null || card.getPublicKey().isBlank()) {
             throw new IllegalStateException(KioskService.ERR_NO_PUBLIC_KEY);
         }
+        // Xác thực thẻ bằng thử thách RSA trước khi gửi INS_TOPUP (chống thẻ giả mạo UID đầu độc DB / khóa thẻ thật)
+        cardGateway.verifyCardChallenge(ADMIN_SIDE, card.getCardUid(), card.getPublicKey());
         enforceTopUpLimits(principal, cardUid, amount);
 
         long tsSec = java.time.Instant.now().getEpochSecond();
@@ -750,7 +826,7 @@ public class StaffCardService {
         Long txStationId = card.getStation() != null ? card.getStation().getId() : null;
 
         // B1-9: chip đã cộng tiền — lỗi xác minh/ghi DB phía sau phải để lại bản ghi đối soát + khóa thẻ
-        java.util.concurrent.atomic.AtomicReference<String> reconReason = reconciliationService.armAfterChipCommit(
+        ReconciliationService.ArmHandle recon = reconciliationService.armAfterChipCommit(
                 new ReconciliationService.ChipCommit(cardUid, "TOPUP", txCounter, amount, balanceBefore, newBalance,
                         null, java.time.Instant.ofEpochSecond(tsSec), CardGatewayService.toHex(nonce), sigBase64,
                         txStationId, principal.id(), principal.role()));
@@ -759,9 +835,10 @@ public class StaffCardService {
                 card.getPublicKey(), cardUid, (byte) 0x01, txCounter, amount, newBalance, tsSec, nonce, sigBytes
         );
         if (!verified) {
-            reconReason.set("Xác thực biên lai nạp tiền thất bại");
+            recon.setReason("Xác thực biên lai nạp tiền thất bại");
             throw new IllegalStateException("Xác thực giao dịch nạp tiền thất bại! Thẻ đã được tạm khóa để đối soát.");
         }
+        recon.markSignatureVerified();
 
         card.setWalletBalance(newBalance);
         card.setTxCounter(txCounter);
@@ -1016,7 +1093,8 @@ public class StaffCardService {
         m.put("pinLocked", card.isPinLocked());
         m.put("pinTries", (int) card.getPinTries());
         boolean hasAvatar = card.isHasAvatar()
-                || (customer.getAvatarUrl() != null && !customer.getAvatarUrl().isBlank());
+                || (customer.getAvatarUrl() != null && !customer.getAvatarUrl().isBlank())
+                || (customer.getAvatarBytes() != null && customer.getAvatarBytes().length > 0);
         m.put("hasAvatar", hasAvatar);
         m.put("avatarUrl", customer.getAvatarUrl());
         m.put("walletBalance", card.getWalletBalance());

@@ -587,14 +587,14 @@ public class CardGatewayService {
 
     /**
      * Gửi một lệnh có issuer-sig theo hợp đồng applet:
-     * nonce mới (INS 0x06) → chữ ký Issuer trên {@code uid(16) ‖ INS ‖ cmdData ‖ nonce(16)} → APDU {@code cmdData ‖ sig(128)}.
+     * nonce mới (INS 0x06) → chữ ký Issuer trên {@code uid(16) ‖ INS ‖ P1 ‖ cmdData ‖ nonce(16)} → APDU {@code cmdData ‖ sig(128)}.
      * Với ISSUE (0x02) {@code zeroUid=true}: uid = 16 byte 0x00. Mỗi lệnh dùng một nonce riêng (thẻ hủy nonce khi kiểm tra).
      */
     private byte[] sendIssuerSigned(String side, int ins, int p1, byte[] cmdData, boolean zeroUid, boolean expectData) {
         byte[] uid = zeroUid ? new byte[16] : readCurrentCardUidBytes(side);
         byte[] nonce = getAdminChallenge(side);
         byte[] data = cmdData == null ? new byte[0] : cmdData;
-        byte[] sig = issuerKeyService.signAdminCommand(uid, (byte) ins, data, nonce);
+        byte[] sig = issuerKeyService.signAdminCommand(uid, (byte) ins, (byte) p1, data, nonce);
         byte[] payload = new byte[data.length + sig.length];
         System.arraycopy(data, 0, payload, 0, data.length);
         System.arraycopy(sig, 0, payload, data.length, sig.length);

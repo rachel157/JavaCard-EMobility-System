@@ -63,6 +63,7 @@ class CardProtocolHardeningIntegrationTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private CardGatewayService cardGatewayService;
+    @Autowired private com.xanhsm.service.IssuerKeyService issuerKeyService;
     @Autowired private CardRepository cardRepository;
     @Autowired private CustomerRepository customerRepository;
     @Autowired private RentalSessionRepository rentalSessionRepository;
@@ -338,6 +339,59 @@ class CardProtocolHardeningIntegrationTest {
         assertThat(cardGatewayService.getRentalState("customer").get("renting")).isEqualTo(false);
     }
 
+    @Test
+    void swapBatteryP1TamperingIsRejectedByChip() throws Exception {
+        Cookie admin = login("admin", "Admin@123");
+        String cardUid = issueViaStaff(admin, "Trần Chống Sửa Tham Số", "001098700004");
+        topUp(admin, 50_000).andExpect(status().isOk());
+        moveCard(admin, cardUid, "admin", "customer");
+        mockMvc.perform(post("/api/pin/create").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"" + PIN + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/verify").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"" + PIN + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/rental/rent").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"vehicleId\":\"EV-HN-001\",\"batterySerial\":\"BAT-2026-0001\"}"))
+                .andExpect(status().isOk());
+
+        // Ký SWAP với P1=1 (tắt thưởng Eco-Points) bằng IssuerKeyService thật, rồi đảo byte P1 -> 0 trước khi gửi thẻ
+        byte[] nonce = cardGatewayService.transmitRawChecked("customer", new CommandAPDU(0x80, 0x06, 0, 0, 256).getBytes());
+        byte[] oldB = "BAT-2026-0001".getBytes(StandardCharsets.UTF_8);
+        byte[] newB = "BAT-CAB-0001".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream cmdData = new ByteArrayOutputStream();
+        cmdData.write(oldB.length);
+        cmdData.write(oldB, 0, oldB.length);
+        cmdData.write(newB.length);
+        cmdData.write(newB, 0, newB.length);
+        cmdData.write(40);
+        byte[] tsBytes = new byte[4];
+        putU32(tsBytes, 0, Instant.now().getEpochSecond());
+        cmdData.write(tsBytes, 0, 4);
+        cmdData.write(CardGatewayService.generateNonce8(), 0, 8);
+        byte[] data = cmdData.toByteArray();
+        byte[] sigForP1Suppress = issuerKeyService.signAdminCommand(uid16(cardUid), (byte) 0x32, (byte) 0x01, data, nonce);
+        byte[] payload = new byte[data.length + sigForP1Suppress.length];
+        System.arraycopy(data, 0, payload, 0, data.length);
+        System.arraycopy(sigForP1Suppress, 0, payload, data.length, sigForP1Suppress.length);
+
+        byte[] tamperedApdu = new CommandAPDU(0x80, 0x32, 0x00, 0x00, payload, 256).getBytes();
+        assertThatThrownBy(() -> cardGatewayService.transmitRawChecked("customer", tamperedApdu))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("chữ ký Issuer");
+        assertThat(cardGatewayService.getCardStatus("customer").get("ecoPoints")).isEqualTo(0L);
+        assertThat(cardGatewayService.getRentalState("customer").get("batterySerial")).isEqualTo("BAT-2026-0001");
+
+        // Gửi hợp lệ qua CardGatewayService với allowReward=false (P1=1): đổi pin thành công, 0 Eco-Points
+        var swapRes = cardGatewayService.swapBattery(
+                "customer", "BAT-2026-0001", "BAT-CAB-0001", 40,
+                Instant.now().getEpochSecond(), CardGatewayService.generateNonce8(), false);
+        assertThat(swapRes.get("earnedPoints")).isEqualTo(0L);
+        assertThat(swapRes.get("ecoPoints")).isEqualTo(0L);
+        assertThat(cardGatewayService.lastIssuerSignedApdu("customer")[2]).isEqualTo((byte) 0x01);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private String issueViaStaff(Cookie admin, String fullName, String idNumber) throws Exception {
@@ -375,7 +429,7 @@ class CardProtocolHardeningIntegrationTest {
         return result.getResponse().getCookie("xanhsm_token");
     }
 
-    /** 0x06 → command signed with a foreign issuer key over uid ‖ INS ‖ data ‖ nonce. */
+    /** 0x06 → command signed with a foreign issuer key over uid ‖ INS ‖ P1 ‖ data ‖ nonce. */
     private void foreignSigned(String side, KeyPair kp, byte[] uid16, int ins, int p1, byte[] data, boolean le)
             throws Exception {
         byte[] nonce = cardGatewayService.transmitRawChecked(side, new CommandAPDU(0x80, 0x06, 0, 0, 256).getBytes());
@@ -383,6 +437,7 @@ class CardProtocolHardeningIntegrationTest {
         s.initSign(kp.getPrivate());
         s.update(uid16);
         s.update((byte) ins);
+        s.update((byte) p1);
         s.update(data);
         s.update(nonce);
         byte[] sig = s.sign();

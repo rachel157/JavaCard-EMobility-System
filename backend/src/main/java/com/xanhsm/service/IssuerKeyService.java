@@ -24,7 +24,7 @@ import java.util.Map;
  * Quản lý cặp khóa RSA-1024 của Hệ thống phát hành Xanh-SM (Issuer Keypair).
  * - Public Key được nạp xuống EEPROM của thẻ MỘT lần duy nhất (INS 0x07, chỉ khi GET_STATUS báo chưa có khóa).
  * - Private Key chỉ nằm trên Server (lưu mã hóa AES-256-GCM trong bảng system_keys), dùng để ký
- *   {@code uid(16) ‖ INS ‖ cmdData ‖ nonce(16)} cho mọi lệnh có issuer-sig: ISSUE (uid = 16 byte 0x00), WIPE,
+ *   {@code uid(16) ‖ INS ‖ P1 ‖ cmdData ‖ nonce(16)} cho mọi lệnh có issuer-sig: ISSUE (uid = 16 byte 0x00), WIPE,
  *   UNBLOCK_PIN, SET_TIER, TOPUP, RENT, SWAP, RETURN, REDEEM. Nonce lấy mới từ INS 0x06 cho từng lệnh (dùng một lần).
  */
 @Service
@@ -90,11 +90,12 @@ public class IssuerKeyService {
         return out.toByteArray();
     }
 
-    public byte[] signAdminCommand(byte[] cardUid16, byte ins, byte[] cmdData, byte[] cardNonce16) {
+    public byte[] signAdminCommand(byte[] cardUid16, byte ins, byte p1, byte[] cmdData, byte[] cardNonce16) {
         try {
             ByteArrayOutputStream payload = new ByteArrayOutputStream(64);
             payload.write(cardUid16, 0, 16);
             payload.write(ins);
+            payload.write(p1);
             if (cmdData != null && cmdData.length > 0) {
                 payload.write(cmdData, 0, cmdData.length);
             }
