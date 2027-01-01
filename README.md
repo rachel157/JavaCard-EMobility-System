@@ -146,7 +146,7 @@ Script sẽ:
 
 Sau khi khởi động:
 - **Trạm Khách Hàng:** `http://localhost:3000/`
-- **App Khách Hàng:** `http://localhost:3000/app` (`0901000001` / `Customer@123`, hoặc kích hoạt tài khoản mới bằng `KH-CG-0003` + CCCD `001200001003` + mã `XSMDEV2345`)
+- **App Khách Hàng:** `http://localhost:3000/app` (`0901000001` / `Customer@123`, hoặc kích hoạt tài khoản mới bằng `KH-CG-0003` + CCCD `001200001033` + mã `XSMDEV2345`)
 - **Quầy Nhân Viên:** `http://localhost:3000/staff` (`nhanvien` / `Staff@123` tại Cầu Giấy; `nhanvien_hk`, `nhanvien_md`, `nhanvien_dd`, `nhanvien_ht` tại 4 trạm còn lại)
 - **Cổng Quản Trị Viên:** `http://localhost:3000/admin` (`admin` / `Admin@123`, dev — sẵn 2 giao dịch `PENDING_RECONCILIATION` để thử luồng chốt đối soát)
 - **4 thẻ ảo `jCardSim` sống nạp sẵn (dev, bật/tắt qua `DEMO_SEED_ENABLED`):**

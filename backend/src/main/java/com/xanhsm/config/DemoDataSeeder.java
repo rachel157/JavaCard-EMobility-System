@@ -185,8 +185,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                 "0901000001", "minhanh@xanhsm.test", customerHash, null, av1);
         Customer c2 = ensureCustomer("KH-CG-0002", "Phạm Gia Bảo", "25/09/1995", "001095001002",
                 "0901000002", "giabao@xanhsm.test", customerHash, null, av2);
-        // Khách chưa kích hoạt App -> lưu mã kích hoạt dùng 1 lần XSMDEV2345 (10 ký tự hợp lệ theo regex FE/BE)
-        Customer c3 = ensureCustomer("KH-CG-0003", "Lê Thu Hà", "03/11/2000", "001200001003",
+        // Khách chưa kích hoạt App -> CCCD riêng biệt (001200001033) để không trùng dữ liệu seed cũ,
+        // luôn có mã kích hoạt dùng 1 lần XSMDEV2345 (10 ký tự hợp lệ theo regex FE/BE)
+        Customer c3 = ensureCustomer("KH-CG-0003", "Lê Thu Hà", "03/11/2000", "001200001033",
                 null, null, null, DEMO_ACTIVATION_CODE, av3);
         Customer c4 = ensureCustomer("KH-CG-0004", "Trần Quốc Dũng", "14/03/1997", "001097001004",
                 "0901000004", "quocdung@xanhsm.test", customerHash, null, av4);
@@ -234,105 +235,142 @@ public class DemoDataSeeder implements ApplicationRunner {
             }
         });
 
-        // 6. Lịch sử 10 chuyến đi chuẩn cước 400đ/phút (8 COMPLETED + 2 ACTIVE) khi bảng trống
-        if (rentalSessionRepository.count() == 0) {
-            Instant twoDaysAgo = now.minus(2, ChronoUnit.DAYS);
+        // 6. Lịch sử 10 chuyến đi chuẩn cước 400đ/phút (idempotent theo từng thẻ demo — chạy tốt cả trên DB có dữ liệu cũ)
+        Instant twoDaysAgo = now.minus(2, ChronoUnit.DAYS);
+        if (!rentalSessionRepository.existsByCardUid(card1.getCardUid())) {
             createCompletedTrip(c1, card1, "EV-HN-001", "BAT-2026-0001", stCg, stCg,
                     twoDaysAgo.minus(30, ChronoUnit.MINUTES), 25, (short) 2, (short) 40);
             createCompletedTrip(c1, card1, "EV-HN-001", "BAT-2026-0001", stCg, stHk,
                     now.minus(5, ChronoUnit.DAYS), 45, (short) 2, (short) 40);
             createCompletedTrip(c1, card1, "EV-HN-005", "BAT-2026-0005", stHk, stCg,
                     now.minus(4, ChronoUnit.DAYS), 30, (short) 2, (short) 40);
+        }
+        if (!rentalSessionRepository.existsByCardUid(card2.getCardUid())) {
             createCompletedTrip(c2, card2, "EV-HN-003", "BAT-2026-0003", stCg, stMd,
                     now.minus(3, ChronoUnit.DAYS), 40, (short) 1, (short) 20);
+            createActiveTrip(c2, card2, "EV-HN-002", "BAT-2026-0002", stCg, activeRent2At);
+        }
+        if (!rentalSessionRepository.existsByCardUid(card7HkRent.getCardUid())) {
             createCompletedTrip(c7, card7HkRent, "EV-HN-005", "BAT-2026-0005", stHk, stHt,
                     now.minus(2, ChronoUnit.DAYS).minus(4, ChronoUnit.HOURS), 35, (short) 2, (short) 40);
-            createCompletedTrip(c8, card8Md, "EV-HN-007", "BAT-2026-0007", stMd, stMd,
-                    now.minus(1, ChronoUnit.DAYS).minus(5, ChronoUnit.HOURS), 28, (short) 0, (short) 0);
-            createCompletedTrip(c9, card9Dd, "EV-HN-009", "BAT-2026-0009", stDd, stHk,
-                    now.minus(1, ChronoUnit.DAYS).minus(2, ChronoUnit.HOURS), 25, (short) 1, (short) 20);
-            createCompletedTrip(c4, card4, "EV-HN-010", "BAT-2026-0010", stHt, stCg,
-                    now.minus(14, ChronoUnit.HOURS), 20, (short) 1, (short) 20);
-
-            createActiveTrip(c2, card2, "EV-HN-002", "BAT-2026-0002", stCg, activeRent2At);
             createActiveTrip(c7, card7HkRent, "EV-HN-006", "BAT-2026-0006", stHk, activeRentHkAt);
         }
+        if (!rentalSessionRepository.existsByCardUid(card8Md.getCardUid())) {
+            createCompletedTrip(c8, card8Md, "EV-HN-007", "BAT-2026-0007", stMd, stMd,
+                    now.minus(1, ChronoUnit.DAYS).minus(5, ChronoUnit.HOURS), 28, (short) 0, (short) 0);
+        }
+        if (!rentalSessionRepository.existsByCardUid(card9Dd.getCardUid())) {
+            createCompletedTrip(c9, card9Dd, "EV-HN-009", "BAT-2026-0009", stDd, stHk,
+                    now.minus(1, ChronoUnit.DAYS).minus(2, ChronoUnit.HOURS), 25, (short) 1, (short) 20);
+        }
+        if (!rentalSessionRepository.existsByCardUid(card4.getCardUid())) {
+            createCompletedTrip(c4, card4, "EV-HN-010", "BAT-2026-0010", stHt, stCg,
+                    now.minus(14, ChronoUnit.HOURS), 20, (short) 1, (short) 20);
+        }
 
-        // 7. Sổ đối soát giao dịch ví (chỉ seed khi trống): 8 GD ký RSA thật từ thẻ sống + 5 GD minh họa đối soát
-        if (walletTransactionRepository.count() == 0) {
-            for (WalletTransaction tx : liveSignedTxs) {
-                walletTransactionRepository.save(tx);
+        // 7. Sổ đối soát giao dịch ví (idempotent theo từng thẻ demo — luôn nạp đủ đối soát ngay cả trên DB đã có dữ liệu cũ)
+        Map<String, List<WalletTransaction>> liveTxByCard = new java.util.LinkedHashMap<>();
+        for (WalletTransaction tx : liveSignedTxs) {
+            liveTxByCard.computeIfAbsent(tx.getCardUid(), k -> new ArrayList<>()).add(tx);
+        }
+        for (Map.Entry<String, List<WalletTransaction>> entry : liveTxByCard.entrySet()) {
+            if (!walletTransactionRepository.existsByCardUid(entry.getKey())) {
+                walletTransactionRepository.saveAll(entry.getValue());
             }
-            // Giao dịch thường hoàn tất trên các trạm vệ tinh
+        }
+        // Trường hợp slot thẻ ảo đã được nạp sẵn trong JVM nhưng bảng wallet_transactions vừa được làm trống
+        if (!walletTransactionRepository.existsByCardUid(card1.getCardUid())) {
+            saveDemoWalletTx(card1, stCg, staffCg, "TOPUP", 1L, 120_000, 0L, 120_000L,
+                    twoDaysAgo.minus(2, ChronoUnit.HOURS), true, ReconciliationService.STATUS_COMPLETED);
+            saveDemoWalletTx(card1, stCg, null, KioskService.TX_TYPE_ECO_REWARD, 2L, 10, 0L, 10L,
+                    twoDaysAgo.minus(22, ChronoUnit.MINUTES), true, ReconciliationService.STATUS_COMPLETED);
+            saveDemoWalletTx(card1, stCg, null, "PAY_RENTAL", 4L, 6_000, 120_000L, 114_000L,
+                    twoDaysAgo.minus(5, ChronoUnit.MINUTES), true, ReconciliationService.STATUS_COMPLETED);
+            saveDemoWalletTx(card1, stCg, null, "REDEEM_ECO", 5L, 5_000, 114_000L, 119_000L,
+                    twoDaysAgo.minus(3, ChronoUnit.MINUTES), true, ReconciliationService.STATUS_COMPLETED);
+        }
+        if (!walletTransactionRepository.existsByCardUid(card2.getCardUid())) {
+            saveDemoWalletTx(card2, stCg, staffCg, "TOPUP", 1L, 80_000, 0L, 80_000L,
+                    now.minus(1, ChronoUnit.DAYS), true, ReconciliationService.STATUS_COMPLETED);
+        }
+        if (!walletTransactionRepository.existsByCardUid(card4.getCardUid())) {
+            saveDemoWalletTx(card4, stCg, staffCg, "TOPUP", 1L, 45_000, 0L, 45_000L,
+                    now.minus(1, ChronoUnit.DAYS).minus(2, ChronoUnit.HOURS), true, ReconciliationService.STATUS_COMPLETED);
+        }
+        if (!walletTransactionRepository.existsByCardUid(card7HkRent.getCardUid())) {
             saveDemoWalletTx(card7HkRent, stHk, staffHk, "TOPUP", 1L, 100_000, 0L, 100_000L,
                     now.minus(3, ChronoUnit.DAYS), true, ReconciliationService.STATUS_COMPLETED);
+        }
+        if (!walletTransactionRepository.existsByCardUid(card8Md.getCardUid())) {
             saveDemoWalletTx(card8Md, stMd, staffMd, "PAY_RENTAL", 2L, 11_200, 71_200L, 60_000L,
                     now.minus(1, ChronoUnit.DAYS).minus(4, ChronoUnit.HOURS), true, ReconciliationService.STATUS_COMPLETED);
-            // 1 giao dịch đã chốt đối soát xong (RESOLVED)
+        }
+        // 1 giao dịch đã chốt đối soát xong (RESOLVED)
+        if (!walletTransactionRepository.existsByCardUid(card9Dd.getCardUid())) {
             saveDemoWalletTx(card9Dd, stDd, null, "PAY_RENTAL", 3L, 8_000, 48_000L, 40_000L,
                     now.minus(1, ChronoUnit.DAYS).minus(1, ChronoUnit.HOURS), true, ReconciliationService.STATUS_RESOLVED);
-            // 2 giao dịch PENDING_RECONCILIATION để Admin demo ngay nút "Chốt đối soát":
-            //   (a) Chữ ký RSA hợp lệ nhưng DB rollback (nên mở khóa thẻ sau khi khớp phiếu thu)
+        }
+        // 2 giao dịch PENDING_RECONCILIATION để Admin demo ngay nút "Chốt đối soát":
+        //   (a) Chữ ký RSA hợp lệ nhưng DB rollback (nên mở khóa thẻ sau khi khớp phiếu thu)
+        if (!walletTransactionRepository.existsByCardUid(card5ReconOk.getCardUid())) {
             saveDemoWalletTx(card5ReconOk, stCg, staffCg, "TOPUP", 1L, 50_000, 0L, 50_000L,
                     now.minus(3, ChronoUnit.HOURS), true, ReconciliationService.STATUS_PENDING);
-            //   (b) Cảnh báo chữ ký RSA không hợp lệ (nghi vấn sửa đường truyền — mặc định giữ khóa điều tra)
+        }
+        //   (b) Cảnh báo chữ ký RSA không hợp lệ (nghi vấn sửa đường truyền — mặc định giữ khóa điều tra)
+        if (!walletTransactionRepository.existsByCardUid(card6ReconWarn.getCardUid())) {
             saveDemoWalletTx(card6ReconWarn, stHk, staffHk, "TOPUP", 3L, 200_000, 30_000L, 230_000L,
                     now.minus(1, ChronoUnit.HOURS), false, ReconciliationService.STATUS_PENDING);
         }
 
-        // 8. Nhật ký kiểm toán (đủ thao tác thường & nhạy cảm) khi bảng trống
-        if (auditLogRepository.count() == 0) {
-            writeLog(UID_LIVE_VIP, staffCg, "ISSUE_CARD",
-                    "Phát hành thẻ " + UID_LIVE_VIP + " cho Nguyễn Minh Anh (KH-CG-0001) - Hạng VIP",
-                    now.minus(5, ChronoUnit.DAYS));
-            writeLog(UID_LIVE_VIP, staffCg, "TOPUP",
-                    "Nạp 120.000 đ vào ví thẻ " + UID_LIVE_VIP + " (GD #1, chữ ký RSA hợp lệ)",
-                    now.minus(2, ChronoUnit.DAYS).minus(2, ChronoUnit.HOURS));
-            writeLog(UID_LIVE_VIP, null, "CUSTOMER", "REDEEM_ECO",
-                    "Quy đổi 10 Eco-Points sang +5.000 đ vào ví (GD #6)",
-                    now.minus(2, ChronoUnit.DAYS));
-            writeLog(UID_LIVE_RENTING, staffCg, "ISSUE_CARD",
-                    "Phát hành thẻ " + UID_LIVE_RENTING + " cho Phạm Gia Bảo (KH-CG-0002) - Hạng Vé tháng",
-                    now.minus(3, ChronoUnit.DAYS));
-            writeLog(UID_LIVE_NEW_NO_PIN, staffCg, "ISSUE_CARD",
-                    "Phát hành thẻ " + UID_LIVE_NEW_NO_PIN + " cho Lê Thu Hà (KH-CG-0003) - Chờ tạo PIN & kích hoạt App",
-                    now.minus(12, ChronoUnit.HOURS));
-            writeLog(UID_LIVE_PIN_LOCKED, staffCg, "RESET_PUK",
-                    "Cấp lại mã PUK mới cho thẻ " + UID_LIVE_PIN_LOCKED + " của Trần Quốc Dũng",
-                    now.minus(10, ChronoUnit.HOURS));
-            writeLog(UID_HK_RENTING, staffHk, "OVERWRITE_CARD",
-                    "Ghi đè / Cấp lại thẻ " + UID_HK_RENTING + " cho Nguyễn Hải Yến tại Quầy Hoàn Kiếm",
-                    now.minus(2, ChronoUnit.DAYS));
-            writeLog(null, adminAcc, "FORCE_CLOSE_VEHICLE",
-                    "Đóng cưỡng chế chuyến xe EV-HN-004 để chuyển xe vào bảo trì định kỳ",
-                    now.minus(18, ChronoUnit.HOURS));
-            writeLog(UID_DD_RESOLVED, adminAcc, "RECONCILIATION_RESOLVED",
-                    "Chốt đối soát PAY_RENTAL TX #3 (RSA: Hợp lệ): Đã đối chiếu log EEPROM trên chip — đã mở khóa lại thẻ.",
-                    now.minus(16, ChronoUnit.HOURS));
-            writeLog(UID_RECON_VERIFIED, staffCg, "LOCK_CARD",
-                    "Khóa tự động thẻ " + UID_RECON_VERIFIED + " do phát sinh giao dịch chờ đối soát",
-                    now.minus(3, ChronoUnit.HOURS));
-            writeLog(UID_RECON_VERIFIED, null, "SYSTEM", "RECONCILIATION_REQUIRED",
-                    "Cần đối soát TOPUP TX #1: Lỗi kết nối CSDL sau khi chip đã ký hợp lệ (50.000 VND). Thẻ đã bị khóa.",
-                    now.minus(3, ChronoUnit.HOURS));
-            writeLog(UID_RECON_TAMPERED, null, "SYSTEM", "RECONCILIATION_REQUIRED",
-                    "Cần đối soát TOPUP TX #3: Chữ ký số RSA-1024 biên lai không hợp lệ (báo 230.000 VND; giữ nguyên DB 30.000 VND). Thẻ đã bị khóa.",
-                    now.minus(1, ChronoUnit.HOURS));
-        }
+        // 8. Nhật ký kiểm toán (idempotent theo từng bản ghi demo)
+        ensureAuditLog(UID_LIVE_VIP, staffCg, "ISSUE_CARD",
+                "Phát hành thẻ " + UID_LIVE_VIP + " cho Nguyễn Minh Anh (KH-CG-0001) - Hạng VIP",
+                now.minus(5, ChronoUnit.DAYS));
+        ensureAuditLog(UID_LIVE_VIP, staffCg, "TOPUP",
+                "Nạp 120.000 đ vào ví thẻ " + UID_LIVE_VIP + " (GD #1, chữ ký RSA hợp lệ)",
+                now.minus(2, ChronoUnit.DAYS).minus(2, ChronoUnit.HOURS));
+        ensureAuditLog(UID_LIVE_VIP, null, "CUSTOMER", "REDEEM_ECO",
+                "Quy đổi 10 Eco-Points sang +5.000 đ vào ví (GD #5)",
+                now.minus(2, ChronoUnit.DAYS));
+        ensureAuditLog(UID_LIVE_RENTING, staffCg, "ISSUE_CARD",
+                "Phát hành thẻ " + UID_LIVE_RENTING + " cho Phạm Gia Bảo (KH-CG-0002) - Hạng Vé tháng",
+                now.minus(3, ChronoUnit.DAYS));
+        ensureAuditLog(UID_LIVE_NEW_NO_PIN, staffCg, "ISSUE_CARD",
+                "Phát hành thẻ " + UID_LIVE_NEW_NO_PIN + " cho Lê Thu Hà (KH-CG-0003) - Chờ tạo PIN & kích hoạt App",
+                now.minus(12, ChronoUnit.HOURS));
+        ensureAuditLog(UID_LIVE_PIN_LOCKED, staffCg, "RESET_PUK",
+                "Cấp lại mã PUK mới cho thẻ " + UID_LIVE_PIN_LOCKED + " của Trần Quốc Dũng",
+                now.minus(10, ChronoUnit.HOURS));
+        ensureAuditLog(UID_HK_RENTING, staffHk, "OVERWRITE_CARD",
+                "Ghi đè / Cấp lại thẻ " + UID_HK_RENTING + " cho Nguyễn Hải Yến tại Quầy Hoàn Kiếm",
+                now.minus(2, ChronoUnit.DAYS));
+        ensureAuditLog(null, adminAcc, "ADMIN", "FORCE_CLOSE_VEHICLE",
+                "Đóng cưỡng chế chuyến xe EV-HN-004 để chuyển xe vào bảo trì định kỳ",
+                now.minus(18, ChronoUnit.HOURS));
+        ensureAuditLog(UID_DD_RESOLVED, adminAcc, "ADMIN", "RECONCILIATION_RESOLVED",
+                "Chốt đối soát PAY_RENTAL TX #3 (RSA: Hợp lệ): Đã đối chiếu log EEPROM trên chip — đã mở khóa lại thẻ.",
+                now.minus(16, ChronoUnit.HOURS));
+        ensureAuditLog(UID_RECON_VERIFIED, staffCg, "LOCK_CARD",
+                "Khóa tự động thẻ " + UID_RECON_VERIFIED + " do phát sinh giao dịch chờ đối soát",
+                now.minus(3, ChronoUnit.HOURS));
+        ensureAuditLog(UID_RECON_VERIFIED, null, "SYSTEM", "RECONCILIATION_REQUIRED",
+                "Cần đối soát TOPUP TX #1: Lỗi kết nối CSDL sau khi chip đã ký hợp lệ (50.000 VND). Thẻ đã bị khóa.",
+                now.minus(3, ChronoUnit.HOURS));
+        ensureAuditLog(UID_RECON_TAMPERED, null, "SYSTEM", "RECONCILIATION_REQUIRED",
+                "Cần đối soát TOPUP TX #3: Chữ ký số RSA-1024 biên lai không hợp lệ (báo 230.000 VND; giữ nguyên DB 30.000 VND). Thẻ đã bị khóa.",
+                now.minus(1, ChronoUnit.HOURS));
 
-        // 9. Nhật ký xác thực (auth_audit_logs) mẫu
-        if (authAuditLogRepository.count() == 0) {
-            writeAuthLog("STAFF", "admin", "LOGIN_SUCCESS", true, "127.0.0.1",
-                    "Đăng nhập Cổng Quản trị thành công");
-            writeAuthLog("STAFF", "nhanvien", "LOGIN_SUCCESS", true, "127.0.0.1",
-                    "Đăng nhập Quầy Nhân viên Cầu Giấy thành công");
-            writeAuthLog("STAFF", "nhanvien_cu", "LOGIN_FAILED", false, "127.0.0.1",
-                    "Tài khoản nhân sự đã bị vô hiệu hóa");
-            writeAuthLog("CUSTOMER", "0901000001", "LOGIN_SUCCESS", true, "127.0.0.1",
-                    "Khách hàng Nguyễn Minh Anh đăng nhập App thành công");
-            writeAuthLog("CUSTOMER", "0999888777", "LOGIN_THROTTLED", false, "127.0.0.1",
-                    "Bị tạm khóa 5 phút do nhập sai mật khẩu quá 5 lần liên tiếp");
-        }
+        // 9. Nhật ký xác thực (auth_audit_logs) mẫu — idempotent theo identifier + action
+        ensureAuthLog("STAFF", "admin", "LOGIN_SUCCESS", true, "127.0.0.1",
+                "Đăng nhập Cổng Quản trị thành công");
+        ensureAuthLog("STAFF", "nhanvien", "LOGIN_SUCCESS", true, "127.0.0.1",
+                "Đăng nhập Quầy Nhân viên Cầu Giấy thành công");
+        ensureAuthLog("STAFF", "nhanvien_cu", "LOGIN_FAILED", false, "127.0.0.1",
+                "Tài khoản nhân sự đã bị vô hiệu hóa");
+        ensureAuthLog("CUSTOMER", "0901000001", "LOGIN_SUCCESS", true, "127.0.0.1",
+                "Khách hàng Nguyễn Minh Anh đăng nhập App thành công");
+        ensureAuthLog("CUSTOMER", "0999888777", "LOGIN_THROTTLED", false, "127.0.0.1",
+                "Bị tạm khóa 5 phút do nhập sai mật khẩu quá 5 lần liên tiếp");
 
         log.info("DemoDataSeeder: seeded 5 stations, 12 vehicles, 4 live jCardSim cards + 1 blank slot, and reconciliation demo data.");
     }
@@ -887,11 +925,17 @@ public class DemoDataSeeder implements ApplicationRunner {
         walletTransactionRepository.save(tx);
     }
 
-    private void writeLog(String cardUid, StaffAccount staff, String action, String details, Instant createdAt) {
-        writeLog(cardUid, staff, staff != null ? staff.getRole() : "STAFF", action, details, createdAt);
+    private void ensureAuditLog(String cardUid, StaffAccount staff, String action, String details, Instant createdAt) {
+        ensureAuditLog(cardUid, staff, staff != null ? staff.getRole() : "STAFF", action, details, createdAt);
     }
 
-    private void writeLog(String cardUid, StaffAccount staff, String role, String action, String details, Instant createdAt) {
+    private void ensureAuditLog(String cardUid, StaffAccount staff, String role, String action, String details, Instant createdAt) {
+        boolean exists = (cardUid != null && !cardUid.isBlank())
+                ? auditLogRepository.existsByCardUidAndAction(cardUid, action)
+                : auditLogRepository.existsByActionAndDetails(action, details);
+        if (exists) {
+            return;
+        }
         CardAuditLog entry = new CardAuditLog();
         entry.setCardUid(cardUid);
         entry.setActorStaffId(staff != null ? staff.getId() : null);
@@ -902,7 +946,10 @@ public class DemoDataSeeder implements ApplicationRunner {
         auditLogRepository.save(entry);
     }
 
-    private void writeAuthLog(String type, String identifier, String action, boolean success, String ip, String details) {
+    private void ensureAuthLog(String type, String identifier, String action, boolean success, String ip, String details) {
+        if (authAuditLogRepository.existsByIdentifierAndAction(identifier, action)) {
+            return;
+        }
         AuthAuditLog entry = new AuthAuditLog();
         entry.setPrincipalType(type);
         entry.setIdentifier(identifier);

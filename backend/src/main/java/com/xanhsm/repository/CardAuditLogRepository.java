@@ -12,4 +12,8 @@ public interface CardAuditLogRepository extends JpaRepository<CardAuditLog, Long
     List<CardAuditLog> findTop100ByOrderByCreatedAtDesc();
 
     Optional<CardAuditLog> findFirstByCardUidAndActionOrderByCreatedAtDesc(String cardUid, String action);
+
+    boolean existsByCardUidAndAction(String cardUid, String action);
+
+    boolean existsByActionAndDetails(String action, String details);
 }

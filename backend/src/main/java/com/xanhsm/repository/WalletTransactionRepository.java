@@ -15,6 +15,8 @@ public interface WalletTransactionRepository extends JpaRepository<WalletTransac
 
     List<WalletTransaction> findByCardUidOrderByIdAsc(String cardUid);
 
+    boolean existsByCardUid(String cardUid);
+
     /** Thẻ còn giao dịch chờ đối soát (chặn ghi đè thẻ khi chưa xử lý). */
     boolean existsByCardUidAndStatus(String cardUid, String status);
 

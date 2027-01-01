@@ -33,12 +33,21 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "[3/3] Khoi dong Backend (:8090) va mo Cloudflare Tunnel..." -ForegroundColor Cyan
 
+if (-not $env:SPRING_PROFILES_ACTIVE) { $env:SPRING_PROFILES_ACTIVE = "dev" }
+if (-not $env:KIOSK_API_KEY) { $env:KIOSK_API_KEY = "xanh-sm-dev-kiosk-key-2026" }
+
+function ConvertTo-PsLiteral([string]$Value) {
+    return "'" + ($Value -replace "'", "''") + "'"
+}
+
 $BackendCmd = @"
 `$Host.UI.RawUI.WindowTitle = 'Xanh-SM Backend (:8090)'
 Set-Location '$BackendDir'
-`$env:JAVA_HOME = '$($env:JAVA_HOME)'
+`$env:JAVA_HOME = $(ConvertTo-PsLiteral $env:JAVA_HOME)
+`$env:SPRING_PROFILES_ACTIVE = $(ConvertTo-PsLiteral $env:SPRING_PROFILES_ACTIVE)
+`$env:KIOSK_API_KEY = $(ConvertTo-PsLiteral $env:KIOSK_API_KEY)
 `$cp = (Get-Content -Raw -Path 'target\cp.txt').Trim()
-`$fullCp = "target\classes;..\build\applet-classes;`$cp;D:\JavaCard\lib\jcardsim-3.0.4.jar"
+`$fullCp = "target\classes;..\build\applet-classes;`$cp;libs\jcardsim-3.0.4.jar"
 & '$JavaExe' -cp `$fullCp com.xanhsm.XanhSmApplication
 "@
 

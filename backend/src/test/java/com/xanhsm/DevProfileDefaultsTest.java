@@ -2,12 +2,14 @@ package com.xanhsm;
 
 import com.xanhsm.config.DefaultAccountGuard;
 import com.xanhsm.config.DemoDataSeeder;
+import com.xanhsm.entity.AuthAuditLog;
 import com.xanhsm.entity.Battery;
 import com.xanhsm.entity.Card;
 import com.xanhsm.entity.CardAuditLog;
 import com.xanhsm.entity.Customer;
 import com.xanhsm.entity.RentalSession;
 import com.xanhsm.entity.StaffAccount;
+import com.xanhsm.entity.Station;
 import com.xanhsm.entity.Vehicle;
 import com.xanhsm.entity.WalletTransaction;
 import com.xanhsm.repository.AuthAuditLogRepository;
@@ -200,5 +202,120 @@ class DevProfileDefaultsTest {
         assertThat(cardAuditLogRepository.count()).isEqualTo(auditCount);
         assertThat(authAuditLogRepository.count()).isEqualTo(authCount);
         assertThat(cardGatewayService.listVirtualCards("customer")).hasSize(5);
+    }
+
+    @Test
+    void demoDataSeederPopulatesDemoTripsTransactionsAndAuditsEvenWhenDatabaseAlreadyHasLegacyRows() {
+        Station stCg = stationRepository.findByCode("ST-HN-01").orElseThrow();
+
+        // Xóa dữ liệu demo trước đó và chèn 1 dòng dữ liệu cũ vào từng bảng lịch sử (mô phỏng Render DB đang chạy)
+        walletTransactionRepository.deleteAll();
+        rentalSessionRepository.deleteAll();
+        cardAuditLogRepository.deleteAll();
+        authAuditLogRepository.deleteAll();
+
+        Customer legacyCustomer = customerRepository.findByCustomerCode("KH-LEGACY").orElseGet(() -> {
+            Customer lc = new Customer();
+            lc.setCustomerCode("KH-LEGACY");
+            lc.setFullName("Khách Hàng Cũ");
+            lc.setDob("01/01/1990");
+            lc.setIdNumber("001090999888");
+            lc.setPhone("0988777666");
+            lc.setEmail("legacy@xanhsm.test");
+            lc.setPasswordHash(passwordEncoder.encode("Customer@123"));
+            return customerRepository.save(lc);
+        });
+        Card legacyCard = cardRepository.findByCardUid("LEGACY0000000001").orElseGet(() -> {
+            Card c = new Card();
+            c.setCardUid("LEGACY0000000001");
+            c.setCustomer(legacyCustomer);
+            c.setStation(stCg);
+            c.setTier((short) 0);
+            c.setPukCode(passwordEncoder.encode("12345678"));
+            c.setStatus("ACTIVE");
+            return cardRepository.save(c);
+        });
+
+        RentalSession legacyTrip = new RentalSession();
+        legacyTrip.setCustomerId(legacyCustomer.getId());
+        legacyTrip.setCardUid(legacyCard.getCardUid());
+        legacyTrip.setVehicleId("EV-HN-001");
+        legacyTrip.setBatterySerial("BAT-2026-0001");
+        legacyTrip.setStartStationId(stCg.getId());
+        legacyTrip.setEndStationId(stCg.getId());
+        legacyTrip.setCheckoutAt(java.time.Instant.now().minusSeconds(7200));
+        legacyTrip.setReturnAt(java.time.Instant.now().minusSeconds(6000));
+        legacyTrip.setDurationSec(1200);
+        legacyTrip.setBilledMinutes(20);
+        legacyTrip.setTierAtReturn((short) 0);
+        legacyTrip.setDiscountPercent((short) 0);
+        legacyTrip.setGrossFee(8000);
+        legacyTrip.setDiscountAmount(0);
+        legacyTrip.setFinalFee(8000);
+        legacyTrip.setStatus("COMPLETED");
+        rentalSessionRepository.save(legacyTrip);
+
+        WalletTransaction legacyTx = new WalletTransaction();
+        legacyTx.setCardUid(legacyCard.getCardUid());
+        legacyTx.setCustomerId(legacyCustomer.getId());
+        legacyTx.setStationId(stCg.getId());
+        legacyTx.setTxType("TOPUP");
+        legacyTx.setTxCounter(1L);
+        legacyTx.setAmount(10000);
+        legacyTx.setBalanceBefore(0L);
+        legacyTx.setBalanceAfter(10000L);
+        legacyTx.setTxTimestamp(java.time.Instant.now().minusSeconds(8000));
+        legacyTx.setServerNonceHex("LEGACY0000000001");
+        legacyTx.setRsaSignatureBase64("LEGACY_SIG");
+        legacyTx.setSignatureVerified(true);
+        legacyTx.setStatus(ReconciliationService.STATUS_COMPLETED);
+        walletTransactionRepository.save(legacyTx);
+
+        CardAuditLog legacyLog = new CardAuditLog();
+        legacyLog.setCardUid(legacyCard.getCardUid());
+        legacyLog.setActorRole("STAFF");
+        legacyLog.setAction("ISSUE_CARD");
+        legacyLog.setDetails("Legacy audit entry");
+        cardAuditLogRepository.save(legacyLog);
+
+        AuthAuditLog legacyAuth = new AuthAuditLog();
+        legacyAuth.setPrincipalType("STAFF");
+        legacyAuth.setIdentifier("legacy_user");
+        legacyAuth.setAction("LOGIN_SUCCESS");
+        legacyAuth.setSuccess(true);
+        legacyAuth.setIpAddress("127.0.0.1");
+        legacyAuth.setDetails("Legacy login");
+        authAuditLogRepository.save(legacyAuth);
+
+        // Chạy lại DemoDataSeeder trên DB đã có dữ liệu cũ (count() > 0 ở mọi bảng!)
+        demoDataSeeder.seedDemoData();
+
+        List<WalletTransaction> pending = walletTransactionRepository.findAll().stream()
+                .filter(t -> ReconciliationService.STATUS_PENDING.equals(t.getStatus()))
+                .toList();
+        assertThat(pending).hasSize(2);
+        assertThat(pending).anyMatch(WalletTransaction::isSignatureVerified);
+        assertThat(pending).anyMatch(t -> !t.isSignatureVerified());
+        assertThat(walletTransactionRepository.findAll())
+                .anyMatch(t -> ReconciliationService.STATUS_RESOLVED.equals(t.getStatus()));
+
+        assertThat(rentalSessionRepository.findAll())
+                .filteredOn(t -> "ACTIVE".equals(t.getStatus()))
+                .hasSize(2);
+        assertThat(cardAuditLogRepository.findAll()).extracting(CardAuditLog::getAction)
+                .contains("RECONCILIATION_REQUIRED", "RECONCILIATION_RESOLVED", "FORCE_CLOSE_VEHICLE");
+        assertThat(authAuditLogRepository.findAll()).extracting(AuthAuditLog::getIdentifier)
+                .contains("nhanvien_cu", "0999888777");
+
+        // Chạy lại lần nữa phải vẫn idempotent
+        long txBefore = walletTransactionRepository.count();
+        long tripBefore = rentalSessionRepository.count();
+        long auditBefore = cardAuditLogRepository.count();
+        long authBefore = authAuditLogRepository.count();
+        demoDataSeeder.seedDemoData();
+        assertThat(walletTransactionRepository.count()).isEqualTo(txBefore);
+        assertThat(rentalSessionRepository.count()).isEqualTo(tripBefore);
+        assertThat(cardAuditLogRepository.count()).isEqualTo(auditBefore);
+        assertThat(authAuditLogRepository.count()).isEqualTo(authBefore);
     }
 }
