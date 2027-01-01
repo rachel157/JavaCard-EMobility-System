@@ -70,6 +70,7 @@ export default function AdminPortalPage() {
   const [user, setUser] = useState<StaffUser | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
@@ -333,39 +334,35 @@ export default function AdminPortalPage() {
     [router, showToast]
   );
 
-  useEffect(() => {
-    let active = true;
-    async function bootstrap() {
-      try {
-        const me = await apiRequest<StaffUser>("admin", "GET", "/api/auth/me");
-        if (!active) return;
-        if (me.role !== "ADMIN") {
-          router.replace("/staff");
-          return;
-        }
-        setUser(me);
-        setAuthChecking(false);
-        await refreshAdminResources(true);
-      } catch (err) {
-        if (!active) return;
-        if (isSessionExpired(err)) {
-          router.replace("/admin/login");
-          return;
-        }
-        setAuthChecking(false);
-        showToast(
-          "error",
-          err instanceof ApiError
-            ? err.message
-            : "Không thể xác thực phiên đăng nhập."
-        );
+  const bootstrapSession = useCallback(async () => {
+    setAuthChecking(true);
+    setAuthError(null);
+    try {
+      const me = await apiRequest<StaffUser>("admin", "GET", "/api/auth/me");
+      if (me.role !== "ADMIN") {
+        router.replace("/staff");
+        return;
       }
+      setUser(me);
+      setAuthChecking(false);
+      await refreshAdminResources(true);
+    } catch (err) {
+      if (isSessionExpired(err)) {
+        router.replace("/admin/login");
+        return;
+      }
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "Không thể kết nối máy chủ để xác thực phiên quản trị.";
+      setAuthError(message);
+      setAuthChecking(false);
     }
-    void bootstrap();
-    return () => {
-      active = false;
-    };
-  }, [refreshAdminResources, router, showToast]);
+  }, [refreshAdminResources, router]);
+
+  useEffect(() => {
+    void bootstrapSession();
+  }, [bootstrapSession]);
 
   useEffect(() => {
     if (!user) return;
@@ -627,7 +624,38 @@ export default function AdminPortalPage() {
   }
 
   if (!user) {
-    return null;
+    if (!authError) {
+      return null;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F7F9] px-4">
+        <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 text-center shadow-xs">
+          <ShieldCheck className="mx-auto h-9 w-9 text-[#D97706]" />
+          <h1 className="mt-3 text-base font-bold text-[#0F172A]">
+            Không thể kết nối Cổng Quản trị
+          </h1>
+          <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">
+            {authError}
+          </p>
+          <div className="mt-5 flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void bootstrapSession()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00B5AD] px-4 text-xs font-semibold text-white hover:bg-[#009B94]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Thử lại</span>
+            </button>
+            <Link
+              href="/admin/login"
+              className="inline-flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-white px-4 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+            >
+              Trang đăng nhập
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (

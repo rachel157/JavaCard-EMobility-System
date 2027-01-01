@@ -94,6 +94,7 @@ export default function StaffCounterPage() {
   const [user, setUser] = useState<StaffUser | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [state, setState] = useState<KioskState | null>(null);
   const [snapshot, setSnapshot] = useState<StaffSnapshot | null>(null);
@@ -173,35 +174,31 @@ export default function StaffCounterPage() {
     [applyKioskState, router, showToast]
   );
 
-  useEffect(() => {
-    let active = true;
-    async function bootstrap() {
-      try {
-        const me = await apiRequest<StaffUser>("admin", "GET", "/api/auth/me");
-        if (!active) return;
-        setUser(me);
-        setAuthChecking(false);
-        await refreshCounterData(true);
-      } catch (err) {
-        if (!active) return;
-        if (isSessionExpired(err)) {
-          router.replace("/staff/login");
-          return;
-        }
-        setAuthChecking(false);
-        showToast(
-          "error",
-          err instanceof ApiError
-            ? err.message
-            : "Không thể xác thực phiên đăng nhập."
-        );
+  const bootstrapSession = useCallback(async () => {
+    setAuthChecking(true);
+    setAuthError(null);
+    try {
+      const me = await apiRequest<StaffUser>("admin", "GET", "/api/auth/me");
+      setUser(me);
+      setAuthChecking(false);
+      await refreshCounterData(true);
+    } catch (err) {
+      if (isSessionExpired(err)) {
+        router.replace("/staff/login");
+        return;
       }
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "Không thể kết nối máy chủ để xác thực phiên đăng nhập.";
+      setAuthError(message);
+      setAuthChecking(false);
     }
-    void bootstrap();
-    return () => {
-      active = false;
-    };
-  }, [refreshCounterData, router, showToast]);
+  }, [refreshCounterData, router]);
+
+  useEffect(() => {
+    void bootstrapSession();
+  }, [bootstrapSession]);
 
   useEffect(() => {
     if (!user) return;
@@ -658,7 +655,38 @@ export default function StaffCounterPage() {
   }
 
   if (!user) {
-    return null;
+    if (!authError) {
+      return null;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F7F9] px-4">
+        <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 text-center shadow-xs">
+          <AlertTriangle className="mx-auto h-9 w-9 text-[#D97706]" />
+          <h1 className="mt-3 text-base font-bold text-[#0F172A]">
+            Không thể kết nối Quầy Nhân viên
+          </h1>
+          <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">
+            {authError}
+          </p>
+          <div className="mt-5 flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void bootstrapSession()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00B5AD] px-4 text-xs font-semibold text-white hover:bg-[#009B94]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Thử lại</span>
+            </button>
+            <Link
+              href="/staff/login"
+              className="inline-flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-white px-4 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+            >
+              Trang đăng nhập
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const card = state?.card ?? null;

@@ -44,7 +44,7 @@ const SYNC_CHANNEL_NAME = "xanhsm-kiosk-sync";
  * it would need a CORS preflight the backend never grants.
  *
  * NOTE: the kiosk device key (X-Kiosk-Key) is NOT set here. It is injected
- * server-side by src/middleware.ts so it never reaches browser JavaScript.
+ * server-side by src/app/api/[...path]/route.ts so it never reaches browser JavaScript.
  */
 export const REQUESTED_WITH_HEADER = "X-Requested-With";
 export const REQUESTED_WITH_VALUE = "XanhSM";
