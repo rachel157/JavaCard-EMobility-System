@@ -33,6 +33,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -251,14 +252,23 @@ public class KioskService {
                 syncCardPinState(side);
             }
         }
-        // Tự phục hồi: thẻ đã có PIN nhưng chưa có hồ sơ (ví dụ lần đẩy sau CREATE_PIN bị gián đoạn) -> đẩy lại từ CSDL
+        // Tự phục hồi & đồng bộ DB -> Chip:
+        // - Thẻ chưa có hồ sơ (ví dụ lần đẩy sau CREATE_PIN bị gián đoạn): đẩy toàn bộ từ CSDL.
+        // - Thẻ đã có hồ sơ: so sánh hồ sơ & ảnh giữa CSDL (vừa cập nhật trên Mobile App / Quầy) với chip,
+        //   nếu có khác biệt thì tự động ghi xuống chip ngay trong phiên PIN này.
         Map<String, Object> status = cardGateway.getCardStatus(side);
         String cardUid = String.valueOf(status.getOrDefault("cardUid", ""));
-        if (Boolean.TRUE.equals(status.get("authenticated")) && !Boolean.TRUE.equals(status.get("hasInfo"))
-                && !cardUid.isEmpty()) {
+        if (Boolean.TRUE.equals(status.get("authenticated")) && !cardUid.isEmpty()) {
+            boolean hasInfo = Boolean.TRUE.equals(status.get("hasInfo"));
             cardRepository.findByCardUid(cardUid)
                     .filter(c -> !"DELETED".equalsIgnoreCase(c.getStatus()))
-                    .ifPresent(c -> pushProfileFromDb(side, c));
+                    .ifPresent(c -> {
+                        if (!hasInfo) {
+                            pushProfileFromDb(side, c);
+                        } else {
+                            syncProfileDiffFromDb(side, c);
+                        }
+                    });
         }
         return buildState(side);
     }
@@ -945,6 +955,82 @@ public class KioskService {
         cardRepository.save(card);
         logCustomerAction(card.getCardUid(), "PROFILE_PUSHED",
                 "Đồng bộ hồ sơ" + (avatarOnChip ? " & ảnh đại diện" : "") + " từ CSDL xuống chip (AES-128 Master Key mới)");
+    }
+
+    /**
+     * Đối chiếu hồ sơ và ảnh đại diện trong CSDL với dữ liệu đang lưu trên chip.
+     * Nếu khách đã sửa thông tin hoặc đổi ảnh trên Mobile App / Quầy thì tự động đẩy phần thay đổi xuống chip
+     * trong phiên PIN đã xác minh.
+     */
+    private void syncProfileDiffFromDb(String side, Card card) {
+        Customer customer = card.getCustomer();
+        Map<String, Object> chipInfo = cardGateway.readInfo(side);
+        String chipCustomerId = stringOrEmpty(chipInfo.get("customerId"));
+        String chipFullName = stringOrEmpty(chipInfo.get("fullName"));
+        String chipDob = stringOrEmpty(chipInfo.get("dob"));
+        String chipIdNumber = stringOrEmpty(chipInfo.get("idNumber"));
+
+        String dbCustomerId = firstNonBlank(customer.getCustomerCode(), chipCustomerId);
+        String dbFullName = firstNonBlank(customer.getFullName(), chipFullName);
+        String dbDob = firstNonBlank(customer.getDob(), chipDob);
+        String dbIdNumber = firstNonBlank(customer.getIdNumber(), chipIdNumber);
+
+        boolean infoChanged = !dbCustomerId.equals(chipCustomerId)
+                || !dbFullName.equals(chipFullName)
+                || !dbDob.equals(chipDob)
+                || !dbIdNumber.equals(chipIdNumber);
+        boolean infoSynced = false;
+        if (infoChanged && !dbCustomerId.isEmpty() && !dbFullName.isEmpty() && !dbDob.isEmpty() && !dbIdNumber.isEmpty()) {
+            cardGateway.saveInfo(side, dbCustomerId, dbFullName, dbDob, dbIdNumber);
+            infoSynced = true;
+        }
+
+        boolean avatarSynced = false;
+        byte[] dbAvatar = customer.getAvatarBytes();
+        if (dbAvatar != null && dbAvatar.length > 0) {
+            byte[] chipAvatar = null;
+            try {
+                chipAvatar = cardGateway.getAvatar(side);
+            } catch (RuntimeException ignored) {
+                // Nếu chip chưa có ảnh hoặc đọc lỗi thì vẫn thử đẩy ảnh mới từ CSDL xuống
+            }
+            if (chipAvatar == null || !Arrays.equals(chipAvatar, dbAvatar)) {
+                try {
+                    cardGateway.setAvatar(side, dbAvatar);
+                    avatarSynced = true;
+                    if (!card.isHasAvatar()) {
+                        card.setHasAvatar(true);
+                        cardRepository.save(card);
+                    }
+                } catch (RuntimeException ex) {
+                    logCustomerAction(card.getCardUid(), "AVATAR_PUSH_FAILED",
+                            "Không thể đồng bộ ảnh đại diện từ CSDL xuống chip: " + ex.getMessage());
+                }
+            } else if (!card.isHasAvatar()) {
+                card.setHasAvatar(true);
+                cardRepository.save(card);
+            }
+        }
+
+        if (infoSynced || avatarSynced) {
+            String detail = infoSynced && avatarSynced
+                    ? "Tự động đồng bộ hồ sơ & ảnh đại diện mới từ CSDL xuống chip khi đăng nhập PIN"
+                    : infoSynced
+                            ? "Tự động đồng bộ hồ sơ mới từ CSDL xuống chip khi đăng nhập PIN"
+                            : "Tự động đồng bộ ảnh đại diện mới từ CSDL xuống chip khi đăng nhập PIN";
+            logCustomerAction(card.getCardUid(), "PROFILE_SYNCED", detail);
+        }
+    }
+
+    private static String stringOrEmpty(Object val) {
+        return val == null ? "" : String.valueOf(val).trim();
+    }
+
+    private static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary.trim();
+        }
+        return fallback != null ? fallback.trim() : "";
     }
 
     /** Hồ sơ/ảnh trên chip chỉ ghi được trong phiên PIN đã xác minh (applet: 6985 nếu chưa có PIN, 6982 nếu chưa xác minh). */

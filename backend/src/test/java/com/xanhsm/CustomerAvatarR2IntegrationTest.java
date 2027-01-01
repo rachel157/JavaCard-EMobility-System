@@ -50,6 +50,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -386,6 +387,80 @@ class CustomerAvatarR2IntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.ok").value(false));
         assertThat(customerRepository.findById(customerId).orElseThrow().getAvatarBytes()).isNull();
+    }
+
+    @Test
+    void appProfileAndAvatarUpdatesAutoSyncToChipOnNextKioskVerifyPin() throws Exception {
+        Cookie staffCookie = loginStaff("nhanvien", "Staff@123");
+        String cardUid = issueBlankCardViaStaff(staffCookie, "Nguyễn Tên Cũ", "001099004499");
+        Long customerId = cardRepository.findByCardUid(cardUid).orElseThrow().getCustomer().getId();
+
+        // Khách tạo PIN & đăng nhập lần đầu tại Kiosk (chip có sẵn hồ sơ cũ, chưa có ảnh)
+        mockMvc.perform(post("/api/card/disconnect").cookie(staffCookie).header("X-Kiosk-Side", "admin"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/select-sim").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardUid\":\"" + cardUid + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/card/connect").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/create").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/pin/verify").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.info.fullName").value("Nguyễn Tên Cũ"));
+        assertThat(cardGatewayService.getAvatarLength("customer")).isEqualTo(0);
+
+        mockMvc.perform(post("/api/pin/logout").header("X-Kiosk-Side", "customer"))
+                .andExpect(status().isOk());
+
+        // Khách cập nhật hồ sơ & đổi ảnh đại diện trên App (chỉ ghi DB)
+        Customer customer = customerRepository.findById(customerId).orElseThrow();
+        customer.setPhone("0919888777");
+        customer.setEmail("syncapp@example.com");
+        customer.setPasswordHash(passwordEncoder.encode("Pass@123"));
+        customerRepository.save(customer);
+
+        Cookie customerCookie = loginCustomer("0919888777", "Pass@123");
+        when(avatarStorageService.isEnabled()).thenReturn(false);
+
+        mockMvc.perform(put("/api/customer/profile")
+                        .cookie(customerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fullName":"Nguyễn Tên Mới","dob":"20/10/1999","phone":"0919888777","email":"syncapp@example.com"}
+                                """))
+                .andExpect(status().isOk());
+
+        MockMultipartFile appAvatar = new MockMultipartFile("file", "app-new.png", "image/png", createTestPng(280, 280));
+        mockMvc.perform(multipart("/api/customer/avatar").file(appAvatar).cookie(customerCookie))
+                .andExpect(status().isOk());
+
+        byte[] expectedAvatarBytes = customerRepository.findById(customerId).orElseThrow().getAvatarBytes();
+        assertThat(expectedAvatarBytes).isNotEmpty();
+
+        // Lần nhập PIN tiếp theo tại Kiosk -> tự động đồng bộ hồ sơ & ảnh mới từ DB xuống chip
+        mockMvc.perform(post("/api/pin/verify").header("X-Kiosk-Side", "customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pin\":\"123456\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.info.fullName").value("Nguyễn Tên Mới"))
+                .andExpect(jsonPath("$.data.info.dob").value("20/10/1999"))
+                .andExpect(jsonPath("$.data.card.hasAvatar").value(true));
+
+        assertThat(cardGatewayService.readInfo("customer").get("fullName")).isEqualTo("Nguyễn Tên Mới");
+        assertThat(cardGatewayService.getAvatar("customer")).isEqualTo(expectedAvatarBytes);
+
+        mockMvc.perform(get("/api/avatar").header("X-Kiosk-Side", "customer"))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsByteArray())
+                        .isEqualTo(expectedAvatarBytes));
     }
 
     private Cookie loginStaff(String username, String password) throws Exception {

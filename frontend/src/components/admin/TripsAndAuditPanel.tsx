@@ -135,6 +135,10 @@ function formatActionLabel(action: string): string {
       return "Cập nhật hồ sơ";
     case "UPDATE_AVATAR":
       return "Cập nhật ảnh thẻ";
+    case "PROFILE_PUSHED":
+      return "Nạp hồ sơ lần đầu xuống chip";
+    case "PROFILE_SYNCED":
+      return "Đồng bộ hồ sơ xuống chip";
     case "RENT":
       return "Nhận xe điện";
     case "RETURN":
