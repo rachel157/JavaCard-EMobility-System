@@ -557,6 +557,29 @@ export default function StaffCounterPage() {
     }
   }
 
+  async function handleRestoreVirtualCard(cardUid: string, pin: string) {
+    const res = await apiRequest<
+      StaffCardActionResponse & {
+        slotId: string;
+        pinConfigured: boolean;
+        tempPin?: string | null;
+      }
+    >(
+      "admin",
+      "POST",
+      `/api/staff/cards/${encodeURIComponent(cardUid)}/restore-virtual`,
+      { pin }
+    );
+    applyKioskState(res.state);
+    setSnapshot(res.admin);
+    showToast(
+      "success",
+      res.pinConfigured && res.tempPin
+        ? `Đã khôi phục phôi thẻ ảo ${cardUid} (${res.slotId}) với PIN tạm ${res.tempPin} — sẵn sàng quẹt tại Kiosk!`
+        : `Đã khôi phục phôi thẻ ảo ${cardUid} (${res.slotId}). Khách có thể tạo mã PIN mới tại Kiosk.`
+    );
+  }
+
   async function handleUnlockCard(cardUid: string) {
     try {
       const res = await apiRequest<StaffCardActionResponse>(
@@ -1055,6 +1078,7 @@ export default function StaffCounterPage() {
               showStationColumn={!user.stationId}
               onResetPuk={handleResetPuk}
               onPlugCard={(cardUid) => void handlePlugCardFromList(cardUid)}
+              onRestoreVirtualCard={handleRestoreVirtualCard}
               onLockCard={handleLockCard}
               onUnlockCard={handleUnlockCard}
               onDeleteCard={handleDeleteCard}

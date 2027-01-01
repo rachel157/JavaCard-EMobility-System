@@ -557,6 +557,26 @@ export default function AdminPortalPage() {
     showToast("success", `Đã cấp lại mã PUK mới cho thẻ ${res.cardUid} (chỉ hiển thị 1 lần).`);
   }
 
+  async function handleAdminRestoreVirtualCard(cardUid: string, pin: string) {
+    const res = await apiRequest<{
+      slotId: string;
+      pinConfigured: boolean;
+      tempPin?: string | null;
+    }>(
+      "admin",
+      "POST",
+      `/api/admin/cards/${encodeURIComponent(cardUid)}/restore-virtual`,
+      { pin }
+    );
+    await refreshAdminResources(true);
+    showToast(
+      "success",
+      res.pinConfigured && res.tempPin
+        ? `Đã khôi phục phôi thẻ ảo ${cardUid} (${res.slotId}) với PIN tạm ${res.tempPin} — sẵn sàng quẹt tại Kiosk!`
+        : `Đã khôi phục phôi thẻ ảo ${cardUid} (${res.slotId}). Khách có thể tạo mã PIN mới tại Kiosk.`
+    );
+  }
+
   async function handleResolveReconciliation(
     txId: number,
     note: string,
@@ -834,6 +854,7 @@ export default function AdminPortalPage() {
               showStationColumn={true}
               busy={busy}
               onResetPuk={handleAdminResetPuk}
+              onRestoreVirtualCard={handleAdminRestoreVirtualCard}
               onLockCard={handleAdminLockCard}
               onUnlockCard={handleAdminUnlockCard}
               onDeleteCard={handleAdminDeleteCard}

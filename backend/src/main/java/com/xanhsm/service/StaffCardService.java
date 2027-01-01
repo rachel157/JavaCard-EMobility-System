@@ -5,6 +5,7 @@ import com.xanhsm.common.ValidationRules;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
 import com.xanhsm.dto.ResetPukRequest;
+import com.xanhsm.dto.RestoreVirtualCardRequest;
 import com.xanhsm.dto.TopUpRequest;
 import com.xanhsm.dto.UnblockRequest;
 import com.xanhsm.dto.UpdateTierRequest;
@@ -270,6 +271,80 @@ public class StaffCardService {
         );
 
         Map<String, Object> result = new LinkedHashMap<>();
+        result.put("state", kioskService.buildState(ADMIN_SIDE));
+        result.put("admin", getStaffSnapshot(principal));
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> restoreVirtualCard(
+            StaffPrincipal principal,
+            String cardUid,
+            RestoreVirtualCardRequest req
+    ) {
+        Card card = findCardForStaff(principal, cardUid);
+        if (STATUS_DELETED.equalsIgnoreCase(card.getStatus())) {
+            throw new IllegalStateException("Thẻ đã bị thu hồi/xóa, không thể khôi phục phôi thẻ ảo.");
+        }
+        if (cardGateway.isUidInTray(card.getCardUid())) {
+            throw new IllegalStateException("Thẻ " + card.getCardUid() + " đã có sẵn trong khay thẻ ảo.");
+        }
+
+        // Mặc định đặt PIN tạm 123456 nếu không truyền pin; nếu truyền chuỗi rỗng "" thì để khách tự tạo PIN mới
+        String tempPin = (req == null || req.pin() == null) ? "123456" : req.pin().trim();
+        if (!tempPin.isEmpty()) {
+            Map<String, String> errors = new LinkedHashMap<>();
+            ValidationRules.validatePin("pin", tempPin, errors);
+            ValidationRules.throwIfErrors(errors);
+        }
+
+        Customer customer = card.getCustomer();
+        Optional<com.xanhsm.entity.RentalSession> activeRentalOpt =
+                rentalSessionRepository.findFirstByCardUidAndStatusOrderByCheckoutAtDesc(card.getCardUid(), "ACTIVE");
+        String activeVehicleId = activeRentalOpt.map(com.xanhsm.entity.RentalSession::getVehicleId).orElse(null);
+        String activeBatterySerial = activeRentalOpt.map(com.xanhsm.entity.RentalSession::getBatterySerial).orElse(null);
+        Long activeCheckoutEpochSec = activeRentalOpt
+                .map(com.xanhsm.entity.RentalSession::getCheckoutAt)
+                .map(Instant::getEpochSecond)
+                .orElse(null);
+
+        CardGatewayService.RestoreVirtualSlotResult restored = cardGateway.restoreVirtualCard(
+                card.getCardUid(),
+                card.getTier(),
+                customer.getCustomerCode(),
+                customer.getFullName(),
+                customer.getDob(),
+                customer.getIdNumber(),
+                customer.getAvatarBytes(),
+                card.getWalletBalance(),
+                tempPin,
+                activeVehicleId,
+                activeBatterySerial,
+                activeCheckoutEpochSec
+        );
+
+        card.setPublicKey(restored.publicKeyBase64());
+        card.setHasPin(restored.hasPin());
+        card.setPinLocked(false);
+        card.setPinTries((short) 3);
+        card.setHasAvatar(restored.hasAvatar());
+        card.setTxCounter(restored.chipTxCounter());
+        card = cardRepository.save(card);
+
+        writeAuditLog(
+                card.getCardUid(),
+                principal,
+                "RESTORE_VIRTUAL_CARD",
+                "Khôi phục phôi thẻ ảo " + card.getCardUid() + " (" + restored.slotId() + ") từ CSDL — Số dư "
+                        + String.format("%,d", card.getWalletBalance()).replace(',', '.') + "đ"
+                        + (restored.hasPin() ? ", đã đặt PIN tạm & nạp hồ sơ lên chip" : ", chờ khách tạo PIN mới tại Kiosk")
+        );
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("card", mapCard(card));
+        result.put("slotId", restored.slotId());
+        result.put("pinConfigured", restored.hasPin());
+        result.put("tempPin", restored.hasPin() ? tempPin : null);
         result.put("state", kioskService.buildState(ADMIN_SIDE));
         result.put("admin", getStaffSnapshot(principal));
         return result;

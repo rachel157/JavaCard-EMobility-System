@@ -5,6 +5,7 @@ import com.xanhsm.dto.CreateStaffRequest;
 import com.xanhsm.dto.ResetPukRequest;
 import com.xanhsm.dto.ResetStaffPasswordRequest;
 import com.xanhsm.dto.ResolveReconciliationRequest;
+import com.xanhsm.dto.RestoreVirtualCardRequest;
 import com.xanhsm.dto.TransferStationRequest;
 import com.xanhsm.dto.UpdateStaffRequest;
 import com.xanhsm.dto.UpdateStaffStatusRequest;
@@ -157,6 +158,15 @@ public class AdminController {
             @RequestBody(required = false) ResetPukRequest request
     ) {
         return ApiResponse.ok(staffCardService.resetCardPuk(principal, cardUid, request));
+    }
+
+    @PostMapping("/cards/{cardUid}/restore-virtual")
+    public ApiResponse<Map<String, Object>> restoreVirtualCard(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String cardUid,
+            @RequestBody(required = false) RestoreVirtualCardRequest request
+    ) {
+        return ApiResponse.ok(staffCardService.restoreVirtualCard(principal, cardUid, request));
     }
 
     @GetMapping("/vehicles")

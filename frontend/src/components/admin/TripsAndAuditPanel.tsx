@@ -51,6 +51,7 @@ export const DEFAULT_AUDIT_FILTER: AuditFilterState = {
 const AUDIT_ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "ISSUE_CARD", label: "Phát hành thẻ" },
   { value: "OVERWRITE_CARD", label: "Ghi đè / Cấp lại thẻ" },
+  { value: "RESTORE_VIRTUAL_CARD", label: "Khôi phục phôi thẻ ảo" },
   { value: "UNBLOCK_PIN", label: "Mở khóa PIN" },
   { value: "RESET_PUK", label: "Cấp lại mã PUK" },
   { value: "CHANGE_TIER", label: "Đổi gói thành viên" },
@@ -114,6 +115,8 @@ function formatActionLabel(action: string): string {
       return "Phát hành thẻ";
     case "OVERWRITE_CARD":
       return "Ghi đè / Cấp lại thẻ";
+    case "RESTORE_VIRTUAL_CARD":
+      return "Khôi phục phôi thẻ ảo";
     case "UNBLOCK_PIN":
       return "Mở khóa PIN";
     case "RESET_PUK":

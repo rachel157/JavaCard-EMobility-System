@@ -4,6 +4,7 @@ import com.xanhsm.common.ApiResponse;
 import com.xanhsm.dto.IssueCardRequest;
 import com.xanhsm.dto.OverwriteCardRequest;
 import com.xanhsm.dto.ResetPukRequest;
+import com.xanhsm.dto.RestoreVirtualCardRequest;
 import com.xanhsm.dto.StaffChangePasswordRequest;
 import com.xanhsm.dto.StaffProfileUpdateRequest;
 import com.xanhsm.dto.TopUpRequest;
@@ -228,6 +229,15 @@ public class StaffController {
             @PathVariable String cardUid
     ) {
         return ApiResponse.ok(staffCardService.deleteCard(principal, cardUid));
+    }
+
+    @PostMapping("/cards/{cardUid}/restore-virtual")
+    public ApiResponse<Map<String, Object>> restoreVirtualCard(
+            @AuthenticationPrincipal StaffPrincipal principal,
+            @PathVariable String cardUid,
+            @RequestBody(required = false) RestoreVirtualCardRequest request
+    ) {
+        return ApiResponse.ok(staffCardService.restoreVirtualCard(principal, cardUid, request));
     }
 
     @PostMapping("/vehicles")

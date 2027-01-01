@@ -243,6 +243,125 @@ public class CardGatewayService {
         return "none";
     }
 
+    public record RestoreVirtualSlotResult(
+            String slotId,
+            String publicKeyBase64,
+            boolean hasPin,
+            boolean hasAvatar,
+            long chipTxCounter,
+            long chipWalletBalance
+    ) {
+    }
+
+    /**
+     * Tạo lại 1 phôi thẻ ảo jCardSim từ bản ghi CSDL (ví dụ sau khi server cloud restart làm mất RAM)
+     * mà không làm gián đoạn thẻ đang cắm ở Trạm Khách hàng hoặc Quầy Nhân viên.
+     */
+    public synchronized RestoreVirtualSlotResult restoreVirtualCard(
+            String cardUid,
+            int tier,
+            String customerCode,
+            String fullName,
+            String dob,
+            String idNumber,
+            byte[] avatarBytes,
+            long walletBalance,
+            String tempPin,
+            String activeVehicleId,
+            String activeBatterySerial,
+            Long activeCheckoutEpochSec
+    ) {
+        if (cardUid == null || cardUid.isBlank()) {
+            throw new IllegalArgumentException("Mã thẻ không hợp lệ.");
+        }
+        if (isUidInTray(cardUid)) {
+            throw new IllegalStateException("Thẻ " + cardUid + " đã có sẵn trong khay thẻ ảo.");
+        }
+
+        ReaderContext adminCtx = ctxOf("admin");
+        String prevMode = adminCtx.mode;
+        VirtualCardSlot prevSlot = adminCtx.selectedSlot;
+        boolean prevSimConnected = adminCtx.simConnected;
+
+        VirtualCardSlot newSlot = createFreshBlankSlot();
+        try {
+            adminCtx.mode = "sim";
+            adminCtx.selectedSlot = newSlot;
+            if (!newSlot.sim.selectApplet(simAid)) {
+                throw new IllegalStateException("Không thể khởi tạo ứng dụng trên phôi thẻ ảo mới.");
+            }
+            adminCtx.simConnected = true;
+            newSlot.holderSide = "admin";
+
+            issueCard("admin", tier, cardUid, fullName);
+            String publicKeyBase64 = getCardPublicKeyBase64("admin");
+
+            long txCounter = 0L;
+            long remaining = Math.max(0L, walletBalance);
+            long nowSec = java.time.Instant.now().getEpochSecond();
+            while (remaining > 0L) {
+                long chunk = Math.min(remaining, 100_000_000L);
+                Map<String, Object> topupRes = topUp("admin", chunk, nowSec, generateNonce8());
+                txCounter = ((Number) topupRes.get("txCounter")).longValue();
+                remaining -= chunk;
+            }
+
+            boolean hasPin = false;
+            boolean hasAvatar = false;
+            if (tempPin != null && !tempPin.isBlank()) {
+                createPin("admin", tempPin);
+                verifyPin("admin", tempPin);
+                hasPin = true;
+
+                if (customerCode != null && !customerCode.isBlank()
+                        && fullName != null && !fullName.isBlank()
+                        && dob != null && !dob.isBlank()
+                        && idNumber != null && !idNumber.isBlank()) {
+                    saveInfo("admin", customerCode, fullName, dob, idNumber);
+                }
+                if (avatarBytes != null && avatarBytes.length > 0) {
+                    try {
+                        setAvatar("admin", avatarBytes);
+                        hasAvatar = true;
+                    } catch (RuntimeException ignored) {
+                        // Không chặn khôi phục thẻ nếu ảnh không ghi được lên chip
+                    }
+                }
+                if (activeVehicleId != null && !activeVehicleId.isBlank()
+                        && activeBatterySerial != null && !activeBatterySerial.isBlank()) {
+                    long checkoutTs = activeCheckoutEpochSec != null && activeCheckoutEpochSec > 0
+                            ? activeCheckoutEpochSec
+                            : nowSec;
+                    try {
+                        rentVehicle("admin", activeVehicleId, activeBatterySerial, checkoutTs);
+                    } catch (RuntimeException ignored) {
+                        // Không chặn khôi phục thẻ nếu thông tin chuyến đang thuê không khớp định dạng chip
+                    }
+                }
+                logout("admin");
+            }
+
+            newSlot.sim.reset();
+            newSlot.holderSide = "none";
+            return new RestoreVirtualSlotResult(
+                    newSlot.slotId,
+                    publicKeyBase64,
+                    hasPin,
+                    hasAvatar,
+                    txCounter,
+                    Math.max(0L, walletBalance)
+            );
+        } catch (RuntimeException ex) {
+            newSlot.holderSide = "none";
+            virtualSlots.remove(newSlot.slotId);
+            throw ex;
+        } finally {
+            adminCtx.mode = prevMode;
+            adminCtx.selectedSlot = prevSlot;
+            adminCtx.simConnected = prevSimConnected;
+        }
+    }
+
     public synchronized boolean isUidInTray(String cardUid) {
         if (cardUid == null || cardUid.isEmpty()) {
             return false;

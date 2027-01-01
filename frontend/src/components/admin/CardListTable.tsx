@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import {
+  Cpu,
   CreditCard,
   KeyRound,
   Lock,
@@ -24,6 +25,7 @@ export interface CardListTableProps {
   showStationColumn?: boolean;
   onResetPuk?: (cardUid: string, staffPassword: string) => Promise<void>;
   onPlugCard?: (cardUid: string) => void;
+  onRestoreVirtualCard?: (cardUid: string, pin: string) => Promise<void>;
   onLockCard?: (cardUid: string) => Promise<void>;
   onUnlockCard?: (cardUid: string) => Promise<void>;
   onDeleteCard?: (cardUid: string) => Promise<void>;
@@ -83,6 +85,7 @@ export function CardListTable({
   showStationColumn = false,
   onResetPuk,
   onPlugCard,
+  onRestoreVirtualCard,
   onLockCard,
   onUnlockCard,
   onDeleteCard,
@@ -98,7 +101,34 @@ export function CardListTable({
   const [resetError, setResetError] = useState<string | null>(null);
   const [pendingDeleteCard, setPendingDeleteCard] =
     useState<IssuedCardRecord | null>(null);
+  const [pendingRestoreCard, setPendingRestoreCard] =
+    useState<IssuedCardRecord | null>(null);
+  const [restorePin, setRestorePin] = useState("123456");
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [mutatingUid, setMutatingUid] = useState<string | null>(null);
+
+  async function handleConfirmRestoreVirtual(event: React.FormEvent) {
+    event.preventDefault();
+    if (!pendingRestoreCard || !onRestoreVirtualCard) return;
+    const trimmed = restorePin.trim();
+    if (trimmed !== "" && !/^\d{6}$/.test(trimmed)) {
+      setRestoreError("Mã PIN tạm phải gồm đúng 6 chữ số (hoặc để trống để khách tự tạo PIN).");
+      return;
+    }
+    setRestoreError(null);
+    setMutatingUid(pendingRestoreCard.cardUid);
+    try {
+      await onRestoreVirtualCard(pendingRestoreCard.cardUid, trimmed);
+      setPendingRestoreCard(null);
+      setRestorePin("123456");
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : "Không thể khôi phục phôi thẻ ảo."
+      );
+    } finally {
+      setMutatingUid(null);
+    }
+  }
 
   async function handleConfirmResetPuk(event: React.FormEvent) {
     event.preventDefault();
@@ -328,6 +358,65 @@ export function CardListTable({
         </form>
       )}
 
+      {pendingRestoreCard && (
+        <form
+          onSubmit={handleConfirmRestoreVirtual}
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-[#6366F1]/30 bg-[#EEF2FF] px-5 py-3.5 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-[#3730A3]">
+              Khôi phục phôi thẻ ảo cho{" "}
+              <span className="font-mono font-bold">{pendingRestoreCard.cardUid}</span>{" "}
+              ({pendingRestoreCard.fullName})
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#475569]">
+              Tạo lại chip ảo jCardSim từ CSDL (giữ nguyên mã thẻ, hạng{" "}
+              <strong>{pendingRestoreCard.tierName}</strong>, số dư ví{" "}
+              <strong>{(pendingRestoreCard.walletBalance ?? 0).toLocaleString("vi-VN")}₫</strong>{" "}
+              và cấp khóa RSA mới). Nhập PIN tạm 6 số để nạp sẵn hồ sơ & ảnh dùng ngay tại Kiosk, hoặc để trống nếu muốn khách tự tạo PIN mới:
+            </p>
+            {restoreError && (
+              <p className="mt-1 text-[11px] font-semibold text-[#DC2626]">{restoreError}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={restorePin}
+              disabled={mutatingUid !== null}
+              placeholder="123456 (hoặc trống)"
+              onChange={(e) => {
+                setRestorePin(e.target.value.replace(/\D/g, "").slice(0, 6));
+                setRestoreError(null);
+              }}
+              className="h-8 w-40 rounded-lg border border-[#C7D2FE] bg-white px-2.5 font-mono text-xs text-[#0F172A] focus:border-[#4F46E5] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={mutatingUid !== null}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#4F46E5] px-3 text-xs font-semibold text-white transition hover:bg-[#4338CA] disabled:opacity-60"
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span>Khôi phục ngay</span>
+            </button>
+            <button
+              type="button"
+              disabled={mutatingUid !== null}
+              onClick={() => {
+                setPendingRestoreCard(null);
+                setRestorePin("123456");
+                setRestoreError(null);
+              }}
+              className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#475569] hover:bg-[#F5F7F9]"
+            >
+              Hủy
+            </button>
+          </div>
+        </form>
+      )}
+
       {pendingDeleteCard && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EF4444]/30 bg-[#FEF2F2] px-5 py-3.5 text-xs">
           <p className="font-medium text-[#991B1B]">
@@ -518,6 +607,23 @@ export function CardListTable({
                           >
                             <Plug className="h-3.5 w-3.5" />
                             <span>Cắm thẻ</span>
+                          </button>
+                        ) : !c.inTray && onRestoreVirtualCard ? (
+                          <button
+                            type="button"
+                            disabled={rowActionDisabled}
+                            onClick={() => {
+                              setPendingDeleteCard(null);
+                              setPendingResetCard(null);
+                              setPendingRestoreCard(c);
+                              setRestorePin("123456");
+                              setRestoreError(null);
+                            }}
+                            title="Khôi phục lại phôi chip ảo jCardSim từ dữ liệu CSDL"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#6366F1]/40 bg-[#EEF2FF] px-2.5 text-xs font-semibold text-[#4338CA] transition hover:bg-[#E0E7FF] disabled:opacity-60"
+                          >
+                            <Cpu className="h-3.5 w-3.5" />
+                            <span>Khôi phục phôi ảo</span>
                           </button>
                         ) : null}
 
